@@ -1,0 +1,248 @@
+[
+  {
+    "id": "greenhouse:gitlab",
+    "adapter": "greenhouse",
+    "board": "gitlab",
+    "organisation": "GitLab"
+  },
+  {
+    "id": "greenhouse:monzo",
+    "adapter": "greenhouse",
+    "board": "monzo",
+    "organisation": "Monzo"
+  },
+  {
+    "id": "greenhouse:contentful",
+    "adapter": "greenhouse",
+    "board": "contentful",
+    "organisation": "Contentful"
+  },
+  {
+    "id": "greenhouse:cloudflare",
+    "adapter": "greenhouse",
+    "board": "cloudflare",
+    "organisation": "Cloudflare"
+  },
+  {
+    "id": "greenhouse:discord",
+    "adapter": "greenhouse",
+    "board": "discord",
+    "organisation": "Discord"
+  },
+  {
+    "id": "greenhouse:intercom",
+    "adapter": "greenhouse",
+    "board": "intercom",
+    "organisation": "Intercom"
+  },
+  {
+    "id": "greenhouse:duolingo",
+    "adapter": "greenhouse",
+    "board": "duolingo",
+    "organisation": "Duolingo"
+  },
+  {
+    "id": "ashby:andela",
+    "adapter": "ashby",
+    "board": "andela",
+    "organisation": "Andela"
+  },
+  {
+    "id": "bamboohr:flutterwave",
+    "adapter": "bamboohr",
+    "board": "flutterwavego",
+    "organisation": "Flutterwave"
+  },
+  {
+    "id": "jsonfeed:paystack",
+    "adapter": "jsonfeed",
+    "url": "https://careers.paystack.com/jobs.json",
+    "organisation": "Paystack"
+  },
+  {
+    "id": "lever:spotify",
+    "adapter": "lever",
+    "board": "spotify",
+    "organisation": "Spotify"
+  },
+  {
+    "id": "lever:plaid",
+    "adapter": "lever",
+    "board": "plaid",
+    "organisation": "Plaid"
+  },
+  {
+    "id": "lever:palantir",
+    "adapter": "lever",
+    "board": "palantir",
+    "organisation": "Palantir"
+  },
+  {
+    "id": "lever:rippling",
+    "adapter": "lever",
+    "board": "rippling",
+    "organisation": "Rippling"
+  },
+  {
+    "id": "ashby:notion",
+    "adapter": "ashby",
+    "board": "notion",
+    "organisation": "Notion"
+  },
+  {
+    "id": "ashby:ramp",
+    "adapter": "ashby",
+    "board": "ramp",
+    "organisation": "Ramp"
+  },
+  {
+    "id": "ashby:linear",
+    "adapter": "ashby",
+    "board": "linear",
+    "organisation": "Linear"
+  },
+  {
+    "id": "ashby:vercel",
+    "adapter": "ashby",
+    "board": "vercel",
+    "organisation": "Vercel"
+  },
+  {
+    "id": "ashby:posthog",
+    "adapter": "ashby",
+    "board": "posthog",
+    "organisation": "PostHog"
+  },
+  {
+    "id": "ashby:supabase",
+    "adapter": "ashby",
+    "board": "supabase",
+    "organisation": "Supabase"
+  },
+  {
+    "id": "workable:kuda",
+    "adapter": "workable",
+    "board": "kuda",
+    "organisation": "Kuda"
+  },
+  {
+    "id": "smartrecruiters:bosch",
+    "adapter": "smartrecruiters",
+    "board": "BoschGroup",
+    "organisation": "Bosch"
+  },
+  {
+    "id": "smartrecruiters:visa",
+    "adapter": "smartrecruiters",
+    "board": "Visa",
+    "organisation": "Visa"
+  },
+  {
+    "id": "smartrecruiters:schneider",
+    "adapter": "smartrecruiters",
+    "board": "SchneiderElectric",
+    "organisation": "Schneider Electric"
+  },
+  {
+    "id": "smartrecruiters:unilever",
+    "adapter": "smartrecruiters",
+    "board": "Unilever",
+    "organisation": "Unilever"
+  },
+  {
+    "id": "board:jobberman",
+    "adapter": "page",
+    "organisation": "Jobberman",
+    "url": "https://www.jobberman.com/jobs",
+    "audienceHint": "nigeria-board"
+  },
+  {
+    "id": "board:myjobmag",
+    "adapter": "page",
+    "organisation": "MyJobMag",
+    "url": "https://www.myjobmag.com/jobs",
+    "audienceHint": "nigeria-board"
+  },
+  {
+    "id": "board:hotnigerianjobs",
+    "adapter": "page",
+    "organisation": "Hot Nigerian Jobs",
+    "url": "https://www.hotnigerianjobs.com/",
+    "audienceHint": "nigeria-board"
+  },
+  {
+    "id": "board:opportunity-desk",
+    "adapter": "page",
+    "organisation": "Opportunity Desk",
+    "url": "https://opportunitydesk.org/",
+    "audienceHint": "africa-opportunity"
+  },
+  {
+    "id": "board:ofa",
+    "adapter": "page",
+    "organisation": "Opportunities for Africans",
+    "url": "https://www.opportunitiesforafricans.com/",
+    "audienceHint": "africa-opportunity"
+  },
+  {
+    "id": "board:after-school",
+    "adapter": "page",
+    "organisation": "After School Africa",
+    "url": "https://www.afterschoolafrica.com/",
+    "audienceHint": "africa-opportunity"
+  },
+  {
+    "id": "board:ofy",
+    "adapter": "page",
+    "organisation": "Opportunities for Youth",
+    "url": "https://opportunitiesforyouth.org/",
+    "audienceHint": "africa-opportunity"
+  },
+  {
+    "id": "board:brighter-monday",
+    "adapter": "page",
+    "organisation": "BrighterMonday",
+    "url": "https://www.brightermonday.co.ke/jobs",
+    "audienceHint": "africa-opportunity"
+  },
+  {
+    "id": "board:gradcracker",
+    "adapter": "page",
+    "organisation": "Gradcracker",
+    "url": "https://www.gradcracker.com/search/internships",
+    "audienceHint": "emea-board"
+  },
+  {
+    "id": "board:eurobrussels",
+    "adapter": "page",
+    "organisation": "EuroBrussels",
+    "url": "https://www.eurobrussels.com/jobs",
+    "audienceHint": "emea-board"
+  },
+  {
+    "id": "tinyfish:discovery",
+    "adapter": "discovery",
+    "organisation": "Discovery",
+    "query": "student internships graduate programmes fellowships Nigeria UK Europe remote visa sponsorship entry level",
+    "country": "NG"
+  },
+  {
+    "id": "tinyfish:discovery-ng",
+    "adapter": "discovery",
+    "organisation": "Discovery Nigeria",
+    "query": "entry level jobs internships graduate programmes Nigeria Lagos Abuja student OND HND BSc",
+    "country": "NG"
+  },
+  {
+    "id": "tinyfish:discovery-eu",
+    "adapter": "discovery",
+    "organisation": "Discovery Europe",
+    "query": "student internships graduate schemes UK Europe visa sponsorship entry level OND HND BSc"
+  },
+  {
+    "id": "tinyfish:discovery-remote",
+    "adapter": "discovery",
+    "organisation": "Discovery Remote",
+    "query": "remote internships graduate jobs open to international applicants EMEA students entry level"
+  }
+]

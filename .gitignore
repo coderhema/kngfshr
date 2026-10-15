@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+.env
+auth/
+auth.logout-*/
+*.log
+coverage/
+agent-tools/
+*.traineddata
+tessdata/

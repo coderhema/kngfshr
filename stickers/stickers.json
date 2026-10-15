@@ -1,0 +1,7 @@
+[
+  { "file": "ready-for-work.webp", "emoji": "👋", "moods": ["greeting"] },
+  { "file": "job-seeker.webp", "emoji": "🔎", "moods": ["search"] },
+  { "file": "grinding.webp", "emoji": "💪", "moods": ["progress"] },
+  { "file": "hired.webp", "emoji": "🎉", "moods": ["submitted", "celebration"] },
+  { "file": "interview-time.webp", "emoji": "🗓️", "moods": ["interview"] }
+]

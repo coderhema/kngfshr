@@ -1,0 +1,36 @@
+{
+  "name": "kngfshr",
+  "version": "0.1.0",
+  "private": true,
+  "description": "WhatsApp bot that helps students find jobs and apply with TinyFish.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx src/index.ts",
+    "start": "node --disable-warning=ExperimentalWarning dist/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' vitest run",
+    "compare-decisions": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/compare-decisions.ts"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "fflate": "^0.8.3",
+    "link-preview-js": "^3.2.0",
+    "mammoth": "^1.13.0",
+    "pino": "^10.4.0",
+    "playwright-core": "^1.64.1",
+    "qrcode": "^1.5.4",
+    "tesseract.js": "^5.1.1",
+    "unpdf": "^1.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.0.4"
+  }
+}

@@ -1,0 +1,439 @@
+import { assertNever } from "../assert-never.js";
+import { parseProfileFields } from "../commands/parse.js";
+import type { Profile, ProfileDraft } from "../types.js";
+
+export const FORM_FIELD_KEYS = [
+  "name",
+  "email",
+  "phone",
+  "cv",
+  "school",
+  "course",
+  "level",
+  "graduation_year",
+  "location",
+  "skills",
+] as const;
+
+export type FormFieldKey = (typeof FORM_FIELD_KEYS)[number];
+
+export type Blocker = "none" | "login" | "captcha" | "account";
+
+export interface NeededField {
+  key: FormFieldKey | "other";
+  label: string;
+}
+
+const APPLY_PHRASE = /\bapply(?:\s+to|\s+for)?\s+(?:this|that|it|here)\b/i;
+
+const FIELD_ALIASES: Record<string, FormFieldKey> = {
+  name: "name",
+  full_name: "name",
+  fullname: "name",
+  email: "email",
+  phone: "phone",
+  mobile: "phone",
+  tel: "phone",
+  cv: "cv",
+  resume: "cv",
+  curriculum: "cv",
+  school: "school",
+  university: "school",
+  uni: "school",
+  college: "school",
+  course: "course",
+  major: "course",
+  field: "course",
+  programme: "course",
+  program: "course",
+  level: "level",
+  education: "level",
+  degree: "level",
+  qualification: "level",
+  graduation_year: "graduation_year",
+  graduation: "graduation_year",
+  grad_year: "graduation_year",
+  location: "location",
+  city: "location",
+  based: "location",
+  skills: "skills",
+  skill: "skills",
+};
+
+export function wantsToApply(text: string): boolean {
+  return APPLY_PHRASE.test(text);
+}
+
+const CV_DECLINE =
+  /^(?:no cv|no resume|none|skip)$|^(?:i )?(?:don't|do not|dont) have(?: a| one)? (?:cv|resume)\b|\b(?:no|without)(?: a)? (?:cv|resume)\b|\bhave no (?:cv|resume)\b/i;
+
+/** True when the student says they have no CV file. A bare "no" is cancel, not this. */
+export function declinesCv(text: string): boolean {
+  const cleaned = text.trim().replace(/[.!]+$/g, "").replace(/^\*+|\*+$/g, "").trim();
+  return CV_DECLINE.test(cleaned);
+}
+
+const CV_REVIEW_OK =
+  /^(?:ok|okay|okey|yep|yes|continue|go ahead|looks good|looks right|that's right|thats right|all good|correct)[.!]*$/i;
+
+/** The summary looks right. "yes" is also confirm, so the student-facing line says "ok". */
+export function acceptsCvReview(text: string): boolean {
+  return CV_REVIEW_OK.test(text.trim());
+}
+
+export function normalizeBlocker(value: string): Blocker {
+  switch (value.trim().toLowerCase()) {
+    case "login":
+    case "sign-in":
+    case "signin":
+      return "login";
+    case "captcha":
+    case "recaptcha":
+      return "captcha";
+    case "account":
+    case "signup":
+    case "sign-up":
+    case "register":
+      return "account";
+    default:
+      return "none";
+  }
+}
+
+export function normalizeFields(value: unknown): NeededField[] {
+  if (!Array.isArray(value)) return [];
+  const fields: NeededField[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const record = item && typeof item === "object" ? (item as Record<string, unknown>) : null;
+    const rawKey = typeof item === "string" ? item : textOf(record?.key);
+    const label = typeof item === "string" ? labelFor(rawKey) : textOf(record?.label) || labelFor(rawKey);
+    const required = record?.required;
+    if (required === false || required === "false") continue;
+    const key = FIELD_ALIASES[rawKey.trim().toLowerCase().replace(/[\s-]+/g, "_")] ?? "other";
+    const field: NeededField = { key, label: label || labelFor(key) };
+    const id = field.key === "other" ? `other:${field.label.toLowerCase()}` : field.key;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    fields.push(field);
+  }
+  return fields;
+}
+
+export function remainingFields(
+  before: readonly NeededField[],
+  profile: Profile | null,
+  draft: ProfileDraft,
+  extras: Readonly<Record<string, string>>,
+  problems: readonly string[],
+): NeededField[] {
+  return before.filter((field) => {
+    if (field.key === "level") {
+      const accepted = Boolean(draft.education?.trim()) && !problems.some((problem) => problem.startsWith("Education"));
+      return !accepted;
+    }
+    return !fieldFilled(profile, field, extras);
+  });
+}
+
+export function missingFields(
+  profile: Profile | null,
+  fields: readonly NeededField[],
+  extras: Readonly<Record<string, string>>,
+): NeededField[] {
+  return fields.filter((field) => !fieldFilled(profile, field, extras));
+}
+
+export function answersFrom(
+  text: string,
+  missing: readonly NeededField[],
+): { draft: ProfileDraft; extras: Record<string, string> } {
+  const draft = parseProfileFields(text);
+  const extras: Record<string, string> = {};
+  const parts = text
+    .replace(/\n+/g, " | ")
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  for (const part of parts) {
+    const sep = part.indexOf(":");
+    if (sep === -1) continue;
+    const label = part.slice(0, sep).trim();
+    const value = part.slice(sep + 1).trim();
+    const other = missing.find((field) => field.key === "other" && field.label.toLowerCase() === label.toLowerCase());
+    if (other && value) extras[other.label] = value.slice(0, 500);
+  }
+  const labeled = Object.values(draft).some((value) => value && value.trim()) || Object.keys(extras).length > 0;
+  if (!labeled && missing.length === 1) {
+    const only = missing[0];
+    const value = text.trim().slice(0, 500);
+    if (only && value) {
+      if (only.key === "other") extras[only.label] = value;
+      else Object.assign(draft, singleDraft(only.key, value));
+    }
+  }
+  return { draft, extras };
+}
+
+export function askForFields(
+  job: { title: string; company: string },
+  missing: readonly NeededField[],
+  eligibilityNote: string,
+): string {
+  const lines = [
+    `To apply to *${job.title}* at ${job.company} I still need:`,
+    ...missing.map((field) => `- ${fieldLabel(field)}`),
+    "",
+    `Reply in one message, like: ${exampleLine(missing)}`,
+  ];
+  if (missing.some((field) => field.key === "cv")) lines.push("Or send your CV here as a PDF, Word file, or photo.");
+  const body = lines.join("\n").trim();
+  return eligibilityNote ? `${eligibilityNote}\n\n${body}` : body;
+}
+
+export function applyPreview(input: {
+  title: string;
+  company: string;
+  url: string;
+  eligibilityNote: string;
+  lines: readonly string[];
+}): string {
+  const body = [
+    `I'll apply to *${input.title}* at ${input.company}.`,
+    input.url,
+    "",
+    "I'll enter:",
+    ...(input.lines.length > 0 ? input.lines.map((line) => `- ${line}`) : ["- the details already on file"]),
+    "",
+    "Reply *yes* to confirm. Nothing is sent until you do.",
+  ].join("\n");
+  return input.eligibilityNote ? `${input.eligibilityNote}\n\n${body}` : body;
+}
+
+export function enteredLines(
+  profile: Profile,
+  fields: readonly NeededField[],
+  extras: Readonly<Record<string, string>>,
+): string[] {
+  const lines: string[] = [];
+  for (const field of fields) {
+    if (field.key === "other") {
+      const value = extras[field.label];
+      if (value) lines.push(`${field.label}: ${value}`);
+      continue;
+    }
+    const value = displayValue(profile, field.key);
+    if (value) lines.push(`${fieldLabel(field)}: ${value}`);
+  }
+  return lines;
+}
+
+export function blockerText(input: {
+  title: string;
+  blocker: Exclude<Blocker, "none">;
+  blockerNote: string;
+  applyUrl: string;
+  eligibilityNote: string;
+}): string {
+  const reason = blockerReason(input.blocker);
+  const body = [`*${input.title}* needs ${reason}, so I can't fill it in for you.`, input.applyUrl, input.blockerNote]
+    .filter(Boolean)
+    .join("\n");
+  return input.eligibilityNote ? `${input.eligibilityNote}\n\n${body}` : body;
+}
+
+export function fieldLabel(field: NeededField): string {
+  if (field.key === "other") return field.label;
+  return labelFor(field.key);
+}
+
+function blockerReason(blocker: Exclude<Blocker, "none">): string {
+  switch (blocker) {
+    case "login":
+      return "a login";
+    case "captcha":
+      return "a captcha";
+    case "account":
+      return "an account";
+    default:
+      return assertNever(blocker);
+  }
+}
+
+function fieldFilled(profile: Profile | null, field: NeededField, extras: Readonly<Record<string, string>>): boolean {
+  if (field.key === "other") return Boolean(extras[field.label]?.trim());
+  if (!profile) return false;
+  switch (field.key) {
+    case "name":
+      return profile.name.trim().length >= 2;
+    case "email":
+      return profile.email.includes("@");
+    case "phone":
+      return profile.phone.replace(/\D/g, "").length >= 8;
+    case "cv":
+      return Boolean(profile.cvToken || profile.cvUrl);
+    case "school":
+      return (profile.school ?? "").trim().length >= 2;
+    case "course":
+      return profile.field.trim().length >= 2;
+    case "level":
+      return Boolean(profile.education);
+    case "graduation_year":
+      return typeof profile.graduationYear === "number";
+    case "location":
+      return (profile.city ?? "").trim().length >= 2;
+    case "skills":
+      return profile.skills.trim().length >= 2;
+    default:
+      return assertNever(field.key);
+  }
+}
+
+function displayValue(profile: Profile, key: FormFieldKey): string {
+  switch (key) {
+    case "name":
+      return profile.name;
+    case "email":
+      return profile.email;
+    case "phone":
+      return profile.phone;
+    case "cv":
+      if (profile.cvFileName) return `${profile.cvFileName} (I'll upload it)`;
+      return profile.cvUrl ? "CV on file" : "";
+    case "school":
+      return profile.school ?? "";
+    case "course":
+      return profile.field;
+    case "level":
+      return profile.education;
+    case "graduation_year":
+      return profile.graduationYear ? String(profile.graduationYear) : "";
+    case "location":
+      return profile.city ?? "";
+    case "skills":
+      return profile.skills;
+    default:
+      return assertNever(key);
+  }
+}
+
+function singleDraft(key: FormFieldKey, value: string): ProfileDraft {
+  switch (key) {
+    case "name":
+      return { name: value };
+    case "email":
+      return { email: value };
+    case "phone":
+      return { phone: value };
+    case "cv":
+      return { cvUrl: value };
+    case "school":
+      return { school: value };
+    case "course":
+      return { field: value };
+    case "level":
+      return { education: value };
+    case "graduation_year":
+      return { graduationYear: value };
+    case "location":
+      return { city: value };
+    case "skills":
+      return { skills: value };
+    default:
+      return assertNever(key);
+  }
+}
+
+function exampleLine(missing: readonly NeededField[]): string {
+  return missing
+    .slice(0, 3)
+    .map((field) => `${exampleKey(field)}: ${exampleValue(field)}`)
+    .join(" | ");
+}
+
+function exampleKey(field: NeededField): string {
+  if (field.key === "other") return field.label;
+  switch (field.key) {
+    case "name":
+      return "name";
+    case "email":
+      return "email";
+    case "phone":
+      return "phone";
+    case "cv":
+      return "cv";
+    case "school":
+      return "school";
+    case "course":
+      return "course";
+    case "level":
+      return "level";
+    case "graduation_year":
+      return "graduation";
+    case "location":
+      return "location";
+    case "skills":
+      return "skills";
+    default:
+      return assertNever(field.key);
+  }
+}
+
+function exampleValue(field: NeededField): string {
+  if (field.key === "other") return "your answer";
+  switch (field.key) {
+    case "name":
+      return "Ada Lovelace";
+    case "email":
+      return "ada@university.edu";
+    case "phone":
+      return "+2348012345678";
+    case "cv":
+      return "https://example.com/cv.pdf";
+    case "school":
+      return "Unilag";
+    case "course":
+      return "Computer Science";
+    case "level":
+      return "bsc";
+    case "graduation_year":
+      return "2026";
+    case "location":
+      return "Lagos";
+    case "skills":
+      return "excel, writing";
+    default:
+      return assertNever(field.key);
+  }
+}
+
+function labelFor(key: string): string {
+  switch (key) {
+    case "name":
+      return "name";
+    case "email":
+      return "email";
+    case "phone":
+      return "phone";
+    case "cv":
+      return "CV";
+    case "school":
+      return "school";
+    case "course":
+      return "course";
+    case "level":
+      return "level";
+    case "graduation_year":
+      return "graduation year";
+    case "location":
+      return "location";
+    case "skills":
+      return "skills";
+    default:
+      return key.replace(/[_-]+/g, " ").trim() || "that field";
+  }
+}
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}

@@ -1,0 +1,111 @@
+export type OpportunityType = "job" | "internship" | "opportunity";
+
+export type EducationLevel = "ond" | "hnd" | "bsc" | "fresh_grad";
+
+export type WorkAuth = "authorised" | "needs_sponsorship" | "unknown";
+
+export type RemoteMode = "remote" | "hybrid" | "onsite" | "unknown";
+
+export type AccessFlag = "yes" | "no" | "unknown";
+
+export type AudienceHint = "general" | "nigeria-board" | "africa-opportunity" | "emea-board";
+
+export interface IngestedPosting {
+  sourceId: string;
+  externalId: string;
+  title: string;
+  organisation: string;
+  url: string;
+  locationText: string;
+  description: string;
+  department: string;
+  workplace: string;
+  employmentType: string;
+  educationText: string;
+  experienceText: string;
+  deadlineText: string;
+  /** When the company posted the role, epoch ms. Null when the source did not say. */
+  postedAt: number | null;
+  audienceHint: AudienceHint;
+  /** ISO 3166-1 alpha-2 from the source, when the location text does not name a country. */
+  countryCode?: string;
+  typeHint?: OpportunityType;
+}
+
+export interface CatalogListing {
+  id: string;
+  sourceId: string;
+  externalId: string;
+  title: string;
+  organisation: string;
+  url: string;
+  type: OpportunityType;
+  field: string;
+  skills: string[];
+  country: string;
+  city: string;
+  remote: RemoteMode;
+  visa: AccessFlag;
+  international: AccessFlag;
+  educationLevels: EducationLevel[];
+  finalYearOnly: boolean;
+  studentEligible: boolean;
+  deadlineAt: number | null;
+  /** When the company posted the role. Null when that date was not on the source. */
+  postedAt: number | null;
+  /** internship, full-time, job, programme, or another label the source actually used. */
+  commitment: string;
+  /** One sentence from the description. Empty when the page did not describe the role. */
+  summary: string;
+  snippet: string;
+  active: boolean;
+  fetchedAt: number;
+}
+
+export interface StudentSignals {
+  education: EducationLevel;
+  studyYear: number | null;
+  field: string;
+  basedCountry: string;
+  nationality: string;
+  workAuth: WorkAuth;
+  wantsRemote: boolean | null;
+  skills: string[];
+  experience: string;
+}
+
+/** NYSC, SIWES, and industrial training are asked for by name, not as a generic internship. */
+export type TrainingProgramme = "nysc" | "siwes" | "it";
+
+export interface OpportunityQuery {
+  role: string;
+  location: string;
+  type: OpportunityType | null;
+  country: string | null;
+  level: EducationLevel | null;
+  remoteOnly: boolean;
+  /** Employer named in the query, such as Paystack. Empty when they did not name one. */
+  company: string;
+  programme: TrainingProgramme | null;
+}
+
+export type FitBand = "recommend" | "ask" | "skip";
+
+export interface RankedHit {
+  listing: CatalogListing;
+  score: number;
+  eligible: boolean;
+  reasons: string[];
+  band: FitBand;
+}
+
+/** Local or model scorer. The model implementation may return a promise. */
+export interface OpportunityRanker {
+  rank(input: {
+    student: StudentSignals;
+    listings: readonly CatalogListing[];
+    query: OpportunityQuery;
+    now: number;
+    limit: number;
+  }): RankedHit[] | Promise<RankedHit[]>;
+}

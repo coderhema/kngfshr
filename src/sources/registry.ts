@@ -1,0 +1,228 @@
+import { assertNever } from "../assert-never.js";
+import type { AudienceHint } from "../opportunities/types.js";
+import { ashbySource, bamboohrSource, greenhouseSource, jsonFeedSource, leverSource, smartRecruitersSource, workableSource } from "./ats.js";
+import { discoverySource } from "./discovery.js";
+import { asRecord, stringField } from "./json.js";
+import { pageSource } from "./page.js";
+import { hintOf } from "./posting.js";
+import type { Source, SourceAdapter, SourceSpec } from "./types.js";
+
+export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
+  spec({ id: "greenhouse:gitlab", adapter: "greenhouse", board: "gitlab", organisation: "GitLab" }),
+  spec({ id: "greenhouse:monzo", adapter: "greenhouse", board: "monzo", organisation: "Monzo" }),
+  spec({ id: "greenhouse:contentful", adapter: "greenhouse", board: "contentful", organisation: "Contentful" }),
+  spec({ id: "greenhouse:cloudflare", adapter: "greenhouse", board: "cloudflare", organisation: "Cloudflare" }),
+  spec({ id: "greenhouse:discord", adapter: "greenhouse", board: "discord", organisation: "Discord" }),
+  spec({ id: "greenhouse:intercom", adapter: "greenhouse", board: "intercom", organisation: "Intercom" }),
+  spec({ id: "greenhouse:duolingo", adapter: "greenhouse", board: "duolingo", organisation: "Duolingo" }),
+  spec({ id: "ashby:andela", adapter: "ashby", board: "andela", organisation: "Andela" }),
+  spec({ id: "bamboohr:flutterwave", adapter: "bamboohr", board: "flutterwavego", organisation: "Flutterwave" }),
+  spec({
+    id: "jsonfeed:paystack",
+    adapter: "jsonfeed",
+    organisation: "Paystack",
+    url: "https://careers.paystack.com/jobs.json",
+  }),
+  spec({ id: "lever:spotify", adapter: "lever", board: "spotify", organisation: "Spotify" }),
+  spec({ id: "lever:plaid", adapter: "lever", board: "plaid", organisation: "Plaid" }),
+  spec({ id: "lever:palantir", adapter: "lever", board: "palantir", organisation: "Palantir" }),
+  spec({ id: "lever:rippling", adapter: "lever", board: "rippling", organisation: "Rippling" }),
+  spec({ id: "ashby:notion", adapter: "ashby", board: "notion", organisation: "Notion" }),
+  spec({ id: "ashby:ramp", adapter: "ashby", board: "ramp", organisation: "Ramp" }),
+  spec({ id: "ashby:linear", adapter: "ashby", board: "linear", organisation: "Linear" }),
+  spec({ id: "ashby:vercel", adapter: "ashby", board: "vercel", organisation: "Vercel" }),
+  spec({ id: "ashby:posthog", adapter: "ashby", board: "posthog", organisation: "PostHog" }),
+  spec({ id: "ashby:supabase", adapter: "ashby", board: "supabase", organisation: "Supabase" }),
+  spec({ id: "workable:kuda", adapter: "workable", board: "kuda", organisation: "Kuda" }),
+  spec({ id: "smartrecruiters:bosch", adapter: "smartrecruiters", board: "BoschGroup", organisation: "Bosch" }),
+  spec({ id: "smartrecruiters:visa", adapter: "smartrecruiters", board: "Visa", organisation: "Visa" }),
+  spec({
+    id: "smartrecruiters:schneider",
+    adapter: "smartrecruiters",
+    board: "SchneiderElectric",
+    organisation: "Schneider Electric",
+  }),
+  spec({ id: "smartrecruiters:unilever", adapter: "smartrecruiters", board: "Unilever", organisation: "Unilever" }),
+  spec({
+    id: "board:jobberman",
+    adapter: "page",
+    organisation: "Jobberman",
+    url: "https://www.jobberman.com/jobs",
+    audienceHint: "nigeria-board",
+  }),
+  spec({
+    id: "board:myjobmag",
+    adapter: "page",
+    organisation: "MyJobMag",
+    url: "https://www.myjobmag.com/jobs",
+    audienceHint: "nigeria-board",
+  }),
+  spec({
+    id: "board:hotnigerianjobs",
+    adapter: "page",
+    organisation: "Hot Nigerian Jobs",
+    url: "https://www.hotnigerianjobs.com/",
+    audienceHint: "nigeria-board",
+  }),
+  spec({
+    id: "board:opportunity-desk",
+    adapter: "page",
+    organisation: "Opportunity Desk",
+    url: "https://opportunitydesk.org/",
+    audienceHint: "africa-opportunity",
+  }),
+  spec({
+    id: "board:ofa",
+    adapter: "page",
+    organisation: "Opportunities for Africans",
+    url: "https://www.opportunitiesforafricans.com/",
+    audienceHint: "africa-opportunity",
+  }),
+  spec({
+    id: "board:after-school",
+    adapter: "page",
+    organisation: "After School Africa",
+    url: "https://www.afterschoolafrica.com/",
+    audienceHint: "africa-opportunity",
+  }),
+  spec({
+    id: "board:ofy",
+    adapter: "page",
+    organisation: "Opportunities for Youth",
+    url: "https://opportunitiesforyouth.org/",
+    audienceHint: "africa-opportunity",
+  }),
+  spec({
+    id: "board:brighter-monday",
+    adapter: "page",
+    organisation: "BrighterMonday",
+    url: "https://www.brightermonday.co.ke/jobs",
+    audienceHint: "africa-opportunity",
+  }),
+  spec({
+    id: "board:gradcracker",
+    adapter: "page",
+    organisation: "Gradcracker",
+    url: "https://www.gradcracker.com/search/internships",
+    audienceHint: "emea-board",
+  }),
+  spec({
+    id: "board:eurobrussels",
+    adapter: "page",
+    organisation: "EuroBrussels",
+    url: "https://www.eurobrussels.com/jobs",
+    audienceHint: "emea-board",
+  }),
+  spec({
+    id: "tinyfish:discovery",
+    adapter: "discovery",
+    organisation: "Discovery",
+    query: "student internships graduate programmes fellowships Nigeria UK Europe remote visa sponsorship entry level",
+    country: "NG",
+  }),
+  spec({
+    id: "tinyfish:discovery-ng",
+    adapter: "discovery",
+    organisation: "Discovery Nigeria",
+    query: "entry level jobs internships graduate programmes Nigeria Lagos Abuja student OND HND BSc",
+    country: "NG",
+  }),
+  spec({
+    id: "tinyfish:discovery-eu",
+    adapter: "discovery",
+    organisation: "Discovery Europe",
+    query: "student internships graduate schemes UK Europe visa sponsorship entry level OND HND BSc",
+  }),
+  spec({
+    id: "tinyfish:discovery-remote",
+    adapter: "discovery",
+    organisation: "Discovery Remote",
+    query: "remote internships graduate jobs open to international applicants EMEA students entry level",
+  }),
+];
+
+export function createSource(spec: SourceSpec): Source {
+  switch (spec.adapter) {
+    case "greenhouse":
+      return greenhouseSource(spec);
+    case "lever":
+      return leverSource(spec);
+    case "ashby":
+      return ashbySource(spec);
+    case "workable":
+      return workableSource(spec);
+    case "smartrecruiters":
+      return smartRecruitersSource(spec);
+    case "page":
+      return pageSource(spec);
+    case "discovery":
+      return discoverySource(spec);
+    case "bamboohr":
+      return bamboohrSource(spec);
+    case "jsonfeed":
+      return jsonFeedSource(spec);
+    default:
+      return assertNever(spec.adapter);
+  }
+}
+
+export function loadSourceSpecs(body: unknown): SourceSpec[] {
+  if (!Array.isArray(body)) throw new Error("sources file must be a JSON array");
+  return body.map((item, index) => {
+    const record = asRecord(item);
+    if (!record) throw new Error(`Source ${index + 1} must be an object`);
+    const adapter = asAdapter(stringField(record, "adapter"));
+    if (!adapter) throw new Error(`Source ${index + 1} has an unknown adapter`);
+    const id = stringField(record, "id");
+    if (!id) throw new Error(`Source ${index + 1} is missing an id`);
+    return spec({
+      id,
+      adapter,
+      organisation: stringField(record, "organisation") || id,
+      board: stringField(record, "board"),
+      url: stringField(record, "url"),
+      audienceHint: hintOf(stringField(record, "audienceHint")),
+      query: stringField(record, "query"),
+      country: stringField(record, "country"),
+    });
+  });
+}
+
+function spec(input: {
+  id: string;
+  adapter: SourceAdapter;
+  organisation: string;
+  board?: string;
+  url?: string;
+  audienceHint?: AudienceHint;
+  query?: string;
+  country?: string;
+}): SourceSpec {
+  return {
+    id: input.id,
+    adapter: input.adapter,
+    organisation: input.organisation,
+    board: input.board ?? "",
+    url: input.url ?? "",
+    audienceHint: input.audienceHint ?? "general",
+    query: input.query ?? "",
+    country: (input.country ?? "").trim().toUpperCase(),
+  };
+}
+
+function asAdapter(value: string): SourceAdapter | null {
+  switch (value) {
+    case "greenhouse":
+    case "lever":
+    case "ashby":
+    case "workable":
+    case "smartrecruiters":
+    case "page":
+    case "discovery":
+    case "bamboohr":
+    case "jsonfeed":
+      return value;
+    default:
+      return null;
+  }
+}

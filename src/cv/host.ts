@@ -1,0 +1,320 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+import { dashboardHtml, dashboardJson } from "../stats/page.js";
+import type { TrafficSnapshot } from "../stats/traffic.js";
+import { landingHtml, requestOrigin } from "../web/landing.js";
+import { heroWebp, logoPng, markWebp } from "../web/logo.js";
+import { faviconSvg, ogImage } from "../web/og.js";
+import { cvTokenFromPath } from "./files.js";
+
+export interface HostedCv {
+  path: string;
+  mime: string;
+  fileName: string;
+}
+
+const CV_BIND_ATTEMPTS = 6;
+const CV_BIND_DELAY_MS = 250;
+
+/** The latest pairing code. The process keeps this in memory and clears it after WhatsApp links. */
+export class PairBoard {
+  private value = "";
+
+  set(code: string): void {
+    this.value = code;
+  }
+
+  clear(): void {
+    this.value = "";
+  }
+
+  current(): string {
+    return this.value;
+  }
+}
+
+export function startCvHost(options: {
+  host: string;
+  port: number;
+  resolve: (token: string) => HostedCv | null;
+  pairToken?: string;
+  pair?: PairBoard;
+  /** Secret for GET /dashboard. Empty hides the page. */
+  dashboardToken?: string;
+  dashboard?: () => TrafficSnapshot;
+  attempts?: number;
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<{ server: Server; port: number }> {
+  const pair = options.pair ?? new PairBoard();
+  const server = createServer((request, response) => {
+    handleHttp(request, response, {
+      resolveFile: options.resolve,
+      pairToken: options.pairToken ?? "",
+      pair,
+      dashboardToken: options.dashboardToken ?? "",
+      dashboard: options.dashboard,
+    });
+  });
+  return bindCvHost(server, options);
+}
+
+function handleHttp(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: {
+    resolveFile: (token: string) => HostedCv | null;
+    pairToken: string;
+    pair: PairBoard;
+    dashboardToken: string;
+    dashboard?: () => TrafficSnapshot;
+  },
+): void {
+  const url = requestUrl(request.url);
+  if (!url || request.method !== "GET") {
+    response.writeHead(404).end();
+    return;
+  }
+  if (url.pathname === "/healthz") {
+    response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    response.end("ok\n");
+    return;
+  }
+  if (url.pathname === "/") {
+    writeLanding(response, request);
+    return;
+  }
+  if (url.pathname === "/favicon.png") {
+    writeAsset(response, logoPng(), "image/png");
+    return;
+  }
+  if (url.pathname === "/favicon.svg") {
+    const body = faviconSvg();
+    response.writeHead(200, {
+      "Content-Type": "image/svg+xml; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    response.end(body);
+    return;
+  }
+  if (url.pathname === "/og.png") {
+    writeAsset(response, ogImage(), "image/png");
+    return;
+  }
+  if (url.pathname === "/fischer.webp") {
+    writeAsset(response, heroWebp(), "image/webp");
+    return;
+  }
+  if (url.pathname === "/fischer-mark.webp") {
+    writeAsset(response, markWebp(), "image/webp");
+    return;
+  }
+  if (url.pathname === "/pair") {
+    writePair(response, request, url, options.pairToken, options.pair);
+    return;
+  }
+  if (url.pathname === "/dashboard" || url.pathname === "/dashboard.json") {
+    writeDashboard(response, request, url, options.dashboardToken, options.dashboard, url.pathname === "/dashboard.json");
+    return;
+  }
+  const token = cvTokenFromPath(url.pathname);
+  const file = token ? options.resolveFile(token) : null;
+  if (!file) {
+    response.writeHead(404).end();
+    return;
+  }
+  const bytes = readFileSync(file.path);
+  response.writeHead(200, {
+    "Content-Type": file.mime,
+    "Content-Length": String(bytes.length),
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Disposition": `attachment; filename="${asciiFileName(file.fileName)}"`,
+  });
+  response.end(bytes);
+}
+
+function writeAsset(response: ServerResponse, body: Buffer | null, contentType: string): void {
+  if (!body) {
+    response.writeHead(404).end();
+    return;
+  }
+  response.writeHead(200, {
+    "Content-Type": contentType,
+    "Content-Length": String(body.length),
+    "Cache-Control": "public, max-age=86400",
+    "X-Content-Type-Options": "nosniff",
+  });
+  response.end(body);
+}
+
+function writeLanding(response: ServerResponse, request: IncomingMessage): void {
+  const html = landingHtml(requestOrigin(request));
+  response.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "public, max-age=300",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy":
+      "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+  });
+  response.end(html);
+}
+
+function writePair(
+  response: ServerResponse,
+  request: IncomingMessage,
+  url: URL,
+  pairToken: string,
+  pair: PairBoard,
+): void {
+  if (!pairToken) {
+    response.writeHead(404).end();
+    return;
+  }
+  const query = url.searchParams.get("token") ?? "";
+  const header = bearer(request.headers.authorization);
+  if (!tokenMatches(pairToken, query) && !tokenMatches(pairToken, header)) {
+    response.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    response.end("Unauthorized\n");
+    return;
+  }
+  const code = pair.current();
+  const body = code
+    ? `<p>Pairing code</p><p class="code">${escapeHtml(code)}</p><p>On your phone: WhatsApp, Linked devices, Link a device, Link with phone number instead. Type the 8 characters. The hyphen is only a separator.</p>`
+    : `<p>No pairing code yet. This page refreshes every few seconds, and a new code replaces the old one when it expires. The same code is printed in the service logs. If the phone is already linked, this page stays empty.</p>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="5"><title>kngfshr pairing</title><style>body{font-family:sans-serif;margin:2rem}.code{font-size:2rem;letter-spacing:.2rem}</style></head><body><h1>kngfshr</h1>${body}</body></html>`;
+  response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(html);
+}
+
+function writeDashboard(
+  response: ServerResponse,
+  request: IncomingMessage,
+  url: URL,
+  dashboardToken: string,
+  dashboard: (() => TrafficSnapshot) | undefined,
+  asJson: boolean,
+): void {
+  if (!dashboardToken || !dashboard) {
+    response.writeHead(404).end();
+    return;
+  }
+  const query = url.searchParams.get("token") ?? "";
+  const header = bearer(request.headers.authorization);
+  if (!tokenMatches(dashboardToken, query) && !tokenMatches(dashboardToken, header)) {
+    response.writeHead(401, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    response.end("Unauthorized\n");
+    return;
+  }
+  const stats = dashboard();
+  if (asJson) {
+    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(dashboardJson(stats));
+    return;
+  }
+  response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(dashboardHtml(stats));
+}
+
+function requestUrl(raw: string | undefined): URL | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw, "http://127.0.0.1");
+  } catch {
+    return null;
+  }
+}
+
+function bearer(header: string | undefined): string {
+  if (!header) return "";
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match?.[1] ?? "";
+}
+
+function tokenMatches(expected: string, given: string): boolean {
+  if (!expected || !given) return false;
+  const left = createHash("sha256").update(expected).digest();
+  const right = createHash("sha256").update(given).digest();
+  return timingSafeEqual(left, right);
+}
+
+function escapeHtml(value: string): string {
+  const entities: Record<string, string> = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;",
+  };
+  return value.replace(/[&<>"']/g, (char) => entities[char] ?? char);
+}
+
+async function bindCvHost(
+  server: Server,
+  options: {
+    host: string;
+    port: number;
+    attempts?: number;
+    sleep?: (ms: number) => Promise<void>;
+  },
+): Promise<{ server: Server; port: number }> {
+  const attempts = options.attempts ?? CV_BIND_ATTEMPTS;
+  const sleep = options.sleep ?? delay;
+  let last: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const port = await listen(server, options.port, options.host);
+      return { server, port };
+    } catch (error) {
+      last = error;
+      if (!isAddrInUse(error) || attempt === attempts) {
+        server.close();
+        throw error;
+      }
+      await sleep(CV_BIND_DELAY_MS);
+    }
+  }
+  server.close();
+  throw last instanceof Error ? last : new Error("CV file server did not start");
+}
+
+function listen(server: Server, port: number, host: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const fail = (error: Error) => {
+      server.off("listening", ready);
+      reject(error);
+    };
+    const ready = () => {
+      server.off("error", fail);
+      const address = server.address();
+      resolve(address && typeof address === "object" ? address.port : port);
+    };
+    server.once("error", fail);
+    server.once("listening", ready);
+    try {
+      server.listen(port, host);
+    } catch (error) {
+      server.off("error", fail);
+      server.off("listening", ready);
+      reject(error instanceof Error ? error : new Error("CV file server did not start"));
+    }
+  });
+}
+
+function isAddrInUse(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === "EADDRINUSE");
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function asciiFileName(fileName: string): string {
+  const cleaned = fileName.replace(/[^\w.\- ]+/g, "").trim().slice(0, 80);
+  return cleaned || "cv";
+}

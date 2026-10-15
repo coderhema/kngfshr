@@ -1,0 +1,577 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Server } from "node:http";
+
+import { decryptPollVote } from "@whiskeysockets/baileys";
+import QRCode from "qrcode";
+
+import { assertNever } from "./assert-never.js";
+import { KngfshrBot } from "./bot.js";
+import { SteelClient } from "./steel/client.js";
+import { HttpChatClient } from "./chat/client.js";
+import { CareerGuide } from "./chat/converse.js";
+import { BUILTIN_PERSONA, loadPersona, systemPrompt } from "./chat/persona.js";
+import { routeIntent } from "./chat/intent.js";
+import { runStudentTool } from "./chat/tools.js";
+import { chatStartupLine, interactiveSendMode, loadEnvFile, readConfig, whatsAppLoginIssue, type AppConfig } from "./config.js";
+import { CvVault } from "./cv/files.js";
+import { PairBoard, startCvHost } from "./cv/host.js";
+import { interpretCvText } from "./cv/interpret.js";
+import { llamaParseText } from "./cv/llamaparse.js";
+import { readCvText } from "./cv/read.js";
+import { HttpDecisionClient } from "./decision/client.js";
+import { FallbackDecisionClient, type DecisionProviderAttempt } from "./decision/session.js";
+import { classifyPosting, classifyText } from "./decision/classify.js";
+import { steerRun } from "./decision/steer.js";
+import type { DecisionCache, DecisionClient } from "./decision/types.js";
+import { browserRunId, isBrowserRun } from "./jobs/browser-apply.js";
+import { loadStickerPack } from "./stickers/pack.js";
+import { transcribeVoice } from "./voice/deepgram.js";
+import { createLogger } from "./logger.js";
+import { PresenceController } from "./presence.js";
+import { DecisionRanker } from "./rank/decision-ranker.js";
+import { OutboundGate, RateLimiter } from "./rate-limit.js";
+import { emptyCounts, type TrafficSnapshot } from "./stats/traffic.js";
+import { HttpSourceClient } from "./sources/http-client.js";
+import { CatalogRefresher } from "./sources/refresh.js";
+import { createSource, DEFAULT_SOURCE_SPECS, loadSourceSpecs } from "./sources/registry.js";
+import type { SourceSpec } from "./sources/types.js";
+import { Store } from "./store.js";
+import { TinyFishClient } from "./tinyfish/client.js";
+import type { Reply } from "./types.js";
+import { backupAndClearAuth } from "./whatsapp/auth-reset.js";
+import { createBaileysSocket } from "./whatsapp/baileys-socket.js";
+import { runConnection, type WaSocket } from "./whatsapp/connection.js";
+import { RenderBook } from "./whatsapp/interactive.js";
+import { downloadWhatsAppDocument } from "./whatsapp/media.js";
+import type { RawInbound } from "./whatsapp/normalize.js";
+
+async function main(): Promise<void> {
+  loadEnvFile(".env");
+  let config: AppConfig;
+  try {
+    config = readConfig(process.env);
+  } catch (error) {
+    await serveHealthAfterConfigError(error);
+    return;
+  }
+  const log = createLogger(config.logLevel);
+  if (!config.tinyFishApiKey) {
+    log.warn("TINYFISH_API_KEY is empty. Public career-page APIs still refresh. Page scraping, discovery, and applications need the key.");
+  }
+  const decisions = openDecisionClient(config, (message) => log.warn(message));
+  if (decisions) log.info(`Decision scoring is on via ${config.decision.provider}.`);
+  else log.info("Decision scoring is off. Ranking uses the local rules.");
+  if (config.llamaApiKey) log.info("LlamaParse is on.");
+  else log.info("LlamaParse is off. PDFs, DOCX, and OCR still read a CV locally.");
+  if (config.steelApiKey) log.info("Steel is on.");
+  else log.info("Steel is off. TinyFish still fills applications.");
+  if (config.deepgramApiKey) log.info("Deepgram is on.");
+  else log.info("Deepgram is off. Voice notes stay off until DEEPGRAM_API_KEY is set.");
+  log.info(chatStartupLine(config));
+  const loginIssue = whatsAppLoginIssue(config);
+  if (loginIssue) log.warn(loginIssue);
+  for (const invite of config.inviteWarnings) {
+    log.warn(`Ignoring GROUP_INVITES entry that is not a WhatsApp invite: ${invite}`);
+  }
+  mkdirSync(config.authDir, { recursive: true });
+  mkdirSync(config.cvDir, { recursive: true });
+  const held: { store: Store | null } = { store: null };
+  const tinyfish = new TinyFishClient({ apiKey: config.tinyFishApiKey, log });
+  const vault = new CvVault(config.cvDir);
+  const pairing = new PairBoard();
+  let cvServer: Server | null = null;
+  let current: WaSocket | null = null;
+  let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  const stopped = { value: false };
+  let stopping = false;
+  const shutdown = (signal: "SIGINT" | "SIGTERM") => {
+    if (stopping) return;
+    stopping = true;
+    stopped.value = true;
+    log.info(`Received ${signal}. Closing WhatsApp.`);
+    if (refreshTimer) clearInterval(refreshTimer);
+    current?.end(new Error("shutdown"));
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+  try {
+    const hosted = await startCvHost({
+      host: config.cvHost,
+      port: config.cvPort,
+      pairToken: config.pairToken,
+      pair: pairing,
+      dashboardToken: config.dashboardToken,
+      dashboard: () => (held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),
+      resolve: (token) => {
+        const file = vault.fileFor(token);
+        const owner = held.store?.profileByCvToken(token);
+        if (!file || !owner) return null;
+        return { path: file.path, mime: file.mime, fileName: owner.fileName };
+      },
+    });
+    cvServer = hosted.server;
+    const dashboard = config.dashboardToken ? " Dashboard: /dashboard." : "";
+    log.info(`CV files are available on http://${config.cvHost}:${hosted.port}/cv/<token>. Public page: /. Health check: /healthz.${dashboard}`);
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "error";
+    if (config.listenRequired) {
+      log.error(`The HTTP server did not bind ${config.cvHost}:${config.cvPort} (${code}).`);
+      throw error;
+    }
+    log.warn(`The CV file server did not start (${code}). A saved CV can still fill a form when CV_PUBLIC_BASE is unset.`);
+  }
+  let opened: Store;
+  try {
+    opened = Store.open(config.databasePath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "database error";
+    log.warn(`The database at ${config.databasePath} did not open (${message}). WhatsApp is off.`);
+    if (!cvServer || !config.listenRequired) throw error;
+    log.warn("The health check stays up.");
+    await waitUntilStopped(stopped);
+    cvServer.close();
+    return;
+  }
+  held.store = opened;
+  const store = opened;
+  const browser = config.steelApiKey
+    ? new SteelClient({ apiKey: config.steelApiKey, log, timeoutMs: config.applySessionMinutes * 60_000 })
+    : null;
+  const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);
+  if (stickers.length > 0) log.info(`Sticker pack has ${stickers.length} stickers.`);
+  const pendingDocs = new Map<string, RawInbound>();
+  let botJids: string[] = [];
+
+  const sources = loadSources(config.sourcesFile, (message) => log.warn(message)).map((item) => createSource(item));
+  const decisionCache: DecisionCache = {
+    read: (key, now, ttlMs) => store.readDecision(key, now, ttlMs),
+    write: (input) => store.writeDecision(input),
+  };
+  const refresher = new CatalogRefresher({
+    store,
+    client: new HttpSourceClient({ tinyfish }),
+    sources,
+    log,
+    clock: { now: () => Date.now() },
+    classify: decisions
+      ? (posting) => classifyPosting(posting, decisions, decisionCache, config.decision, Date.now())
+      : undefined,
+  });
+  let refreshTail: Promise<void> = Promise.resolve();
+  const runRefresh = () => {
+    refreshTail = refreshTail
+      .then(() => refresher.refresh())
+      .catch((error: unknown) => {
+        log.warn(`Catalog refresh failed: ${error instanceof Error ? error.name : "error"}`);
+      });
+  };
+  runRefresh();
+  refreshTimer = config.refreshMs > 0 ? setInterval(runRefresh, config.refreshMs) : undefined;
+
+  const ranker = new DecisionRanker({
+    client: decisions,
+    cache: decisionCache,
+    thresholds: config.decision,
+    candidates: config.decision.candidates,
+    log,
+  });
+  const limiter = new RateLimiter();
+  const interactive = new RenderBook();
+  const chatClient = openChatClient(config, (message) => log.warn(message));
+  const chat = openCareerGuide(
+    config,
+    store,
+    ranker,
+    limiter,
+    tinyfish,
+    vault,
+    decisions,
+    decisionCache,
+    chatClient,
+    (message) => log.warn(message),
+    browser,
+  );
+  let deliverNow: (replies: Reply[]) => Promise<void> = async () => {};
+  let socketPresence: {
+    markRead: (message: Parameters<PresenceController["markRead"]>[0]) => Promise<void>;
+    update: (jid: string, presence: "composing" | "paused") => Promise<void>;
+  } = {
+    markRead: async () => {},
+    update: async () => {},
+  };
+  const presence = new PresenceController({
+    readReceipts: config.readReceipts,
+    typingIndicator: config.typingIndicator,
+    markRead: (message) => socketPresence.markRead(message),
+    update: (jid, kind) => socketPresence.update(jid, kind),
+  });
+  const bot = new KngfshrBot({
+    store,
+    tinyfish,
+    ranker,
+    limiter,
+    clock: { now: () => Date.now() },
+    config,
+    log,
+    deliverNow: (replies) => deliverNow(replies),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    interactive,
+    presence,
+    acceptInvite: async (code) => {
+      if (!current) throw new Error("WhatsApp is not connected yet.");
+      const groupJid = await current.groupAcceptInvite(code);
+      if (!groupJid) throw new Error("WhatsApp did not accept the invite.");
+    },
+    downloadDocument: async (messageId) => {
+      const raw = pendingDocs.get(messageId);
+      pendingDocs.delete(messageId);
+      if (!raw) throw new Error("Document is no longer available");
+      return downloadWhatsAppDocument(raw, current?.updateMediaMessage, {
+        log: (message) => log.info(message),
+      });
+    },
+    browser,
+    stickers,
+    transcribeVoice: config.deepgramApiKey
+      ? (bytes, mime) => transcribeVoice({ apiKey: config.deepgramApiKey, bytes, mime })
+      : null,
+    readCvText: async (bytes, kind) => {
+      if (config.llamaApiKey) {
+        const parsed = await llamaParseText({
+          apiKey: config.llamaApiKey,
+          bytes,
+          fileName: `cv.${kind}`,
+          mime: cvMime(kind),
+        });
+        if (parsed) return parsed;
+      }
+      return readCvText(bytes, kind, { log: (message) => log.info(message) });
+    },
+    extractCv: chatClient ? (text) => interpretCvText(text, chatClient) : undefined,
+    vault,
+    decisions: decisions
+      ? {
+          classifyText: (text) => classifyText(text, decisions, decisionCache, config.decision, Date.now()),
+          steerRun: (input) => steerRun(input, decisions, decisionCache, config.decision, Date.now()),
+        }
+      : undefined,
+    router: {
+      route: (text) => routeIntent(text, decisions, decisionCache, config.decision, Date.now()),
+    },
+    chat: chat ? { reply: (userJid, text, turn) => chat.reply(userJid, text, turn) } : undefined,
+  });
+
+  let loginMode: "qr" | "pairing" = config.authMode;
+  if (loginIssue) {
+    log.info(`kngfshr is up without WhatsApp (${config.authMode}). Auth: ${config.authDir}`);
+  } else {
+    log.info(`kngfshr starting (${loginMode} login). Auth: ${config.authDir}`);
+  }
+  try {
+    if (loginIssue) {
+      await waitUntilStopped(stopped);
+    } else {
+      await runConnection({
+      createSocket: () =>
+        createBaileysSocket(config.authDir, {
+          authMode: loginMode,
+          onLog: (level, message) => {
+            if (level === "warn") log.warn(message);
+            else log.info(message);
+          },
+        }),
+      handleMessage: (message, jids) => bot.handle(message, jids),
+      recordTraffic: (hit) => store.recordTraffic(hit),
+      refresh: () => bot.refreshApplications(),
+      authMode: loginMode,
+      pairingPhone: config.pairingPhone,
+      onLoggedOut: async () => {
+        const backup = backupAndClearAuth(config.authDir);
+        loginMode = "pairing";
+        pairing.clear();
+        if (backup) log.info(`Saved the logged-out WhatsApp session at ${backup}.`);
+      },
+      startupInvites: config.inviteCodes,
+      inviteDelayMs: config.inviteDelayMs,
+      pollMs: config.pollMs,
+      gate: new OutboundGate(config.outboundMinGapMs, config.outboundMaxPerWindow, config.outboundWindowMs),
+      reconnectBaseMs: config.reconnectBaseMs,
+      reconnectMaxMs: config.reconnectMaxMs,
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      now: () => Date.now(),
+      shouldStop: () => stopped.value,
+      onQr: (qr) => {
+        void QRCode.toString(qr, { type: "terminal", small: true }).then((drawn) => {
+          process.stdout.write(`\n${drawn}\nWhatsApp → Linked devices → Link a device. Scan this QR.\n`);
+        });
+      },
+      onPairingCode: (code) => {
+        pairing.set(code);
+        process.stdout.write(
+          `\nPairing code: ${code}\nOn your phone: WhatsApp → Linked devices → Link a device → Link with phone number instead.\nType the 8 characters. The hyphen is only a separator.\nIf the phone says the code is wrong, wait for a new code. Delete ${config.authDir} only after a real logout.\n`,
+        );
+        log.info(`Pairing code: ${code}`);
+      },
+      onReady: (userJid) => {
+        pairing.clear();
+        log.info(userJid ? "WhatsApp connected." : "WhatsApp connected without a user id.");
+      },
+      onLog: (level, message) => {
+        if (level === "error") log.error(message);
+        else if (level === "warn") log.warn(message);
+        else log.info(message);
+      },
+      botJids: () => botJids,
+      setBotJids: (jids) => {
+        botJids = [...new Set(jids.filter(Boolean))];
+      },
+      noteSent: (id) => bot.rememberSent(id),
+      onSocket: (socket) => {
+        current = socket;
+      },
+      bindDeliver: (deliver) => {
+        deliverNow = deliver;
+      },
+      bindPresence: (actions) => {
+        socketPresence = actions;
+      },
+      interactiveMode: interactiveSendMode(config),
+      interactive,
+      pollCipher: {
+        decrypt(input) {
+          const vote = decryptPollVote(
+            { encPayload: input.encPayload, encIv: input.encIv },
+            {
+              pollCreatorJid: input.pollCreatorJid,
+              pollMsgId: input.pollMsgId,
+              pollEncKey: input.pollEncKey,
+              voterJid: input.voterJid,
+            },
+          );
+          return vote.selectedOptions ?? [];
+        },
+      },
+      onDocument: (raw) => {
+        const id = raw.key?.id;
+        if (!id) return;
+        pendingDocs.set(id, raw);
+        if (pendingDocs.size <= 30) return;
+        const oldest = pendingDocs.keys().next().value;
+        if (oldest) pendingDocs.delete(oldest);
+      },
+      });
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "kngfshr failed to start";
+    log.error(message);
+    if (!cvServer || !config.listenRequired) throw error;
+    log.warn("Startup failed after /healthz was bound. The health check stays up and WhatsApp stays off.");
+    await waitUntilStopped(stopped);
+  } finally {
+    if (refreshTimer) clearInterval(refreshTimer);
+    cvServer?.close();
+    await refreshTail;
+    store.close();
+  }
+}
+
+function openCareerGuide(
+  config: AppConfig,
+  store: Store,
+  ranker: DecisionRanker,
+  limiter: RateLimiter,
+  tinyfish: TinyFishClient,
+  vault: CvVault,
+  decisions: DecisionClient | null,
+  decisionCache: DecisionCache,
+  client: HttpChatClient | null,
+  warn: (message: string) => void,
+  browser: SteelClient | null,
+): CareerGuide | null {
+  if (!client) return null;
+  let persona = BUILTIN_PERSONA;
+  try {
+    const loaded = loadPersona(config.chat.personaPath);
+    if (loaded) persona = loaded;
+  } catch {
+    warn(`Could not read ${config.chat.personaPath}. Using the built-in persona.`);
+  }
+  return new CareerGuide({
+    client,
+    system: systemPrompt(persona, config.prefix),
+    now: () => Date.now(),
+    memory: {
+      read: (userJid) => store.recentChat(userJid),
+      append: (userJid, userText, assistantText, now) => store.appendChat(userJid, userText, assistantText, now),
+    },
+    runTool: (userJid, name, rawArguments, turn) =>
+      runStudentTool(name, rawArguments, {
+        userJid,
+        store,
+        ranker,
+        limiter,
+        config,
+        now: Date.now(),
+        tinyfish,
+        browser,
+        vault,
+        classifyText: decisions
+          ? (text) => classifyText(text, decisions, decisionCache, config.decision, Date.now())
+          : null,
+        audience: turn.audience,
+        allowSubmit: turn.allowSubmit,
+        allowDelete: turn.allowDelete,
+        privateNotes: turn.privateNotes,
+        language: turn.language,
+        allowLinkCheck: turn.allowLinkCheck,
+        utterance: turn.utterance,
+        cancelRunning: async () => {
+          const running = store.latestByStatus(userJid, "running");
+          if (!running?.runId) return;
+          if (isBrowserRun(running.runId)) {
+            await browser?.cancelApplication(browserRunId(running.runId));
+            return;
+          }
+          await tinyfish.cancelRun(running.runId);
+        },
+      }),
+  });
+}
+
+function cvMime(kind: "pdf" | "docx" | "image"): string {
+  switch (kind) {
+    case "pdf":
+      return "application/pdf";
+    case "docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case "image":
+      return "application/octet-stream";
+    default:
+      return assertNever(kind);
+  }
+}
+
+function openChatClient(config: AppConfig, warn: (message: string) => void): HttpChatClient | null {
+  if (!config.chat.cerebrasApiKey && !config.chat.openRouterApiKey) return null;
+  return new HttpChatClient({
+    cerebrasApiKey: config.chat.cerebrasApiKey,
+    openRouterApiKey: config.chat.openRouterApiKey,
+    model: config.chat.model,
+    fallbackModel: config.chat.fallbackModel,
+    openRouterModel: config.chat.openRouterModel,
+    onFailure: warn,
+  });
+}
+
+function openDecisionClient(config: AppConfig, warn: (message: string) => void): DecisionClient | null {
+  const providers = decisionAttempts(config);
+  if (providers.length === 0) return null;
+  return new FallbackDecisionClient({ providers, log: warn });
+}
+
+function decisionAttempts(config: AppConfig): DecisionProviderAttempt[] {
+  const order: DecisionProviderAttempt["name"][] = ["jev", "openrouter", "foundry"];
+  const selected = config.decision.provider;
+  if (selected === "off") return [];
+  const start = order.indexOf(selected);
+  const attempts: DecisionProviderAttempt[] = [];
+  for (const name of order.slice(start)) {
+    const client = decisionClient(config, name);
+    if (client) attempts.push({ name, client });
+  }
+  return attempts;
+}
+
+function decisionClient(config: AppConfig, name: DecisionProviderAttempt["name"]): HttpDecisionClient | null {
+  switch (name) {
+    case "jev":
+      if (!config.decision.jevApiKey) return null;
+      return new HttpDecisionClient({
+        provider: "jev",
+        apiKey: config.decision.jevApiKey,
+        model: config.decision.jevModel,
+        endpoint: config.decision.jevBaseUrl,
+      });
+    case "openrouter":
+      if (!config.decision.openRouterApiKey) return null;
+      return new HttpDecisionClient({
+        provider: "openrouter",
+        apiKey: config.decision.openRouterApiKey,
+        model: config.decision.model,
+      });
+    case "foundry":
+      if (!config.decision.foundryEndpoint || !config.decision.foundryApiKey) return null;
+      return new HttpDecisionClient({
+        provider: "foundry",
+        apiKey: config.decision.foundryApiKey,
+        model: config.decision.foundryDeployment,
+        endpoint: config.decision.foundryEndpoint,
+      });
+    default:
+      return assertNever(name);
+  }
+}
+
+function loadSources(path: string, warn: (message: string) => void): SourceSpec[] {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return loadSourceSpecs(parsed);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "unreadable";
+    warn(`Could not read ${path} (${detail}). Using the built-in source list.`);
+    return DEFAULT_SOURCE_SPECS;
+  }
+}
+
+main().catch((error: unknown) => {
+  const message = error instanceof Error ? error.message : "kngfshr failed to start";
+  console.error(message);
+  process.exitCode = 1;
+});
+
+async function serveHealthAfterConfigError(error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : "kngfshr failed to start";
+  console.error(message);
+  const port = Number((process.env.PORT ?? "").trim());
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    process.exitCode = 1;
+    return;
+  }
+  console.error(`Serving /healthz on 0.0.0.0:${port}. WhatsApp stays off until the configuration is valid.`);
+  const hosted = await startCvHost({
+    host: "0.0.0.0",
+    port,
+    resolve: () => null,
+  });
+  const stopped = { value: false };
+  const stop = () => {
+    stopped.value = true;
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  await waitUntilStopped(stopped);
+  hosted.server.close();
+}
+
+function waitUntilStopped(stopped: { value: boolean }): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setInterval(() => {
+      if (!stopped.value) return;
+      clearInterval(timer);
+      resolve();
+    }, 250);
+  });
+}
+
+function blankTraffic(): TrafficSnapshot {
+  return {
+    users: 0,
+    messages: 0,
+    dms: 0,
+    groups: 0,
+    community: 0,
+    today: emptyCounts(),
+    week: emptyCounts(),
+  };
+}

@@ -1,0 +1,62 @@
+# Always-on paid web service. `starter` is the legacy name for 0.5 CPU / 512 MB ($7/month).
+# A persistent disk forces a single instance and disables zero-downtime deploys, so a
+# redeploy stops the old process before the new one starts. Do not add a `scaling` block
+# and do not raise the instance count: two processes would both log into WhatsApp.
+services:
+  - type: web
+    name: kngfshr
+    runtime: node
+    plan: starter
+    numInstances: 1
+    healthCheckPath: /healthz
+    buildCommand: npm ci && npm run build && node scripts/fetch-tessdata.mjs
+    startCommand: npm start
+    disk:
+      name: kngfshr-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATA_DIR
+        value: /var/data
+      - key: REFRESH_MS
+        value: "21600000"
+      - key: AUTH_MODE
+        value: pairing
+      - key: CHAT_MODEL
+        value: gpt-oss-120b
+      - key: CHAT_FALLBACK_MODEL
+        value: qwen-3.8-27b
+      - key: INTERACTIVE_MESSAGES
+        value: "false"
+      - key: TINYFISH_API_KEY
+        sync: false
+      - key: LLAMA_CLOUD_API_KEY
+        sync: false
+      - key: STEEL_API_KEY
+        sync: false
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: APPLY_SESSION_MINUTES
+        sync: false
+      - key: APPLY_DAILY_PER_USER
+        sync: false
+      - key: APPLY_CONCURRENCY
+        sync: false
+      - key: OWNER_JID
+        sync: false
+      - key: ANNOUNCE_ON_DEPLOY
+        sync: false
+      - key: CEREBRAS_API_KEY
+        sync: false
+      - key: JEV_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: PAIRING_PHONE
+        sync: false
+      - key: PAIR_TOKEN
+        sync: false
+      - key: DASHBOARD_TOKEN
+        generateValue: true

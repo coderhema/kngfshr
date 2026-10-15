@@ -1,0 +1,381 @@
+import { assertNever } from "../assert-never.js";
+import { parseSearchText } from "../jobs/constraints.js";
+import { countryCodeFor } from "../opportunities/places.js";
+import { parseEducation } from "../opportunities/student.js";
+import type { EducationLevel, OpportunityType, TrainingProgramme } from "../opportunities/types.js";
+import type { ProfileDraft } from "../types.js";
+
+export interface JobsCommand {
+  type: "jobs";
+  role: string;
+  location: string;
+  opportunityType: OpportunityType | null;
+  country: string | null;
+  level: EducationLevel | null;
+  remoteOnly: boolean;
+  company: string;
+  programme: TrainingProgramme | null;
+}
+
+export type Command =
+  | { type: "help" }
+  | JobsCommand
+  | { type: "results" }
+  | { type: "profile_show" }
+  | { type: "profile_set"; fields: ProfileDraft }
+  | { type: "apply"; rank: number }
+  | { type: "confirm" }
+  | { type: "cancel" }
+  | { type: "status"; applicationId?: string }
+  | { type: "join"; invite: string }
+  | { type: "cv" }
+  | { type: "delete"; confirm: boolean }
+  | { type: "check"; text: string }
+  | { type: "announce"; send: boolean }
+  | { type: "updates"; enabled: boolean }
+  | {
+      type: "filters";
+      show: boolean;
+      opportunityType: OpportunityType | null;
+      country: string | null;
+      level: EducationLevel | null;
+      location: string | null;
+      remote: boolean | null;
+    }
+  | { type: "unknown"; raw: string };
+
+export type InboundDecision = { action: "ignore" } | { action: "run"; command: Command };
+
+export function decideInbound(input: {
+  text: string;
+  isGroup: boolean;
+  mentioned: boolean;
+  replyToBot?: boolean;
+  /** A numbered or keyword reply to a menu this person was just shown. */
+  choiceHit?: boolean;
+  prefix: string;
+  botDigits: readonly string[];
+}): InboundDecision {
+  const collapsed = input.text.replace(/\s+/g, " ").trim();
+  let withoutMention = collapsed;
+  for (const digits of input.botDigits) {
+    if (digits) withoutMention = withoutMention.replaceAll(`@${digits}`, " ");
+  }
+  withoutMention = withoutMention.replace(/\s+/g, " ").trim();
+  const prefixed =
+    collapsed.toLowerCase().startsWith(input.prefix.toLowerCase()) ||
+    withoutMention.toLowerCase().startsWith(input.prefix.toLowerCase());
+  if (input.isGroup && !prefixed && !input.mentioned && !input.replyToBot && !input.choiceHit) return { action: "ignore" };
+  const rest = activatedText(input.text, input.prefix, input.botDigits);
+  if (!rest) {
+    if (input.isGroup) return { action: "run", command: { type: "help" } };
+    return { action: "ignore" };
+  }
+  return { action: "run", command: parseCommand(rest) };
+}
+
+export function parseCommand(text: string): Command {
+  const trimmed = text.replace(/\s+/g, " ").trim();
+  const match = trimmed.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+  const head = (match?.[1] ?? "").toLowerCase().replace(/^!+/, "").replace(/[.,:;!?]+$/g, "");
+  const body = match?.[2]?.trim() ?? "";
+  switch (head) {
+    case "help":
+    case "commands":
+      return { type: "help" };
+    case "jobs":
+    case "search":
+      return parseJobs(body);
+    case "filters":
+    case "filter":
+      return parseFilters(body);
+    case "results":
+    case "list":
+      return { type: "results" };
+    case "profile":
+      return parseProfile(body);
+    case "apply":
+      return parseApply(body);
+    case "confirm":
+    case "yes":
+    case "submit":
+      return body ? { type: "unknown", raw: trimmed } : { type: "confirm" };
+    case "cancel":
+    case "no":
+      return body ? { type: "unknown", raw: trimmed } : { type: "cancel" };
+    case "stop":
+      if (body.toLowerCase() === "updates") return { type: "updates", enabled: false };
+      return body ? { type: "unknown", raw: trimmed } : { type: "cancel" };
+    case "updates":
+      if (body.toLowerCase() === "off") return { type: "updates", enabled: false };
+      if (body.toLowerCase() === "on") return { type: "updates", enabled: true };
+      return { type: "unknown", raw: trimmed };
+    case "announce":
+      if (!body) return { type: "announce", send: false };
+      if (body.toLowerCase() === "send") return { type: "announce", send: true };
+      return { type: "unknown", raw: trimmed };
+    case "status":
+    case "applications": {
+      const applicationId = body.split(/\s+/)[0];
+      return applicationId ? { type: "status", applicationId } : { type: "status" };
+    }
+    case "join":
+      return body ? { type: "join", invite: body } : { type: "unknown", raw: trimmed };
+    case "cv":
+    case "resume":
+      return body ? { type: "unknown", raw: trimmed } : { type: "cv" };
+    case "delete":
+    case "forget":
+      return body.toLowerCase() === "confirm"
+        ? { type: "delete", confirm: true }
+        : body
+          ? { type: "unknown", raw: trimmed }
+          : { type: "delete", confirm: false };
+    case "check":
+      return { type: "check", text: body };
+    default:
+      return { type: "unknown", raw: trimmed };
+  }
+}
+
+export function commandFingerprint(command: Command): string {
+  switch (command.type) {
+    case "help":
+      return "help";
+    case "jobs":
+      return `jobs:${command.role}:${command.location}:${command.opportunityType ?? ""}:${command.country ?? ""}:${command.level ?? ""}:${command.remoteOnly ? "remote" : ""}:${command.company}:${command.programme ?? ""}`;
+    case "results":
+      return "results";
+    case "filters":
+      return `filters:${command.show ? "show" : "set"}:${command.opportunityType ?? ""}:${command.country ?? ""}:${command.level ?? ""}:${command.location ?? ""}:${command.remote === null ? "" : command.remote ? "1" : "0"}`;
+    case "profile_show":
+      return "profile_show";
+    case "profile_set":
+      return `profile_set:${command.fields.email ?? ""}:${command.fields.name ?? ""}`;
+    case "apply":
+      return `apply:${command.rank}`;
+    case "confirm":
+      return "confirm";
+    case "cancel":
+      return "cancel";
+    case "status":
+      return `status:${command.applicationId ?? ""}`;
+    case "join":
+      return `join:${command.invite}`;
+    case "cv":
+      return "cv";
+    case "delete":
+      return `delete:${command.confirm ? "confirm" : ""}`;
+    case "check":
+      return `check:${command.text.slice(0, 60)}`;
+    case "announce":
+      return command.send ? "announce:send" : "announce";
+    case "updates":
+      return command.enabled ? "updates:on" : "updates:off";
+    case "unknown":
+      return `unknown:${command.raw}`;
+    default:
+      return assertNever(command);
+  }
+}
+
+function parseJobs(body: string): Command {
+  let opportunityType: OpportunityType | null = null;
+  let country: string | null = null;
+  let level: EducationLevel | null = null;
+  const stripped = body.replace(/\b(type|country|level)\s*:\s*(\S+)/gi, (_full, key: string, raw: string) => {
+    const name = key.toLowerCase();
+    const value = raw.replace(/[.,]$/, "");
+    if (name === "type") {
+      const parsed = parseOpportunityWord(value);
+      if (parsed) opportunityType = parsed;
+    } else if (name === "country") {
+      const code = countryCodeFor(value);
+      if (code) country = code;
+    } else if (name === "level") {
+      const parsed = parseEducation(value);
+      if (parsed) level = parsed;
+    }
+    return " ";
+  });
+  const parsed = parseSearchText(stripped);
+  return {
+    type: "jobs",
+    role: parsed.role,
+    location: parsed.location,
+    opportunityType: opportunityType ?? parsed.type,
+    country: country ?? parsed.country,
+    level: level ?? parsed.level,
+    remoteOnly: parsed.remoteOnly,
+    company: parsed.company,
+    programme: parsed.programme,
+  };
+}
+
+function parseOpportunityWord(value: string): OpportunityType | null {
+  const key = value.trim().toLowerCase();
+  switch (key) {
+    case "job":
+    case "jobs":
+      return "job";
+    case "intern":
+    case "internship":
+    case "internships":
+      return "internship";
+    case "opportunity":
+    case "opportunities":
+    case "fellowship":
+    case "fellowships":
+    case "scholarship":
+    case "scholarships":
+      return "opportunity";
+    case "graduate":
+      return "opportunity";
+    default:
+      if (/^graduate[-\s]program(?:me|mes)?$/.test(key) || /^graduate[-\s]programs$/.test(key)) return "opportunity";
+      return null;
+  }
+}
+
+function parseProfile(body: string): Command {
+  const trimmed = body.trim();
+  if (!trimmed || trimmed.toLowerCase() === "show") return { type: "profile_show" };
+  return { type: "profile_set", fields: parseProfileFields(trimmed) };
+}
+
+export function parseProfileFields(body: string): ProfileDraft {
+  const parts = body
+    .replace(/\n+/g, " | ")
+    .split("|")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const fields: ProfileDraft = {};
+  for (const part of parts) {
+    const sep = part.indexOf(":");
+    if (sep === -1) continue;
+    const key = part.slice(0, sep).trim().toLowerCase().replace(/\s+/g, "");
+    const value = part.slice(sep + 1).trim();
+    if (!value) continue;
+    if (key === "year" || key === "yr") {
+      fields[/^\d{4}$/.test(value) ? "graduationYear" : "studyYear"] = value;
+      continue;
+    }
+    const mapped = mapProfileKey(key);
+    if (!mapped) continue;
+    fields[mapped] = value;
+  }
+  return fields;
+}
+
+function parseApply(body: string): Command {
+  const rankText = body.trim().replace(/^#/, "");
+  if (!/^[1-9]\d*$/.test(rankText)) return { type: "unknown", raw: `apply ${body}`.trim() };
+  return { type: "apply", rank: Number(rankText) };
+}
+
+function mapProfileKey(key: string): keyof ProfileDraft | null {
+  switch (key) {
+    case "name":
+    case "fullname":
+      return "name";
+    case "email":
+    case "mail":
+      return "email";
+    case "phone":
+    case "mobile":
+    case "whatsapp":
+      return "phone";
+    case "cv":
+    case "cvlink":
+    case "cvurl":
+    case "resume":
+      return "cvUrl";
+    case "skill":
+    case "skills":
+      return "skills";
+    case "level":
+    case "education":
+    case "qualification":
+      return "education";
+    case "year":
+    case "studyyear":
+      return "studyYear";
+    case "field":
+    case "course":
+    case "major":
+      return "field";
+    case "country":
+    case "based":
+    case "basedcountry":
+      return "basedCountry";
+    case "nationality":
+      return "nationality";
+    case "auth":
+    case "workauth":
+    case "visa":
+      return "workAuth";
+    case "remote":
+      return "wantsRemote";
+    case "school":
+    case "university":
+    case "uni":
+    case "college":
+      return "school";
+    case "graduation":
+    case "graduationyear":
+    case "gradyear":
+    case "grad":
+      return "graduationYear";
+    case "city":
+    case "location":
+    case "where":
+      return "city";
+    default:
+      return null;
+  }
+}
+
+export function activatedText(text: string, prefix: string, botDigits: readonly string[]): string {
+  let rest = text.replace(/\s+/g, " ").trim();
+  for (const digits of botDigits) {
+    if (!digits) continue;
+    rest = rest.replaceAll(`@${digits}`, " ");
+  }
+  rest = rest.replace(/\s+/g, " ").trim();
+  if (prefix && rest.toLowerCase().startsWith(prefix.toLowerCase())) rest = rest.slice(prefix.length).trim();
+  return rest;
+}
+
+function parseFilters(body: string): Command {
+  const empty = {
+    type: "filters" as const,
+    show: true,
+    opportunityType: null,
+    country: null,
+    level: null,
+    location: null,
+    remote: null,
+  };
+  if (!body || /^(show|list)$/i.test(body)) return empty;
+  let opportunityType: OpportunityType | null = null;
+  let country: string | null = null;
+  let level: EducationLevel | null = null;
+  let location: string | null = null;
+  let remote: boolean | null = null;
+  const stripped = body.replace(/\b(type|country|level|location|remote)\s*:\s*([^\s|]+)/gi, (_full, key: string, raw: string) => {
+    const name = key.toLowerCase();
+    const value = raw.replace(/[.,]$/, "");
+    if (name === "type") opportunityType = parseOpportunityWord(value);
+    else if (name === "country") country = countryCodeFor(value) ?? null;
+    else if (name === "level") level = parseEducation(value);
+    else if (name === "location") location = value.slice(0, 80);
+    else if (name === "remote") remote = !/^(0|no|false|off)$/i.test(value);
+    return " ";
+  });
+  if (remote === null && /\bremote\b/i.test(stripped)) remote = true;
+  if (!opportunityType && !country && !level && !location && remote === null) {
+    return { type: "unknown", raw: `filters ${body}`.trim() };
+  }
+  return { type: "filters", show: false, opportunityType, country, level, location, remote };
+}
+
