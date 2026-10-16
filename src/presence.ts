@@ -52,8 +52,15 @@ export class PresenceController {
     },
   ) {}
 
+  private readonly readIds = new Set<string>();
+
+  /** Blue ticks once per message; failures are swallowed. */
   async markRead(message: InboundMessage): Promise<void> {
     if (!this.options.readReceipts) return;
+    const key = `${message.chatJid}|${message.id}`;
+    if (this.readIds.has(key)) return;
+    this.readIds.add(key);
+    if (this.readIds.size > 2000) this.readIds.delete(this.readIds.values().next().value as string);
     await this.safe(() => this.options.markRead(message));
   }
 

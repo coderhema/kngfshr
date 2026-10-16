@@ -30,7 +30,7 @@ export async function createBaileysSocket(authDir: string, options: BaileysSocke
     await saveCreds();
     options.onLog?.("warn", "Cleared an unfinished WhatsApp login so pairing can start again.");
   }
-  const logger = pino({ level: "silent" });
+  const logger = pino({ level: process.env.WA_LOG_LEVEL?.trim() || "warn" });
   const chosen = pickWaVersion(await probe(fetchLatestWaWebVersion), await probe(fetchLatestBaileysVersion));
   const pairing = options.authMode === "pairing";
   const browser = pairing ? Browsers.macOS("Chrome") : Browsers.macOS("Desktop");

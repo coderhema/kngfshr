@@ -408,7 +408,10 @@ export class KngfshrBot {
       const screening = this.screeningTurn(message, (choice ?? message.text).trim());
       if (screening) {
         const replies = await screening;
-        if (replies) return replies;
+        if (replies) {
+          await this.markRead(message);
+          return replies;
+        }
       }
     }
     const decision = quoted

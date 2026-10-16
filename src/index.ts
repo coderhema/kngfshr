@@ -1,3 +1,4 @@
+import "./log-filter.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { TregClient } from "./tinyfish/treg.js";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
