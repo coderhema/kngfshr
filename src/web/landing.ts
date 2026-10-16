@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { ICON_VERSION } from "./logo.js";
 
 const CHAT_URL = "https://wa.me/2348023008587?text=Hi%20kngfshr%20%F0%9F%91%8B";
-const TINYFISH_URL = "https://www.tinyfish.ai";
+const TINYFISH_URL = "https://agent.tinyfish.ai/sign-up?ref=v1.dXNlcl8zR1Y2S3h2MFVnUlE1Wm81MGVveDhHNVVXQnc.-wPNPIMkbc00UpanH0mSSiuphABVB1IPtsnE3XJsk8U";
 const JOIN_URL = "https://wa.me/2348023008587?text=!join%20";
 
 const PAGE_TITLE = "kngfshr — a big sibling for the job hunt";
