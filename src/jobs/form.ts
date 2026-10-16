@@ -1,7 +1,7 @@
 import { assertNever } from "../assert-never.js";
 import { parseProfileFields } from "../commands/parse.js";
 import type { Profile, ProfileDraft } from "../types.js";
-import { fitAnswer, isSkipAnswer, splitListAnswers } from "./missing-answers.js";
+import { fitAnswer, isOpenQuestion, isSkipAnswer, splitListAnswers } from "./missing-answers.js";
 
 export const FORM_FIELD_KEYS = [
   "name",
@@ -25,6 +25,8 @@ export interface NeededField {
   label: string;
   /** Choices the form offers, when known. An answer is fitted to the closest one. */
   options?: string[];
+  /** Checkbox group or multi-select: more than one option may be picked. */
+  multi?: boolean;
 }
 
 const APPLY_PHRASE = /\bapply(?:\s+to|\s+for)?\s+(?:this|that|it|here)\b/i;
@@ -117,7 +119,14 @@ export function normalizeFields(value: unknown): NeededField[] {
     const options = Array.isArray(record?.options)
       ? record.options.map((option) => textOf(option).trim()).filter(Boolean).slice(0, 20)
       : [];
-    const field: NeededField = { key, label: label || labelFor(key), ...(options.length > 0 ? { options } : {}) };
+    const kind = `${textOf(record?.type)} ${textOf(record?.kind)}`.toLowerCase();
+    const multi = options.length > 0 && (record?.multi === true || /\b(?:checkbox|multi)/.test(kind));
+    const field: NeededField = {
+      key,
+      label: label || labelFor(key),
+      ...(options.length > 0 ? { options } : {}),
+      ...(multi ? { multi: true } : {}),
+    };
     const id = field.key === "other" ? `other:${field.label.toLowerCase()}` : field.key;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -228,6 +237,62 @@ export function askForFields(
   if (missing.some((field) => field.key === "cv")) lines.push("Or send your CV here as a PDF, Word file, or photo.");
   const body = lines.join("\n").trim();
   return eligibilityNote ? `${eligibilityNote}\n\n${body}` : body;
+}
+
+/**
+ * One form question. A choice question goes out as a poll with the form's own options (the
+ * prompt is built by the caller); a text question is just the question.
+ */
+export function askOneField(
+  job: { title: string; company: string },
+  field: NeededField,
+  left: number,
+  eligibilityNote: string,
+  opening: boolean,
+): string {
+  const lines: string[] = [];
+  if (opening) {
+    const at = job.company ? ` at ${job.company}` : "";
+    lines.push(
+      left > 1
+        ? `To apply to *${job.title || "this job"}*${at} I need ${left} answers. I'll ask one at a time.`
+        : `To apply to *${job.title || "this job"}*${at} I need one more answer.`,
+      "",
+    );
+  }
+  const raw = fieldLabel(field);
+  const label = raw.charAt(0).toUpperCase() + raw.slice(1);
+  lines.push(left > 1 && !opening ? `*${label}* (${left} left)` : `*${label}*`);
+  if (field.key === "cv") lines.push("Send your CV here as a PDF, Word file, or photo.");
+  else if ((field.options?.length ?? 0) >= 2) lines.push(field.multi ? "Pick every answer that applies in the poll." : "Pick one answer in the poll.");
+  else if (isOpenQuestion(label)) lines.push("Reply with your answer in your own words. A few sentences is fine.");
+  else lines.push("Reply with your answer.");
+  if (opening && left > 1) lines.push("", "Tip: you can also send several answers at once as a numbered list.");
+  const body = lines.join("\n").trim();
+  return opening && eligibilityNote ? `${eligibilityNote}\n\n${body}` : body;
+}
+
+/**
+ * A typed reply to a choice question, matched to the form's real options. Null when it does not
+ * fit, so the same question is asked again instead of guessing.
+ */
+export function matchFieldOption(field: NeededField, text: string): string | null {
+  const options = field.options ?? [];
+  if (options.length === 0) return null;
+  const answer = text.trim().replace(/[.!]+$/g, "").trim();
+  if (!answer) return null;
+  const fits = (part: string): string | null => {
+    const fitted = fitAnswer(field.label, part, options);
+    return options.includes(fitted) ? fitted : null;
+  };
+  const whole = fits(answer);
+  if (whole) return whole;
+  if (!field.multi) return null;
+  const parts = answer.split(/\s*(?:,|;|\/|\band\b|\n)\s*/i).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return null;
+  const picked = parts.map(fits);
+  if (picked.some((item) => !item)) return null;
+  return [...new Set(picked as string[])].join(", ");
 }
 
 export function applyPreview(input: {

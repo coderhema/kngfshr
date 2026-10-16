@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isSkipAnswer, type AnswerReader } from "./jobs/missing-answers.js";
+import { isSkipAnswer, looksLikeAnswerList, type AnswerReader } from "./jobs/missing-answers.js";
 
 import { assertNever } from "./assert-never.js";
 import { announcementAudience, announcementBody, announceGapMs, latestAnnouncement } from "./announce/changelog.js";
@@ -77,7 +77,7 @@ import { classifyJobUrl, postingLinksFromHtml } from "./pipeline/classify.js";
 import { urlsInText } from "./pipeline/x.js";
 import {
   acceptsCvReview,
-  askForFields,
+  askOneField,
   answeredField,
   answersFrom,
   applyAnswer,
@@ -86,6 +86,7 @@ import {
   declinesCv,
   enteredLines,
   fieldLabel,
+  matchFieldOption,
   missingFields,
   remainingFields,
   wantsToApply,
@@ -135,7 +136,7 @@ import {
   cvUnreadable,
   deleteWarning,
   formatPreview,
-  askMissingFields,
+  askMissingOne,
   filledProofText,
   guidedApplyMessage,
   type GuidedReason,
@@ -1243,7 +1244,16 @@ export class KngfshrBot {
     const profile = this.deps.store.getProfile(message.senderJid);
     const asked = fieldsForIntake(intake);
     const missing = missingFields(profile, asked, intake.extras);
-    const answered = optionVote(text, missing) ?? answersFrom(text, missing);
+    const job = { title: intake.title, company: intake.company, eligibilityNote: intake.eligibilityNote };
+    if (missing.length === 0) {
+      const search = this.deps.store.latestSearch(message.senderJid, this.now());
+      return this.advanceIntake(message, intake, intake.listingId || search?.listings[0]?.id || "");
+    }
+    // A greeting while a question is open is not an answer. Ask the same question again.
+    if (isGreeting(text.trim())) return this.askIntake(message, "", missing, job, false);
+    const read = readFieldReply(text, missing);
+    if ("reask" in read) return this.askIntake(message, read.reask, missing, job, false);
+    const answered = read.answered;
     const remembered = rememberFields(profile, answered.draft);
     const extras = { ...intake.extras, ...answered.extras };
     this.deps.store.saveProfile({
@@ -1267,8 +1277,8 @@ export class KngfshrBot {
     );
     if (still.length > 0) {
       const problem = remembered.problems[0] ? `${remembered.problems[0]}\n\n` : "";
-      const lead = still.length === missing.length && !problem ? `${NO_ANSWERS_READ}\n\n` : "";
-      return this.askIntake(message, `${lead}${problem}${askForFields({ title: intake.title, company: intake.company }, still, intake.eligibilityNote)}`, still);
+      const lead = still.length === missing.length && !problem ? `${NO_ANSWER_READ}\n\n` : "";
+      return this.askIntake(message, `${lead}${problem}`, still, job, false);
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     const listingId = intake.listingId || search?.listings[0]?.id || "";
@@ -1290,12 +1300,10 @@ export class KngfshrBot {
       this.deps.store.saveIntake(intake);
       return this.askIntake(
         message,
-        askForFields(
-          { title: intake.title, company: intake.company },
-          missing.length > 0 ? missing : asked,
-          intake.eligibilityNote,
-        ),
+        "",
         missing.length > 0 ? missing : asked,
+        { title: intake.title, company: intake.company, eligibilityNote: intake.eligibilityNote },
+        true,
       );
     }
     if (isLinkedInJobUrl(intake.url)) return this.linkedInGuide(message, intake, profile);
@@ -1424,12 +1432,23 @@ ${result.text}` : lead);
   }
 
   /** The field list as text, then one poll per choice question (exact form options) so a tap answers it. */
-  private askIntake(message: InboundMessage, text: string, fields: readonly NeededField[]): Reply[] {
-    const replies = this.deliverApply(message, text);
-    for (const field of fields.filter((item) => (item.options?.length ?? 0) >= 2).slice(0, 3)) {
-      replies.push(...this.deliverApply(message, field.label, questionPrompt(field.label, field.options ?? [])));
-    }
-    return replies;
+  /**
+   * Asks only the first open form question. A choice question carries a poll with the form's
+   * real options; a text question is just the question. The next one goes out after an answer.
+   */
+  private askIntake(
+    message: InboundMessage,
+    lead: string,
+    fields: readonly NeededField[],
+    job: { title: string; company: string; eligibilityNote: string },
+    opening: boolean,
+  ): Reply[] {
+    const field = fields[0];
+    if (!field) return this.deliverApply(message, lead.trim() || "Paste the job link and I'll open the form.");
+    const text = `${lead}${askOneField(job, field, fields.length, job.eligibilityNote, opening)}`;
+    const options = field.options ?? [];
+    const prompt = options.length >= 2 ? questionPrompt(fieldLabel(field), options, { multi: field.multi === true }) : undefined;
+    return this.deliverApply(message, text, prompt);
   }
 
   private deliverApply(message: InboundMessage, text: string, prompt?: ReplyPrompt, bind?: ReplyBind): Reply[] {
@@ -1793,8 +1812,10 @@ ${result.text}` : lead);
       this.deps.store.saveIntake(intake);
       return this.askIntake(
         message,
-        askForFields({ title: intake?.title || application.title, company: intake?.company || application.siteName }, missing, intake?.eligibilityNote ?? ""),
+        "",
         missing,
+        { title: intake.title || application.title, company: intake.company || application.siteName, eligibilityNote: intake.eligibilityNote },
+        true,
       );
     }
     this.deps.store.setApplicationSource(application.id, message.id, message.chatJid);
@@ -2265,7 +2286,7 @@ ${result.text}` : lead);
     this.deps.store.noteApplyUse(application.userJid, application.id, now);
     this.deps.store.markApplication(application.id, "running", `need:${needed.join("|")}`, now, storedNeedAnswers());
     this.holdRun(application);
-    const text = askMissingFields(application.title, needed);
+    const text = askMissingOne(application.title, needed, true);
     return this.stopReply(application, text, snapshot, now);
   }
 
@@ -3082,8 +3103,15 @@ ${result.text}` : lead);
     const fields = labels.map((label) => ({ key: neededKey(label), label }));
     const profile = this.deps.store.getProfile(message.senderJid);
     const ticket = this.deps.store.applyTicket(running.id);
-    const answered = answersFrom(text, fields);
-    await this.readMissingWithModel(text, fields, answered);
+    const current = fields[0];
+    if (current && isGreeting(text.trim())) return this.say(message.chatJid, askMissingOne(running.title, labels, false));
+    // One question at a time. A labeled reply or a clear list still answers several at once.
+    const listed = looksLikeAnswerList(text, fields.length);
+    let answered = fields.length > 1
+      ? listed ? answersFrom(text, fields) : answersFrom(text.replace(/\r?\n+/g, " | "), fields)
+      : { draft: {} as ProfileDraft, extras: {} as Record<string, string> };
+    if (!hasAnswers(answered) && !looksLikeRequest(text)) await this.readMissingWithModel(text, fields, answered);
+    if (!hasAnswers(answered) && current && !looksLikeRequest(text)) answered = answersFrom(text, [current]);
     const remembered = rememberFields(profile, answered.draft);
     if (profile) {
       this.deps.store.saveProfile({
@@ -3103,8 +3131,8 @@ ${result.text}` : lead);
       this.deps.store.saveApplyExtras(running.id, extras);
       const next = still.map((field) => fieldLabel(field));
       this.deps.store.markApplication(running.id, "running", `need:${next.join("|")}`, this.now(), storedNeedAnswers());
-      const lead = still.length === fields.length ? `${NO_ANSWERS_READ}\n\n` : "";
-      return this.say(message.chatJid, `${lead}${askMissingFields(running.title, next)}`);
+      const lead = still.length === fields.length ? `${NO_ANSWER_READ}\n\n` : "";
+      return this.say(message.chatJid, `${lead}${askMissingOne(running.title, next, false)}`);
     }
     this.deps.store.finishApply(running.id);
     const saved = this.deps.store.getProfile(message.senderJid);
@@ -3842,6 +3870,51 @@ function submissionBlocker(snapshot: RunSnapshot): "login" | "captcha" | "accoun
 }
 
 const NO_ANSWERS_READ = "I couldn't match that to the questions. Send one answer per line, in the same order.";
+const NO_ANSWER_READ = "I couldn't read an answer to that one.";
+
+function hasAnswers(answered: { draft: ProfileDraft; extras: Record<string, string> }): boolean {
+  return (
+    Object.values(answered.draft).some((value) => value !== undefined && value !== null && String(value).trim() !== "") ||
+    Object.values(answered.extras).some((value) => value.trim() !== "")
+  );
+}
+
+/**
+ * Reads a reply while form questions are open, one at a time. A poll vote or a typed option
+ * answers its question; a labeled reply or a clear list answers several at once; anything else
+ * answers only the first open question. A typed reply that fits none of a choice question's
+ * options asks that question again.
+ */
+export function readFieldReply(
+  text: string,
+  missing: readonly NeededField[],
+): { answered: { draft: ProfileDraft; extras: Record<string, string> } } | { reask: string } {
+  const current = missing[0];
+  if (!current) return { answered: { draft: {}, extras: {} } };
+  const vote = optionVote(text, missing);
+  if (vote) return { answered: vote };
+  if (missing.length > 1) {
+    const many = looksLikeAnswerList(text, missing.length) ? answersFrom(text, missing) : answersFrom(text.replace(/\r?\n+/g, " | "), missing);
+    if (hasAnswers(many)) return { answered: many };
+  }
+  const draft: ProfileDraft = {};
+  const extras: Record<string, string> = {};
+  if ((current.options?.length ?? 0) >= 2) {
+    const picked = matchFieldOption(current, text);
+    if (!picked) return { reask: "That isn't one of the choices for this one.\n\n" };
+    applyAnswer(current, picked, draft, extras);
+    return { answered: { draft, extras } };
+  }
+  if (looksLikeRequest(text)) return { reask: `${NO_ANSWER_READ}\n\n` };
+  const one = answersFrom(text, [current]);
+  if (!hasAnswers(one)) return { reask: `${NO_ANSWER_READ}\n\n` };
+  return { answered: one };
+}
+
+/** "find me software jobs in lagos" while a question is open is a request, not the answer. */
+function looksLikeRequest(text: string): boolean {
+  return /\b(?:find|search|look(?:ing)? for|show me|get me|any (?:jobs?|internships?))\b/i.test(text) && hasSearchIntent(text);
+}
 
 function fieldsForIntake(intake: ApplyIntake): ApplyIntake["fields"] {
   if (!intake.cvDeclined) return intake.fields;

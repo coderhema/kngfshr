@@ -60,6 +60,18 @@ function inlineNumbered(line: string): string[] {
   return items.filter(Boolean);
 }
 
+/**
+ * True when a reply is clearly several answers: a dash or numbered list, or exactly one plain
+ * line per open question. A two-line answer to one text question is not a list.
+ */
+export function looksLikeAnswerList(text: string, questions: number): boolean {
+  if (questions < 2) return false;
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (lines.length >= 2 && lines.filter((line) => BULLET.test(line)).length >= 2) return true;
+  if (lines.length === 1) return splitListAnswers(lines[0] ?? "").length >= 2;
+  return lines.length === questions;
+}
+
 /** Answers that mean "not now", so the question stays open. */
 export function isSkipAnswer(value: string): boolean {
   return /^(?:skip|pass|\?+|-+|later|idk|i don'?t know)$/i.test(value.trim());

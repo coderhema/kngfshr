@@ -311,8 +311,8 @@ describe("live transcript replay", () => {
 
     const ask = (await bot.handle(message({ id: "a1", text: "!apply to 1" }), BOT)).map((reply) => reply.text).join("\n");
     expect(ask.toLowerCase()).toContain("name");
-    expect(ask.toLowerCase()).toContain("email");
-    expect(ask.toLowerCase()).toContain("phone");
+    expect(ask).toContain("I need 3 answers");
+    expect(ask.toLowerCase()).not.toContain("phone");
     expect(ask).not.toContain("This posting needs a LinkedIn login");
 
     const phoneAsk = (

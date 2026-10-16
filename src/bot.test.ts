@@ -130,7 +130,7 @@ describe("KngfshrBot", () => {
     const carried = await bot.handle(message({ id: "nocv", text: "I don't have a CV" }), BOT);
     expect(tinyfish.inspected).toContain("https://jobs.example/intern-12");
     const carriedText = carried.map((reply) => reply.text).join("\n");
-    expect(carriedText.toLowerCase()).toContain("email");
+    expect(carriedText.toLowerCase()).toContain("one at a time");
     expect(carriedText.toLowerCase()).not.toContain("send your cv");
   });
 
@@ -659,7 +659,7 @@ describe("KngfshrBot", () => {
     await fresh.bot.handle(message({ id: "a3", text: "!apply 1" }), BOT);
     const skipped = await fresh.bot.handle(message({ id: "skip", text: "*skip*" }), BOT);
     const skippedText = skipped.map((reply) => reply.text).join("\n");
-    expect(skippedText.toLowerCase()).toContain("email");
+    expect(skippedText.toLowerCase()).toContain("one at a time");
     expect(skippedText).not.toContain("Send your CV");
     expect(fresh.tinyfish.inspected).toEqual(["https://apply.workable.com/j/nurse"]);
 
@@ -894,9 +894,10 @@ describe("KngfshrBot", () => {
     const text = asked[0]?.text ?? "";
     const ask = text.split("What I filled:")[0] ?? "";
     expect(text).toContain("Before I fill");
-    expect(ask).toContain("1. Address");
-    expect(ask).toContain("2. Salary");
-    expect(ask).toContain("3. Notice period");
+    expect(ask).toContain("I need 3 answers");
+    expect(ask).toContain("*Address*");
+    expect(ask).not.toContain("Salary");
+    expect(ask).not.toContain("Notice period");
     expect(ask).not.toContain("Phone");
     expect(ask).not.toContain("CV");
     expect(text).not.toContain("Per the task");
@@ -994,7 +995,7 @@ describe("KngfshrBot", () => {
     const running = store.latestByStatus(USER, "running");
     expect(running?.summary).toBe("need:Salary");
     expect(store.applyTicket(running?.id ?? "")?.extras).toEqual({ Address: "12 Broad Street, Lagos", "Notice period": "2 weeks" });
-    expect(first[0]?.text).toContain("1. Salary");
+    expect(first[0]?.text).toContain("*Salary*");
     expect(first[0]?.text).not.toContain("Address");
 
     await bot.handle(message({ id: "p2", text: "200000" }), BOT);
@@ -1022,7 +1023,7 @@ describe("KngfshrBot", () => {
     expect(reads).toEqual([{ text: "I live at 12 Broad Street, Lagos and can start in 2 weeks", labels: ["Address", "Salary", "Notice period"] }]);
     const running = store.latestByStatus(USER, "running");
     expect(running?.summary).toBe("need:Salary");
-    expect(reply[0]?.text).toContain("1. Salary");
+    expect(reply[0]?.text).toContain("*Salary*");
   });
 
   it("re-asks instead of searching when the answer reader fails", async () => {
@@ -1036,7 +1037,7 @@ describe("KngfshrBot", () => {
     const reply = await bot.handle(message({ id: "f1", text: "find me software jobs in lagos" }), BOT);
     expect(jevCalls).toEqual([]);
     expect(store.latestByStatus(USER, "running")?.summary).toBe("need:Address|Salary|Notice period");
-    expect(reply[0]?.text).toContain("1. Address");
+    expect(reply[0]?.text).toContain("*Address*");
   });
 
   it("asks for Workable fields the posting left out before a fill starts", async () => {
@@ -1072,9 +1073,9 @@ describe("KngfshrBot", () => {
     const text = asked.map((reply) => reply.text).join("\n");
     expect(tinyfish.inspected).toContain("https://apply.workable.com/j/nurse");
     expect(tinyfish.started).toHaveLength(0);
-    expect(text).toContain("1. Address");
-    expect(text).toContain("2. Salary");
-    expect(text).toContain("3. Notice period");
+    expect(text).toContain("I need 3 answers");
+    expect(text).toContain("*Address*");
+    expect(text).not.toContain("Salary");
     expect(text).not.toContain("- Phone");
     expect(text).not.toContain("- CV");
     expect(text).not.toContain("Per the task");
@@ -2102,8 +2103,9 @@ describe("KngfshrBot", () => {
     expect(early).toEqual([]);
     release();
     const asked = await pending;
-    expect(asked[0]?.text).toContain("still need");
-    expect(asked[0]?.text).toContain("school");
+    expect(asked[0]?.text).toContain("one at a time");
+    expect(asked[0]?.text).toContain("*Name*");
+    expect(asked[0]?.text).not.toContain("school");
     expect(asked[0]?.text).not.toContain("1. Confirm");
     expect(asked[0]?.prompt).toBeUndefined();
     expect(store.latestSearch(USER)?.listings[0]?.url).toContain("jobs.example");

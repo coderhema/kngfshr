@@ -706,6 +706,24 @@ export function profileFilledLines(profile: Profile): Array<{ label: string; val
   return lines;
 }
 
+/** The first open answer the form still needs. The next is asked after the reply. */
+export function askMissingOne(title: string, labels: readonly string[], opening: boolean): string {
+  const name = plain(title) || "this job";
+  const first = labels[0] ?? "";
+  const lines: string[] = [];
+  if (opening) {
+    lines.push(
+      labels.length > 1
+        ? `Before I fill *${name}* I need ${labels.length} answers. I'll ask one at a time.`
+        : `Before I fill *${name}* I need one answer.`,
+      "",
+    );
+  }
+  lines.push(labels.length > 1 && !opening ? `*${first}* (${labels.length} left)` : `*${first}*`, "Reply with your answer.");
+  if (opening && labels.length > 1) lines.push("", "Tip: you can also send several answers at once as a numbered list.");
+  return lines.join("\n");
+}
+
 /** One WhatsApp message for every required answer the form still needs. */
 export function askMissingFields(title: string, labels: readonly string[]): string {
   const name = plain(title) || "this job";

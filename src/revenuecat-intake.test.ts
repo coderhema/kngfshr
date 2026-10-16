@@ -65,14 +65,56 @@ async function revenueCatIntake(jevCalls: string[]) {
 }
 
 describe("RevenueCat missing-fields transcript", () => {
-  it("asks the nine questions once, as a numbered list", async () => {
+  it("asks only the first of the nine questions", async () => {
     const jevCalls: string[] = [];
     const { asked } = await revenueCatIntake(jevCalls);
-    const prompts = asked.filter((reply) => reply.text.includes("I still need"));
+    const prompts = asked.filter((reply) => reply.text.includes("I need 9 answers"));
     expect(prompts).toHaveLength(1);
     const text = prompts[0]?.text ?? "";
-    QUESTIONS.forEach((question, index) => expect(text).toContain(`${index + 1}. ${question.label}`));
+    expect(text).toContain("one at a time");
+    expect(text).toContain(QUESTIONS[0]!.label);
+    expect(text).not.toContain(QUESTIONS[1]!.label);
+    expect(prompts[0]?.prompt).toBeUndefined();
     expect(text).not.toContain("Same as what I just sent");
+  });
+
+  it("walks the questions one by one: text, poll, typed option, greeting, and a mismatch", async () => {
+    const jevCalls: string[] = [];
+    const { bot, store } = await revenueCatIntake(jevCalls);
+    const second = await bot.handle(message({ id: "q1", text: "Yes" }), BOT);
+    expect(store.getIntake(USER)?.extras[QUESTIONS[0]!.label]).toBe("Yes");
+    expect(second.map((reply) => reply.text).join("\n")).toContain(QUESTIONS[1]!.label);
+
+    // A two-line answer to a text question stays one answer.
+    const third = await bot.handle(message({ id: "q2", text: "Product analytics lead\nthen head of data" }), BOT);
+    expect(store.getIntake(USER)?.extras[QUESTIONS[1]!.label]).toBe("Product analytics lead\nthen head of data");
+    const poll = third.find((reply) => reply.prompt);
+    expect(poll?.text).toContain(QUESTIONS[2]!.label);
+    expect(poll?.prompt?.allowPoll).toBe(true);
+    expect(poll?.prompt?.sections[0]?.choices.map((choice) => choice.label)).toEqual(["A Browser", "A Mobile App", "The API"]);
+    expect(third.map((reply) => reply.text).join("\n")).not.toContain(QUESTIONS[3]!.label);
+
+    const hello = await bot.handle(message({ id: "hi", text: "good morning" }), BOT);
+    expect(hello.find((reply) => reply.prompt)?.text).toContain(QUESTIONS[2]!.label);
+    expect(store.getIntake(USER)?.extras[QUESTIONS[2]!.label]).toBeUndefined();
+
+    const wrong = await bot.handle(message({ id: "bad", text: "banana bread" }), BOT);
+    expect(wrong.map((reply) => reply.text).join("\n")).toContain("isn't one of the choices");
+    expect(wrong.find((reply) => reply.prompt)?.text).toContain(QUESTIONS[2]!.label);
+    expect(store.getIntake(USER)?.extras[QUESTIONS[2]!.label]).toBeUndefined();
+
+    const fourth = await bot.handle(message({ id: "vote", text: "a mobile app" }), BOT);
+    expect(store.getIntake(USER)?.extras[QUESTIONS[2]!.label]).toBe("A Mobile App");
+    expect(fourth.map((reply) => reply.text).join("\n")).toContain(QUESTIONS[3]!.label);
+
+    // Several answers at once still work as a shortcut and continue from the next open one.
+    const rest = await bot.handle(message({ id: "list", text: "1. PCB building\n2. 2 years\n3. yes" }), BOT);
+    const extras = store.getIntake(USER)?.extras ?? {};
+    expect(extras[QUESTIONS[3]!.label]).toBe("PCB building");
+    expect(extras[QUESTIONS[4]!.label]).toBe("No");
+    expect(extras[QUESTIONS[5]!.label]).toBe("Yes");
+    expect(rest.find((reply) => reply.prompt)?.text).toContain(QUESTIONS[6]!.label);
+    expect(jevCalls).toEqual([]);
   });
 
   it("maps the nine-line dash list in order, fits choices and the 3+ years bar, and moves on without Jev or a search", async () => {
@@ -106,8 +148,10 @@ describe("RevenueCat missing-fields transcript", () => {
     expect(jevCalls).toEqual([]);
     expect(text).not.toContain("Same as what I just sent");
     expect(text).not.toMatch(/Nothing is waiting for confirm/);
-    expect(text).toContain("I couldn't match that");
-    expect(text).toContain("1. Are you legally authorized");
+    expect(store.getIntake(USER)?.extras[QUESTIONS[0]!.label]).toBe("Yes");
+    expect(text).toContain(QUESTIONS[1]!.label);
+    expect(text).toContain("(8 left)");
+    expect(text).not.toContain(QUESTIONS[0]!.label);
     expect(store.getIntake(USER)?.stage).toBe("fields");
   });
 

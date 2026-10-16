@@ -442,14 +442,23 @@ function greenhouseOptions(record: Record<string, unknown>): string[] {
 
 function greenhouseFields(value: unknown): NeededField[] {
   if (!Array.isArray(value)) return [];
-  const shaped: Array<{ key: string; label: string; required: boolean; options?: string[] }> = [];
+  const shaped: Array<{ key: string; label: string; required: boolean; options?: string[]; multi?: boolean }> = [];
   for (const item of value) {
     const record = asRecord(item);
     if (!record) continue;
     const label = stringField(record, "label");
     if (!label) continue;
     const options = greenhouseOptions(record);
-    shaped.push({ key: keyFromLabel(label), label, required: record.required !== false, ...(options.length > 0 ? { options } : {}) });
+    // Greenhouse marks a checkbox group as multi_value_multi_select.
+    const inputs = Array.isArray(record.fields) ? record.fields : [];
+    const multi = inputs.some((input) => /multi_select/i.test(stringField(asRecord(input) ?? {}, "type")));
+    shaped.push({
+      key: keyFromLabel(label),
+      label,
+      required: record.required !== false,
+      ...(options.length > 0 ? { options } : {}),
+      ...(multi && options.length > 0 ? { multi: true } : {}),
+    });
   }
   return normalizeFields(shaped);
 }

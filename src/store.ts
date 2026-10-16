@@ -2098,7 +2098,7 @@ function parseFields(value: string): NeededField[] {
       const label = typeof record.label === "string" ? record.label : "";
       if (record.key === "other") {
         const options = Array.isArray(record.options) ? record.options.filter((option): option is string => typeof option === "string" && option.trim().length > 0) : [];
-        fields.push({ key: "other", label, ...(options.length > 0 ? { options } : {}) });
+        fields.push({ key: "other", label, ...(options.length > 0 ? { options } : {}), ...(options.length > 0 && record.multi === true ? { multi: true } : {}) });
         continue;
       }
       const key = asFieldKey(record.key);
