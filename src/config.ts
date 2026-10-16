@@ -18,6 +18,8 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface AppConfig {
   tinyFishApiKey: string;
+  /** treg team token: fallback for TinyFish Search/Fetch only. Empty turns it off. */
+  tregToken: string;
   authDir: string;
   databasePath: string;
   authMode: "qr" | "pairing";
@@ -175,6 +177,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
   const renderPort = envValue(env, "PORT");
   return {
     tinyFishApiKey: envValue(env, "TINYFISH_API_KEY"),
+    tregToken: envValue(env, "TREG_TOKEN"),
     authDir: storedPath(env, "AUTH_DIR", dataDir, "auth", "./data/auth"),
     databasePath: storedPath(env, "DATABASE_PATH", dataDir, "kngfshr.sqlite", "./data/kngfshr.sqlite"),
     authMode,
@@ -288,6 +291,7 @@ export function configForTests(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     ...readConfig({}),
     tinyFishApiKey: "test-key",
+    tregToken: "",
     commandsPerWindow: 30,
     searchesPerWindow: 10,
     appliesPerWindow: 10,

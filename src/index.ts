@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { TregClient } from "./tinyfish/treg.js";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { join } from "node:path";
@@ -88,7 +89,9 @@ async function main(): Promise<void> {
   mkdirSync(config.cvDir, { recursive: true });
   const held: { store: Store | null } = { store: null };
   const outreachGate: { repo: OutreachRepo | null } = { repo: null };
-  const tinyfish = new TinyFishClient({ apiKey: config.tinyFishApiKey, log });
+  const treg = config.tregToken ? new TregClient({ token: config.tregToken }) : null;
+  if (treg) log.info("treg is on as the Search/Fetch fallback.");
+  const tinyfish = new TinyFishClient({ apiKey: config.tinyFishApiKey, log, treg });
   const vault = new CvVault(config.cvDir);
   const pairing = new PairBoard();
   let cvServer: Server | null = null;
