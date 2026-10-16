@@ -1,7 +1,7 @@
 import { assertNever } from "../assert-never.js";
 import { parseProfileFields } from "../commands/parse.js";
 import type { Profile, ProfileDraft } from "../types.js";
-import { isSkipAnswer, splitListAnswers } from "./missing-answers.js";
+import { fitAnswer, isSkipAnswer, splitListAnswers } from "./missing-answers.js";
 
 export const FORM_FIELD_KEYS = [
   "name",
@@ -23,6 +23,8 @@ export type Blocker = "none" | "login" | "captcha" | "account";
 export interface NeededField {
   key: FormFieldKey | "other";
   label: string;
+  /** Choices the form offers, when known. An answer is fitted to the closest one. */
+  options?: string[];
 }
 
 const APPLY_PHRASE = /\bapply(?:\s+to|\s+for)?\s+(?:this|that|it|here)\b/i;
@@ -112,7 +114,10 @@ export function normalizeFields(value: unknown): NeededField[] {
     const required = record?.required;
     if (required === false || required === "false") continue;
     const key = FIELD_ALIASES[rawKey.trim().toLowerCase().replace(/[\s-]+/g, "_")] ?? "other";
-    const field: NeededField = { key, label: label || labelFor(key) };
+    const options = Array.isArray(record?.options)
+      ? record.options.map((option) => textOf(option).trim()).filter(Boolean).slice(0, 20)
+      : [];
+    const field: NeededField = { key, label: label || labelFor(key), ...(options.length > 0 ? { options } : {}) };
     const id = field.key === "other" ? `other:${field.label.toLowerCase()}` : field.key;
     if (seen.has(id)) continue;
     seen.add(id);
@@ -162,7 +167,7 @@ export function answersFrom(
     const label = part.slice(0, sep).trim();
     const value = part.slice(sep + 1).trim();
     const other = missing.find((field) => field.key === "other" && field.label.toLowerCase() === label.toLowerCase());
-    if (other && value) extras[other.label] = value.slice(0, 500);
+    if (other && value) extras[other.label] = fitAnswer(other.label, value, other.options ?? []).slice(0, 500);
   }
   const labeled = Object.values(draft).some((value) => value && value.trim()) || Object.keys(extras).length > 0;
   if (!labeled && missing.length === 1) {
@@ -188,7 +193,7 @@ export function answersFrom(
 
 /** Writes one answer onto the draft (profile fields) or extras (form-only questions). */
 export function applyAnswer(field: NeededField, value: string, draft: ProfileDraft, extras: Record<string, string>): void {
-  if (field.key === "other") extras[field.label] = value;
+  if (field.key === "other") extras[field.label] = fitAnswer(field.label, value, field.options ?? []).slice(0, 500);
   else Object.assign(draft, singleDraft(field.key, value));
 }
 

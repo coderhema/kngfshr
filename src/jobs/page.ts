@@ -425,15 +425,31 @@ function smartRecruitersText(job: Record<string, unknown>): string {
   return parts.filter(Boolean).join("\n");
 }
 
+/** Greenhouse puts choices under fields[].values[].label. */
+function greenhouseOptions(record: Record<string, unknown>): string[] {
+  const inputs = Array.isArray(record.fields) ? record.fields : [];
+  const labels: string[] = [];
+  for (const input of inputs) {
+    const values = asRecord(input)?.values;
+    if (!Array.isArray(values)) continue;
+    for (const value of values) {
+      const label = stringField(asRecord(value) ?? {}, "label");
+      if (label) labels.push(label);
+    }
+  }
+  return labels.slice(0, 20);
+}
+
 function greenhouseFields(value: unknown): NeededField[] {
   if (!Array.isArray(value)) return [];
-  const shaped: Array<{ key: string; label: string; required: boolean }> = [];
+  const shaped: Array<{ key: string; label: string; required: boolean; options?: string[] }> = [];
   for (const item of value) {
     const record = asRecord(item);
     if (!record) continue;
     const label = stringField(record, "label");
     if (!label) continue;
-    shaped.push({ key: keyFromLabel(label), label, required: record.required !== false });
+    const options = greenhouseOptions(record);
+    shaped.push({ key: keyFromLabel(label), label, required: record.required !== false, ...(options.length > 0 ? { options } : {}) });
   }
   return normalizeFields(shaped);
 }

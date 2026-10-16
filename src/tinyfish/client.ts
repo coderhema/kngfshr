@@ -118,6 +118,7 @@ const FORM_SCHEMA = {
           key: { type: "string" },
           label: { type: "string" },
           required: { type: "boolean" },
+          options: { type: "array", items: { type: "string" } },
         },
         required: ["key", "label", "required"],
       },

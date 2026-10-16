@@ -22,9 +22,21 @@ export function splitListAnswers(text: string): string[] {
   if (lines.length === 1) {
     const inline = inlineNumbered(lines[0] ?? "");
     if (inline.length >= 2) return inline;
+    const dashed = collapsedDashes(lines[0] ?? "");
+    if (dashed.length >= 2) return dashed;
     return [stripBullet(lines[0] ?? "")];
   }
   return lines.map((line) => stripBullet(line)).filter(Boolean);
+}
+
+/** "- a - b - c": a dash list whose line breaks were lost. Only when it opens with a dash. */
+function collapsedDashes(line: string): string[] {
+  if (!/^\s*[-•]\s+/.test(line)) return [];
+  return line
+    .replace(/^\s*[-•]\s+/, "")
+    .split(/\s+[-•]\s+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
 }
 
 function stripBullet(line: string): string {
@@ -139,4 +151,81 @@ export function validateModelAnswers(content: string, utterance: string, labels:
 
 function squash(value: string): string {
   return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+const YES = /^(?:yes|yeah|yep|yup|sure|of course|definitely|absolutely|correct|true|i do|i am|i have|i accept|i agree|i can|i will|accept|agree)\b/i;
+const NO = /^(?:no|nope|nah|not|never|false|i don'?t|i do not|i am not|i haven'?t|i have not|i can'?t|i cannot|i won'?t)\b/i;
+const YES_NO_QUESTION = /^(?:do|does|did|are|is|was|were|have|has|had|can|could|will|would|should|may)\b/i;
+
+function yearsIn(text: string): { years: number; plus: boolean } | null {
+  const match = text.match(/(\d+(?:\.\d+)?)\s*(\+)?\s*(?:years?|yrs?)\b/i);
+  return match ? { years: Number(match[1]), plus: Boolean(match[2]) } : null;
+}
+
+/** Yes or No for a yes/no question, using a "3+ years" bar when the question sets one. Empty when unclear. */
+export function yesNoAnswer(label: string, answer: string): "Yes" | "No" | "" {
+  const value = answer.trim().replace(/^[-*•\s]+/, "");
+  const bar = yearsIn(label);
+  const have = yearsIn(value);
+  if (bar && have) return have.years >= bar.years ? "Yes" : "No";
+  if (NO.test(value)) return "No";
+  if (YES.test(value)) return "Yes";
+  return "";
+}
+
+/**
+ * Fits a student's answer to the question: the closest listed option when there are options,
+ * Yes/No for a yes/no question, otherwise their words as given.
+ */
+export function fitAnswer(label: string, value: string, options: readonly string[] = []): string {
+  const answer = value.trim();
+  if (!answer) return "";
+  if (options.length > 0) return closestOption(label, answer, options) || answer;
+  if (YES_NO_QUESTION.test(label.trim())) return yesNoAnswer(label, answer) || answer;
+  return answer;
+}
+
+function closestOption(label: string, answer: string, options: readonly string[]): string {
+  const folded = squash(answer);
+  const exact = options.find((option) => squash(option) === folded);
+  if (exact) return exact;
+  const polarity = yesNoAnswer(label, answer);
+  if (polarity) {
+    const match = options.find((option) => new RegExp(`^${polarity}\\b`, "i").test(option.trim()));
+    if (match) return match;
+  }
+  const have = yearsIn(answer) ?? (/^\d+(?:\.\d+)?$/.test(answer) ? { years: Number(answer), plus: false } : null);
+  if (have) {
+    const ranged = options
+      .map((option) => ({ option, range: optionRange(option) }))
+      .filter((item): item is { option: string; range: { low: number; high: number } } => item.range !== null);
+    const fit = ranged.find((item) => have.years >= item.range.low && have.years <= item.range.high);
+    if (fit) return fit.option;
+  }
+  const words = new Set(folded.split(" ").filter((word) => word.length > 2));
+  let best = "";
+  let bestScore = 0;
+  for (const option of options) {
+    const optionWords = squash(option).split(" ").filter((word) => word.length > 2);
+    const shared = optionWords.filter((word) => words.has(word) || [...words].some((own) => own.startsWith(word) || word.startsWith(own))).length;
+    const score = optionWords.length > 0 ? shared / optionWords.length : 0;
+    if (score > bestScore) {
+      bestScore = score;
+      best = option;
+    }
+  }
+  return bestScore >= 0.5 ? best : "";
+}
+
+/** "1-2 years" -> 1..2, "3+ years" -> 3..inf, "Less than 1 year" -> 0..0.99, "None" -> 0..0. */
+function optionRange(option: string): { low: number; high: number } | null {
+  const text = option.toLowerCase();
+  if (/\b(none|no experience)\b/.test(text)) return { low: 0, high: 0 };
+  const less = text.match(/(?:less than|under|<)\s*(\d+)/);
+  if (less) return { low: 0, high: Number(less[1]) - 0.01 };
+  const span = text.match(/(\d+)\s*(?:-|–|to)\s*(\d+)/);
+  if (span) return { low: Number(span[1]), high: Number(span[2]) };
+  const plus = text.match(/(\d+)\s*\+|(\d+)\s*(?:or more|and above)/);
+  if (plus) return { low: Number(plus[1] ?? plus[2]), high: Number.POSITIVE_INFINITY };
+  return null;
 }

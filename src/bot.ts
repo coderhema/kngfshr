@@ -471,6 +471,8 @@ export class KngfshrBot {
       case "details":
         return this.jobDetails(message, command.searchId, command.rank);
       case "confirm": {
+        // A "yes" while the form questions are open is an answer, not a confirm or a search offer.
+        if (!command.applicationId && this.awaitingIntakeAnswers(message)) return this.acceptIntake(message, message.text);
         if (!command.applicationId) {
           const widened = this.searchOffer(message);
           if (widened) return this.searchDraft(message, widened);
@@ -515,6 +517,7 @@ export class KngfshrBot {
 
   /** "yes" takes the first offered next step. A named option takes that one. */
   private searchOffer(message: InboundMessage): SearchDraft | null {
+    if (this.collecting(message)) return null;
     if (this.deps.store.peekPending(message.senderJid, this.now()).kind !== "none") return null;
     if (this.deps.store.latestByStatus(message.senderJid, "running")) return null;
     const prior = this.deps.store.getSearchDraft(message.senderJid, this.now());
@@ -562,7 +565,8 @@ export class KngfshrBot {
       case "keep":
         return this.say(message.chatJid, "Nothing was deleted.");
       case "intake":
-        return this.acceptIntake(message, raw);
+        // raw is the parser's one-line copy; the answers need the original line breaks.
+        return this.acceptIntake(message, message.text.trim() || raw);
       case "job_link":
         return this.openJobLink(message, raw);
       case "check_post":
@@ -1172,6 +1176,15 @@ export class KngfshrBot {
     return leftover.length < 8 && !text.includes(":");
   }
 
+  /** The apply intake is waiting on form questions the profile can't answer. */
+  private awaitingIntakeAnswers(message: InboundMessage): boolean {
+    if (message.isGroup) return false;
+    const intake = this.deps.store.getIntake(message.senderJid);
+    if (!intake || intake.stage !== "fields") return false;
+    const profile = this.deps.store.getProfile(message.senderJid);
+    return missingFields(profile, fieldsForIntake(intake), intake.extras).length > 0;
+  }
+
   private collecting(message: InboundMessage): boolean {
     return !message.isGroup && this.deps.store.getIntake(message.senderJid) !== null;
   }
@@ -1222,7 +1235,8 @@ export class KngfshrBot {
     );
     if (still.length > 0) {
       const problem = remembered.problems[0] ? `${remembered.problems[0]}\n\n` : "";
-      return this.deliverApply(message, `${problem}${askForFields({ title: intake.title, company: intake.company }, still, intake.eligibilityNote)}`);
+      const lead = still.length === missing.length && !problem ? `${NO_ANSWERS_READ}\n\n` : "";
+      return this.deliverApply(message, `${lead}${problem}${askForFields({ title: intake.title, company: intake.company }, still, intake.eligibilityNote)}`);
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     const listingId = intake.listingId || search?.listings[0]?.id || "";
@@ -2901,7 +2915,8 @@ export class KngfshrBot {
       this.deps.store.saveApplyExtras(running.id, extras);
       const next = still.map((field) => fieldLabel(field));
       this.deps.store.markApplication(running.id, "running", `need:${next.join("|")}`, this.now(), storedNeedAnswers());
-      return this.say(message.chatJid, askMissingFields(running.title, next));
+      const lead = still.length === fields.length ? `${NO_ANSWERS_READ}\n\n` : "";
+      return this.say(message.chatJid, `${lead}${askMissingFields(running.title, next)}`);
     }
     this.deps.store.finishApply(running.id);
     const saved = this.deps.store.getProfile(message.senderJid);
@@ -3604,6 +3619,8 @@ function submissionBlocker(snapshot: RunSnapshot): "login" | "captcha" | "accoun
   if (parsed.submitted === true) return null;
   return applyBlocker(parsed) ?? applyBlocker({ confirmation: snapshot.errorMessage ?? "", notes: "", screenshot: "" });
 }
+
+const NO_ANSWERS_READ = "I couldn't match that to the questions. Send one answer per line, in the same order.";
 
 function fieldsForIntake(intake: ApplyIntake): ApplyIntake["fields"] {
   if (!intake.cvDeclined) return intake.fields;
