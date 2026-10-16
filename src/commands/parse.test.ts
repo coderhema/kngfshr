@@ -101,7 +101,9 @@ describe("parseCommand", () => {
     expect(parseCommand("apply 0")).toEqual({ type: "unknown", raw: "apply 0" });
     expect(parseCommand("yes")).toEqual({ type: "confirm" });
     expect(parseCommand("confirm later")).toEqual({ type: "unknown", raw: "confirm later" });
-    expect(parseCommand("stop")).toEqual({ type: "cancel" });
+    expect(parseCommand("stop")).toEqual({ type: "unknown", raw: "stop" });
+    expect(parseCommand("no")).toEqual({ type: "unknown", raw: "no" });
+    expect(parseCommand("cancel")).toEqual({ type: "cancel" });
     expect(parseCommand("status abc123")).toEqual({ type: "status", applicationId: "abc123" });
     expect(parseCommand("join https://chat.whatsapp.com/AbCdEfGh12")).toEqual({
       type: "join",

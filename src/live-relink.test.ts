@@ -128,7 +128,9 @@ describe("words that act on an application", () => {
       expect(isExplicitConfirm(text)).toBe(false);
       expect(isApproval(text)).toBe(false);
     }
-    for (const text of ["cancel", "no", "2", "Don't submit"]) expect(isExplicitCancel(text)).toBe(true);
+    for (const text of ["cancel", "2", "Cancel."]) expect(isExplicitCancel(text)).toBe(true);
+    // Only cancel or 2: "no" is often a real answer to a yes/no question.
+    for (const text of ["no", "stop", "Don't submit"]) expect(isExplicitCancel(text)).toBe(false);
     for (const text of ["yes", "1", "confirm", "Submit"]) expect(isExplicitConfirm(text)).toBe(true);
     for (const text of ["good", "looks good", "ok", "OK", "yes"]) expect(isApproval(text)).toBe(true);
   });

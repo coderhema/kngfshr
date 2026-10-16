@@ -4,7 +4,7 @@ import { isSkipAnswer, looksLikeAnswerList, type AnswerReader } from "./jobs/mis
 import { assertNever } from "./assert-never.js";
 import { announcementAudience, announcementBody, announceGapMs, latestAnnouncement } from "./announce/changelog.js";
 import { draftIsEmpty, mergeProfile, rememberFields } from "./commands/profile.js";
-import { activatedText, commandFingerprint, decideInbound, isApproval, isExplicitCancel, isExplicitConfirm, parseCommand, parseFieldEdit, parseProfileFields, type Command, type JobsCommand } from "./commands/parse.js";
+import { activatedText, commandFingerprint, decideInbound, isApproval, isCancelWord, isExplicitCancel, isExplicitConfirm, parseCommand, parseFieldEdit, parseProfileFields, type Command, type JobsCommand } from "./commands/parse.js";
 import type { ChatReply, ChatTurn } from "./chat/converse.js";
 import { explicitSubmit, hasSearchIntent, isGreeting, isSensitiveIntent, isVagueOpportunityAsk, routeWithRules, type IntentRoute } from "./chat/intent.js";
 import { announcesSearch, asksForSlot, planTurn, planUnderstood, type TurnFacts } from "./chat/turn.js";
@@ -412,6 +412,12 @@ export class KngfshrBot {
       if (voice) {
         const unsure = this.unsureVoiceDecision(message, voice);
         if (unsure) return unsure;
+      }
+      // While a form question is open every plain reply is an answer, numbers and "no" included.
+      // Only the word cancel (or a ! command) leaves the questions.
+      if (this.awaitingIntakeAnswers(message) && !isCancelWord(message.text) && !message.text.trim().startsWith(this.prefix)) {
+        await this.markRead(message);
+        return this.acceptIntake(message, this.intakeAnswerText(message, choice));
       }
       const screening = this.screeningTurn(message, (choice ?? message.text).trim());
       if (screening) {
@@ -1209,6 +1215,15 @@ export class KngfshrBot {
     return leftover.length < 8 && !text.includes(":");
   }
 
+  /** A poll choice counts only when it is one of the open question's own options. */
+  private intakeAnswerText(message: InboundMessage, choice: string | null): string {
+    if (!choice) return message.text;
+    const intake = this.deps.store.getIntake(message.senderJid);
+    if (!intake) return message.text;
+    const current = missingFields(this.deps.store.getProfile(message.senderJid), fieldsForIntake(intake), intake.extras)[0];
+    return current?.options?.includes(choice) ? choice : message.text;
+  }
+
   /** The apply intake is waiting on form questions the profile can't answer. */
   private awaitingIntakeAnswers(message: InboundMessage): boolean {
     if (message.isGroup) return false;
@@ -1897,7 +1912,7 @@ ${result.text}` : lead);
       });
     }
     const intake = this.deps.store.getIntake(message.senderJid);
-    if (intake && (intake.stage === "need_cv" || intake.stage === "cv_review")) {
+    if (intake && (intake.stage === "need_cv" || intake.stage === "cv_review" || intake.stage === "fields")) {
       this.deps.store.clearIntake(message.senderJid);
       return this.say(message.chatJid, "Cancelled. Nothing was submitted.");
     }
@@ -2472,7 +2487,10 @@ ${result.text}` : lead);
 
   /** Null when this message is not a screening answer or a retry, so the normal turn is not delayed. */
   private screeningTurn(message: InboundMessage, text: string): Promise<Reply[]> | null {
-    if (!text || /^(cancel|stop)$/i.test(text)) return null;
+    // Only the typed word cancel leaves the questions. A "2" that an old confirm menu would read
+    // as Cancel is still an answer here; a filled form's own approval step handles "2" below.
+    if (!text || isCancelWord(message.text)) return null;
+    if (isCancelWord(text) && !isHeldFill(this.deps.store.latestByStatus(message.senderJid, "running")?.runId)) text = message.text;
     if (/^retry$/i.test(text)) return this.retryFailed(message);
     const running = this.deps.store.latestByStatus(message.senderJid, "running");
     if (!running?.runId || running.userJid !== message.senderJid) return null;
@@ -3900,7 +3918,7 @@ export function readFieldReply(
   const draft: ProfileDraft = {};
   const extras: Record<string, string> = {};
   if ((current.options?.length ?? 0) >= 2) {
-    const picked = matchFieldOption(current, text);
+    const picked = numberedOption(current, text) ?? matchFieldOption(current, text);
     if (!picked) return { reask: "That isn't one of the choices for this one.\n\n" };
     applyAnswer(current, picked, draft, extras);
     return { answered: { draft, extras } };
@@ -3909,6 +3927,18 @@ export function readFieldReply(
   const one = answersFrom(text, [current]);
   if (!hasAnswers(one)) return { reask: `${NO_ANSWER_READ}\n\n` };
   return { answered: one };
+}
+
+/** "2" (or "1, 3" for a multi-select) picks by the number shown next to each option. */
+function numberedOption(field: NeededField, text: string): string | null {
+  const trimmed = text.trim().replace(/[.!]+$/, "");
+  if (!/^\d{1,2}(?:\s*(?:,|and|&)\s*\d{1,2})*$/i.test(trimmed)) return null;
+  const shown = questionPrompt(fieldLabel(field), field.options ?? [], { multi: field.multi === true }).sections[0]?.choices ?? [];
+  const numbers = trimmed.split(/\s*(?:,|and|&)\s*/i).map(Number);
+  if (numbers.length > 1 && !field.multi) return null;
+  const picked = numbers.map((n) => shown[n - 1]?.id);
+  if (picked.some((item) => !item)) return null;
+  return [...new Set(picked as string[])].join(", ");
 }
 
 /** "find me software jobs in lagos" while a question is open is a request, not the answer. */

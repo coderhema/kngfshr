@@ -95,6 +95,12 @@ function handleHttp(
     response.end(`${JSON.stringify(options.storage())}\n`);
     return;
   }
+  if (url.pathname === "/healthz/version") {
+    // Render sets RENDER_GIT_COMMIT on each deploy. Public build info only, never a secret.
+    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(`${JSON.stringify(versionInfo())}\n`);
+    return;
+  }
   if (url.pathname === "/healthz") {
     response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
     response.end("ok\n");
@@ -379,4 +385,11 @@ function delay(ms: number): Promise<void> {
 function asciiFileName(fileName: string): string {
   const cleaned = fileName.replace(/[^\w.\- ]+/g, "").trim().slice(0, 80);
   return cleaned || "cv";
+}
+
+const BOOTED_AT = new Date().toISOString();
+
+export function versionInfo(env: NodeJS.ProcessEnv = process.env): { commit: string; bootedAt: string } {
+  const commit = (env.RENDER_GIT_COMMIT ?? "").trim();
+  return { commit: /^[0-9a-f]{7,40}$/i.test(commit) ? commit.slice(0, 12) : "", bootedAt: BOOTED_AT };
 }

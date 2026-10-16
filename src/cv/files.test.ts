@@ -123,6 +123,11 @@ describe("CvVault and host", () => {
       const health = await fetch(`http://127.0.0.1:${hosted.port}/healthz`);
       expect(health.status).toBe(200);
       expect(await health.text()).toBe("ok\n");
+      const version = await fetch(`http://127.0.0.1:${hosted.port}/healthz/version`);
+      expect(version.status).toBe(200);
+      const info = (await version.json()) as { commit: string; bootedAt: string };
+      expect(typeof info.commit).toBe("string");
+      expect(info.bootedAt).toMatch(/^\d{4}-/);
 
       board.set("ABCD-EFGH");
       const hidden = await fetch(`http://127.0.0.1:${hosted.port}/pair`);
@@ -167,3 +172,12 @@ function closeServer(server: { close: (callback: (error?: Error) => void) => voi
     server.close((error) => (error ? reject(error) : resolve()));
   });
 }
+
+describe("version info", () => {
+  it("shows only a hex commit from RENDER_GIT_COMMIT", async () => {
+    const { versionInfo } = await import("./host.js");
+    expect(versionInfo({ RENDER_GIT_COMMIT: "59c3025997ffdad7fafa387589b21514c0b8eb6a" }).commit).toBe("59c3025997ff");
+    expect(versionInfo({ RENDER_GIT_COMMIT: "not a commit; secret=x" }).commit).toBe("");
+    expect(versionInfo({}).commit).toBe("");
+  });
+});

@@ -111,11 +111,11 @@ export function parseCommand(text: string): Command {
     case "done":
       return body ? { type: "unknown", raw: trimmed } : { type: "done" };
     case "cancel":
-    case "no":
       return body ? { type: "unknown", raw: trimmed } : { type: "cancel" };
     case "stop":
+      // "stop" alone is not a cancel: only "cancel" or "2" cancels an application.
       if (body.toLowerCase() === "updates") return { type: "updates", enabled: false };
-      return body ? { type: "unknown", raw: trimmed } : { type: "cancel" };
+      return { type: "unknown", raw: trimmed };
     case "updates":
       if (body.toLowerCase() === "off") return { type: "updates", enabled: false };
       if (body.toLowerCase() === "on") return { type: "updates", enabled: true };
@@ -447,14 +447,22 @@ function parseFilters(body: string): Command {
 }
 
 
-const CANCEL_TEXT =
-  /^(?:[!/.]?\s*)?(?:2|2\.|no|nope|cancel|cancel (?:it|that|this|the application|application)|stop|stop it|don'?t (?:submit|send|apply)|do not (?:submit|send|apply)|abort|nah|non|annuler|no,? (?:cancel|don'?t)(?: it)?)[.!\s]*$/i;
+/** The word cancel, with or without "it" / "the application". French "annuler" is the same word. */
+const CANCEL_WORD = /^(?:[!/.]?\s*)?(?:no,?\s+)?(?:cancel|annuler)(?: (?:it|that|this|the application|application))?[.!\s]*$/i;
+/** At a confirm or approval step "2" (the Cancel choice) also cancels. "no" and "stop" never do. */
+const CANCEL_TEXT = /^(?:[!/.]?\s*)?2\.?[.!\s]*$/;
 const CONFIRM_TEXT =
   /^(?:[!/.]?\s*)?(?:1|1\.|yes|yeah|yep|yup|ok|okay|confirm|submit|send it|go ahead|apply|oui|sure|yes,? (?:submit|send|confirm|go ahead|apply)(?: it)?)[.!\s]*$/i;
 
-/** Only a clear cancel ("cancel", "no", "2") may cancel a waiting application. "Good morning" never does. */
+/** Only "cancel" or "2" may cancel a waiting application. "no", "stop", and "Good morning" never do. */
 export function isExplicitCancel(text: string): boolean {
-  return CANCEL_TEXT.test(text.trim());
+  const trimmed = text.trim();
+  return CANCEL_WORD.test(trimmed) || CANCEL_TEXT.test(trimmed);
+}
+
+/** While a form question is open only the word cancel cancels; "2" and "no" are answers. */
+export function isCancelWord(text: string): boolean {
+  return CANCEL_WORD.test(text.trim());
 }
 
 /** Only a clear yes ("confirm", "yes", "1") may submit a waiting application. */
