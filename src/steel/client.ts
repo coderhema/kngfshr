@@ -1,28 +1,58 @@
-import { chromium, type Page } from "playwright-core";
+import Steel, { APIError } from "steel-sdk";
 
+type SessionCreateParams = Steel.SessionCreateParams;
+import { chromium } from "playwright-core";
+
+import type { CvFile, SignInBrowser } from "../jobs/apply-browsers.js";
+import { adaptPlaywrightPage, safeFileName, uploadMime, type CdpBrowser } from "../jobs/browser-page.js";
 import { isImage } from "../jobs/proof.js";
 import type { Logger, RunSnapshot } from "../types.js";
-import { fillConfirmedApplication, profileFromTask, type SteelPage } from "./fill.js";
+import {
+  fillConfirmedApplication,
+  pageWall,
+  profileFromTask,
+  submitFilledPage,
+  type FieldAsk,
+  type FilledValue,
+  type FillProfile,
+  type SteelPage,
+} from "./fill.js";
 
-const API_ORIGIN = "https://api.steel.dev";
+/** Default session length. The hobby plan caps sessions at 15 minutes; set STEEL_SESSION_TIMEOUT_MS to raise it. */
+export const STEEL_SESSION_TIMEOUT_MS = 900_000;
+export const STEEL_INACTIVITY_TIMEOUT_MS = 300_000;
+/** How long a filled captcha page stays up for the student. */
+export const CAPTCHA_HOLD_MS = 10 * 60_000;
 
-export interface BrowserApplyClient {
-  startApplication(input: {
-    task: string;
-    startUrl: string;
-    cv?: { bytes: Uint8Array; fileName: string; mime: string } | null;
-  }): Promise<{ taskId: string } | null>;
-  applicationRun(taskId: string): Promise<RunSnapshot | null>;
-  cancelApplication(taskId: string): Promise<void>;
-  /** Confirmation screenshot captured in the session, when the submit was real. */
-  confirmationImage?(taskId: string): Promise<Uint8Array | null>;
-  /** Open a slow job page when the fast read and TinyFish both miss. */
-  readPage?(url: string): Promise<string | null>;
+export type SteelCreateBody = SessionCreateParams & { inactivityTimeout: number };
+
+export interface SteelSessionRecord {
+  id: string;
+  sessionViewerUrl?: string;
+  debugUrl?: string;
+  websocketUrl?: string;
 }
 
-interface SteelSession {
-  id: string;
-  websocketUrl: string;
+/** The slice of steel-sdk this client uses. Tests pass a fake. */
+export interface SteelGateway {
+  create(body: SteelCreateBody): Promise<SteelSessionRecord>;
+  release(sessionId: string): Promise<void>;
+  captchaStatus(sessionId: string): Promise<unknown>;
+  upload(sessionId: string, file: File): Promise<string>;
+}
+
+interface HeldSignIn {
+  sessionId: string;
+  browser: CdpBrowser;
+  page: SteelPage;
+  startUrl: string;
+  task: string;
+  extras: Record<string, string>;
+  cvPath: string;
+  ask: FieldAsk | null;
+  image: Uint8Array | null;
+  liveUrl: string;
+  filled: FilledValue[];
 }
 
 interface RunState {
@@ -32,178 +62,348 @@ interface RunState {
   image: Uint8Array | null;
 }
 
-interface ConnectedBrowser {
-  contexts(): Array<{ pages(): Page[] }>;
-  close(): Promise<void>;
-}
+const ACTIVE_CAPTCHA = new Set(["detected", "solving", "validating"]);
+const FAILED_CAPTCHA = new Set(["failed_to_solve", "failed_to_detect", "validation_failed"]);
 
 /**
- * Steel cloud browser. https://docs.steel.dev/integrations/playwright
- * A session is created with the apply time limit, driven with Playwright over CDP, and always released.
- * Off when STEEL_API_KEY is empty.
+ * Steel cloud browser for a login wall, and for a filled page the student has to finish.
+ * Sessions are created with the official SDK so the API call is not a raw fetch Cloudflare can sign as a bot.
  */
-export class SteelClient implements BrowserApplyClient {
+export class SteelClient implements SignInBrowser {
   private readonly runs = new Map<string, RunState>();
-  private readonly jobs = new Map<string, Promise<void>>();
-  private readonly aborted = new Set<string>();
+  private readonly held = new Map<string, HeldSignIn>();
+  private blockReason = "";
+  private gateway: SteelGateway | null = null;
+
+  /** "HTTP 403" or "Cloudflare 403" when sign-in was refused. Empty when Steel was not blocked. */
+  signInBlockReason(): string {
+    return this.blockReason;
+  }
 
   constructor(
     private readonly options: {
       apiKey: string;
       log: Logger;
-      /** APPLY_SESSION_MINUTES, in milliseconds. Steel's session timeout. */
+      /** APPLY_SESSION_MINUTES, in milliseconds. The create call still uses the quickstart timeout when this is shorter. */
       timeoutMs: number;
-      fetchImpl?: typeof fetch;
-      connect?: (websocketUrl: string) => Promise<ConnectedBrowser>;
-      openPage?: (browser: ConnectedBrowser) => SteelPage;
+      /** Session create timeout. Defaults to STEEL_SESSION_TIMEOUT_MS from the env, else 900000. */
+      sessionTimeoutMs?: number;
+      /** Send proxy and captcha solving. Defaults to STEEL_PAID from the env. */
+      paid?: boolean;
+      gateway?: SteelGateway;
+      connect?: (websocketUrl: string) => Promise<CdpBrowser>;
+      openPage?: (browser: CdpBrowser) => SteelPage;
       captchaWaitMs?: number;
+      sleep?: (ms: number) => Promise<void>;
     },
   ) {}
 
-  async startApplication(input: {
-    task: string;
-    startUrl: string;
-    cv?: { bytes: Uint8Array; fileName: string; mime: string } | null;
-  }): Promise<{ taskId: string } | null> {
-    if (!this.options.apiKey.trim()) return null;
-    const session = await this.createSession(this.options.timeoutMs);
-    if (!session) return null;
-    this.runs.set(session.id, { status: "RUNNING", image: null });
-    const job = this.drive(session, input).finally(() => {
-      this.jobs.delete(session.id);
-    });
-    this.jobs.set(session.id, job);
-    return { taskId: session.id };
-  }
-
-  /** Tests wait until the background fill has released its session. */
-  async settle(): Promise<void> {
-    await Promise.all([...this.jobs.values()]);
-  }
-
-  async applicationRun(taskId: string): Promise<RunSnapshot | null> {
-    const run = this.runs.get(taskId);
+  async applicationRun(sessionId: string): Promise<RunSnapshot | null> {
+    const run = this.runs.get(sessionId);
     if (!run) return null;
     return {
-      runId: taskId,
+      runId: sessionId,
       status: run.status,
       ...(run.result !== undefined ? { result: run.result } : {}),
       ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
     };
   }
 
-  async cancelApplication(taskId: string): Promise<void> {
-    this.aborted.add(taskId);
-    const run = this.runs.get(taskId);
-    if (run && (run.status === "RUNNING" || run.status === "PENDING")) {
-      this.runs.set(taskId, { status: "CANCELLED", image: null });
-    }
-    await this.release(taskId);
-  }
-
-  async confirmationImage(taskId: string): Promise<Uint8Array | null> {
-    const image = this.runs.get(taskId)?.image ?? null;
+  async confirmationImage(sessionId: string): Promise<Uint8Array | null> {
+    const live = this.held.get(sessionId)?.image ?? null;
+    if (live && isImage(live)) return live;
+    const image = this.runs.get(sessionId)?.image ?? null;
     return image && isImage(image) ? image : null;
   }
 
-  async readPage(url: string): Promise<string | null> {
-    if (!this.options.apiKey.trim()) return null;
-    const timeoutMs = Math.min(Math.max(this.options.timeoutMs, 15_000), 60_000);
-    const session = await this.createSession(timeoutMs);
-    if (!session) return null;
-    let browser: ConnectedBrowser | null = null;
-    try {
-      browser = await this.connect(steelSocketUrl(session.websocketUrl, this.options.apiKey));
-      const page = firstPage(browser);
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
-      return await page.content();
-    } catch {
-      this.options.log.warn("Steel page read failed.");
+  filledFields(sessionId: string): FilledValue[] {
+    return this.held.get(sessionId)?.filled ?? [];
+  }
+
+  liveUrl(sessionId: string): string {
+    return this.held.get(sessionId)?.liveUrl ?? steelLiveUrl(sessionId, null);
+  }
+
+  async openSignIn(input: { startUrl: string }): Promise<{ sessionId: string; liveUrl: string } | null> {
+    this.blockReason = "";
+    const gateway = this.api();
+    if (!gateway) {
+      this.options.log.warn("Steel sign-in skipped: missing STEEL_API_KEY.");
       return null;
-    } finally {
-      await browser?.close().catch(() => undefined);
-      await this.release(session.id);
+    }
+    const session = await this.createSession(gateway);
+    if (!session) {
+      const blocked = this.blockReason;
+      this.options.log.warn(blocked ? `Steel sign-in skipped: ${blocked}.` : "Steel sign-in skipped: session create error.");
+      return null;
+    }
+    return this.attach(gateway, session, input.startUrl);
+  }
+
+  /**
+   * Open a session, fill the form, and leave it up when a captcha still blocks submit.
+   * A clean fill comes back as ready so the student can confirm. Login walls are released.
+   */
+  async openFilledHandoff(input: {
+    startUrl: string;
+    task: string;
+    cv?: CvFile | null;
+  }): Promise<{ kind: "captcha" | "ready"; sessionId: string; liveUrl: string; fields: FilledValue[]; image: Uint8Array | null } | null> {
+    const gateway = this.api();
+    if (!gateway) return null;
+    const session = await this.createSession(gateway);
+    if (!session) return null;
+    const opened = await this.attach(gateway, session, input.startUrl);
+    if (!opened) return null;
+    const held = this.held.get(session.id);
+    if (!held) return null;
+    held.task = input.task;
+    try {
+      if (input.cv && input.cv.bytes.byteLength > 0) held.cvPath = await this.uploadCv(gateway, session.id, input.cv);
+      const outcome = await this.pauseFill(held);
+      if (outcome === "captcha" || outcome === "filled") {
+        return {
+          kind: outcome === "captcha" ? "captcha" : "ready",
+          sessionId: session.id,
+          liveUrl: held.liveUrl,
+          fields: held.filled,
+          image: held.image,
+        };
+      }
+    } catch {
+      this.options.log.warn("Steel filled handoff failed.");
+    }
+    await this.closeSignIn(session.id);
+    return null;
+  }
+
+  async signInState(sessionId: string): Promise<"waiting" | "ready" | "closed"> {
+    const held = this.held.get(sessionId);
+    if (!held) return "closed";
+    try {
+      const text = await held.page.text();
+      const url = held.page.url();
+      const fields = await held.page.fields();
+      const wall = pageWall(text, url, fields);
+      if (!wall) return "ready";
+      if (wall === "captcha") return "waiting";
+      if (url !== held.startUrl && !/\b(sign[\s-]?in|log[\s-]?in|password)\b/i.test(text)) return "ready";
+      return "waiting";
+    } catch {
+      return "closed";
     }
   }
 
-  private async drive(
-    session: SteelSession,
-    input: { task: string; startUrl: string; cv?: { bytes: Uint8Array; fileName: string; mime: string } | null },
-  ): Promise<void> {
-    let browser: ConnectedBrowser | null = null;
+  pendingAsk(sessionId: string): { label: string; options: string[] } | null {
+    const ask = this.held.get(sessionId)?.ask ?? null;
+    return ask ? { label: ask.label, options: ask.options } : null;
+  }
+
+  async fillHeld(input: { sessionId: string; task: string; cv?: CvFile | null }): Promise<"filled" | "question" | "blocked" | "captcha" | "closed" | "failed"> {
+    const held = this.held.get(input.sessionId);
+    if (!held) return "closed";
+    held.task = input.task;
+    const gateway = this.api();
     try {
-      if (this.aborted.has(session.id)) {
-        this.runs.set(session.id, { status: "CANCELLED", image: null });
-        return;
+      if (gateway && input.cv && input.cv.bytes.byteLength > 0) {
+        held.cvPath = await this.uploadCv(gateway, input.sessionId, input.cv);
       }
-      const cvPath = input.cv && input.cv.bytes.byteLength > 0 ? await this.uploadCv(session.id, input.cv) : "";
-      browser = await this.connect(steelSocketUrl(session.websocketUrl, this.options.apiKey));
-      const page = (this.options.openPage ?? adaptPage)(browser);
-      const filled = await fillConfirmedApplication(page, {
-        startUrl: input.startUrl,
-        profile: profileFromTask(input.task),
-        cvPath,
+      return await this.pauseFill(held);
+    } catch {
+      this.options.log.warn("Steel sign-in fill failed.");
+      return "failed";
+    }
+  }
+
+  async answerHeld(input: { sessionId: string; label: string; value: string }): Promise<"filled" | "ask" | "blocked" | "captcha" | "closed" | "failed"> {
+    const held = this.held.get(input.sessionId);
+    if (!held) return "closed";
+    const label = input.label.trim();
+    const value = input.value.trim();
+    if (!label || !value) return "failed";
+    held.extras[label] = value.slice(0, 500);
+    held.ask = null;
+    try {
+      const paused = await this.pauseFill(held);
+      if (paused === "question") return "ask";
+      return paused;
+    } catch {
+      this.options.log.warn("Steel sign-in answer failed.");
+      return "failed";
+    }
+  }
+
+  async submitHeld(sessionId: string): Promise<RunSnapshot | null> {
+    const held = this.held.get(sessionId);
+    if (!held) return null;
+    try {
+      const filled = await submitFilledPage(held.page, {
         captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
+        onCaptcha: () => this.waitForCaptcha(sessionId),
       });
-      if (this.aborted.has(session.id)) {
-        this.runs.set(session.id, { status: "CANCELLED", image: null });
-        return;
-      }
-      this.runs.set(session.id, {
+      const snapshot: RunSnapshot = {
+        runId: sessionId,
         status: "COMPLETED",
         result: {
           submitted: filled.submitted,
           confirmation: filled.confirmation,
           notes: filled.notes,
           screenshot: "",
+          ...(filled.wall ? { blocker: filled.wall } : {}),
+          fields: filled.filled,
         },
-        image: filled.image,
-      });
+      };
+      this.runs.set(sessionId, { status: "COMPLETED", result: snapshot.result, image: filled.image });
+      return snapshot;
     } catch {
-      if (!this.aborted.has(session.id)) {
-        this.runs.set(session.id, { status: "FAILED", errorMessage: "The browser session failed.", image: null });
-      }
-      this.options.log.warn("Steel application failed.");
+      this.runs.set(sessionId, { status: "FAILED", errorMessage: "The browser session failed.", image: null });
+      this.options.log.warn("Steel sign-in submit failed.");
+      return null;
     } finally {
+      await this.closeSignIn(sessionId);
+    }
+  }
+
+  async closeSignIn(sessionId: string): Promise<void> {
+    const held = this.held.get(sessionId);
+    this.held.delete(sessionId);
+    await held?.browser.close().catch(() => undefined);
+    await this.release(sessionId);
+  }
+
+  private async pauseFill(held: HeldSignIn): Promise<"filled" | "question" | "blocked" | "captcha" | "failed"> {
+    const filled = await fillConfirmedApplication(held.page, {
+      startUrl: held.page.url(),
+      profile: withExtras(profileFromTask(held.task), held.extras),
+      cvPath: held.cvPath,
+      captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
+      submit: false,
+      stay: true,
+      onCaptcha: () => this.waitForCaptcha(held.sessionId),
+    });
+    held.image = filled.image;
+    held.filled = filled.filled;
+    if (filled.wall === "captcha") return "captcha";
+    if (filled.readyToSubmit) {
+      held.ask = null;
+      return "filled";
+    }
+    if (filled.asks.length > 0) {
+      held.ask = filled.asks[0] ?? null;
+      return "question";
+    }
+    if (filled.wall) return "blocked";
+    return "failed";
+  }
+
+  private async waitForCaptcha(sessionId: string): Promise<"clear" | "blocked"> {
+    const gateway = this.api();
+    if (!gateway) return "blocked";
+    const budget = this.options.captchaWaitMs ?? 20_000;
+    const sleep = this.options.sleep ?? delay;
+    const deadline = Date.now() + Math.max(0, budget);
+    for (;;) {
+      let pages: unknown = null;
+      try {
+        pages = await gateway.captchaStatus(sessionId);
+      } catch {
+        return "clear";
+      }
+      const decision = captchaPollDecision(pages);
+      if (decision === "clear") return "clear";
+      if (decision === "blocked") return "blocked";
+      if (Date.now() >= deadline) return "blocked";
+      await sleep(Math.min(1_000, Math.max(0, deadline - Date.now())));
+    }
+  }
+
+  private api(): SteelGateway | null {
+    if (!this.options.apiKey.trim()) return null;
+    if (this.options.gateway) return this.options.gateway;
+    if (!this.gateway) this.gateway = officialSteel(this.options.apiKey);
+    return this.gateway;
+  }
+
+  private async createSession(gateway: SteelGateway): Promise<SteelSessionRecord | null> {
+    const timeoutMs = this.options.sessionTimeoutMs ?? steelSessionTimeoutFromEnv();
+    const paid = this.options.paid ?? steelPaidFromEnv();
+    try {
+      return await gateway.create(steelSessionBody(timeoutMs, paid));
+    } catch (error) {
+      this.noteCreateError(error);
+      if (!paid || !paidOptionRejected(error)) return null;
+      this.options.log.warn("Steel session retrying without proxy and captcha solving.");
+      try {
+        const plain = await gateway.create(steelSessionBody(timeoutMs, false));
+        this.blockReason = "";
+        return plain;
+      } catch (retryError) {
+        this.noteCreateError(retryError);
+        return null;
+      }
+    }
+  }
+
+  private noteCreateError(error: unknown): void {
+    const status = error instanceof APIError ? error.status : 0;
+    const body = redactSteelBody(errorBody(error));
+    this.options.log.warn(`Steel POST /v1/sessions failed status=${status || "network"} body=${body}`);
+    if (status === 403 && cloudflareBody(body)) this.blockReason = "Cloudflare 403";
+    else if (status) this.blockReason = `HTTP ${status}`;
+  }
+
+  private async attach(
+    gateway: SteelGateway,
+    session: SteelSessionRecord,
+    startUrl: string,
+  ): Promise<{ sessionId: string; liveUrl: string } | null> {
+    const liveUrl = steelLiveUrl(session.id, session);
+    let browser: CdpBrowser | null = null;
+    try {
+      browser = await this.connect(steelConnectUrl(session.id, this.options.apiKey));
+      const page = (this.options.openPage ?? adaptPlaywrightPage)(browser);
+      await page.goto(startUrl);
+      const text = await page.text();
+      if (cloudflareWall(text)) {
+        this.blockReason = "Cloudflare 403";
+        this.options.log.warn("Steel sign-in skipped: Cloudflare 403.");
+        await browser.close().catch(() => undefined);
+        await this.release(session.id);
+        return null;
+      }
+      this.held.set(session.id, {
+        sessionId: session.id,
+        browser,
+        page,
+        startUrl,
+        task: "",
+        extras: {},
+        cvPath: "",
+        ask: null,
+        image: null,
+        liveUrl,
+        filled: [],
+      });
+      return { sessionId: session.id, liveUrl };
+    } catch (error) {
       await browser?.close().catch(() => undefined);
       await this.release(session.id);
-    }
-  }
-
-  private async createSession(timeoutMs: number): Promise<SteelSession | null> {
-    const payload = await this.request("POST", "/v1/sessions", {
-      timeout: Math.max(15_000, timeoutMs),
-      solveCaptcha: true,
-    });
-    const id = typeof payload?.id === "string" ? payload.id.trim() : "";
-    const websocketUrl = typeof payload?.websocketUrl === "string" ? payload.websocketUrl.trim() : "";
-    if (!id || !websocketUrl) {
-      if (id) await this.release(id);
+      const blocked = cloudflareReason(error);
+      if (blocked) {
+        this.blockReason = blocked;
+        this.options.log.warn(`Steel sign-in skipped: ${blocked}.`);
+      } else {
+        this.options.log.warn(signInSkipReason(error));
+      }
       return null;
     }
-    return { id, websocketUrl };
   }
 
-  private async uploadCv(
-    sessionId: string,
-    cv: { bytes: Uint8Array; fileName: string; mime: string },
-  ): Promise<string> {
-    const fileName = safeFileName(cv.fileName, cv.mime);
-    const body = new FormData();
-    body.append("file", new File([ownedBytes(cv.bytes)], fileName, { type: uploadMime(cv.mime) }));
+  private async uploadCv(gateway: SteelGateway, sessionId: string, cv: CvFile): Promise<string> {
     try {
-      const response = await (this.options.fetchImpl ?? fetch)(
-        `${API_ORIGIN}/v1/sessions/${encodeURIComponent(sessionId)}/files`,
-        { method: "POST", headers: { "steel-api-key": this.options.apiKey }, body },
-      );
-      if (!response.ok) {
-        this.options.log.info("Steel CV upload skipped.");
-        return "";
-      }
-      const payload = (await response.json()) as unknown;
-      const record = asRecord(payload);
-      const path = record && typeof record.path === "string" ? record.path.trim() : "";
-      return path;
+      const file = new File([ownedBytes(cv.bytes)], safeFileName(cv.fileName, cv.mime), { type: uploadMime(cv.mime) });
+      const path = await gateway.upload(sessionId, file);
+      return path.trim();
     } catch {
       this.options.log.info("Steel CV upload skipped.");
       return "";
@@ -212,177 +412,157 @@ export class SteelClient implements BrowserApplyClient {
 
   private async release(sessionId: string): Promise<void> {
     if (!sessionId) return;
-    await this.request("POST", `/v1/sessions/${encodeURIComponent(sessionId)}/release`);
-  }
-
-  private async connect(websocketUrl: string): Promise<ConnectedBrowser> {
-    if (this.options.connect) return this.options.connect(websocketUrl);
-    const browser = await chromium.connectOverCDP(websocketUrl);
-    return browser;
-  }
-
-  private async request(method: "POST", path: string, body?: unknown): Promise<Record<string, unknown> | null> {
+    const gateway = this.api();
+    if (!gateway) return;
     try {
-      const response = await (this.options.fetchImpl ?? fetch)(`${API_ORIGIN}${path}`, {
-        method,
-        headers: {
-          "steel-api-key": this.options.apiKey,
-          Accept: "application/json",
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-      if (!response.ok) {
-        this.options.log.warn(`Steel ${method} ${path} failed status=${response.status}`);
-        return null;
-      }
-      if (response.status === 204) return {};
-      const payload = (await response.json()) as unknown;
-      return asRecord(payload) ?? {};
+      await gateway.release(sessionId);
     } catch {
-      this.options.log.warn(`Steel ${method} ${path} failed status=network`);
-      return null;
+      this.options.log.warn("Steel session release failed.");
     }
   }
+
+  private async connect(websocketUrl: string): Promise<CdpBrowser> {
+    if (this.options.connect) return this.options.connect(websocketUrl);
+    return chromium.connectOverCDP(websocketUrl);
+  }
 }
 
-/** Playwright attaches with the session websocket URL plus the API key. */
-export function steelSocketUrl(websocketUrl: string, apiKey: string): string {
-  if (!websocketUrl) return "";
-  if (/[?&]apiKey=/.test(websocketUrl)) return websocketUrl;
-  const joiner = websocketUrl.includes("?") ? "&" : "?";
-  return `${websocketUrl}${joiner}apiKey=${encodeURIComponent(apiKey)}`;
+/** STEEL_SESSION_TIMEOUT_MS, in ms. Falls back to 900000 when unset or invalid. */
+export function steelSessionTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number((env.STEEL_SESSION_TIMEOUT_MS ?? "").trim());
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : STEEL_SESSION_TIMEOUT_MS;
 }
 
-function adaptPage(browser: ConnectedBrowser): SteelPage {
-  const page = firstPage(browser);
+/** STEEL_PAID turns on proxy and captcha solving. Unset, empty, 0, false, or no means off. */
+export function steelPaidFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = (env.STEEL_PAID ?? "").trim().toLowerCase();
+  return value !== "" && !["0", "false", "no", "off"].includes(value);
+}
+
+/** Quickstart session body. Paid proxy and captcha solving are omitted on the free-plan retry. */
+export function steelSessionBody(timeoutMs: number, paid: boolean): SteelCreateBody {
+  const body: SteelCreateBody = {
+    timeout: Math.max(15_000, timeoutMs),
+    inactivityTimeout: STEEL_INACTIVITY_TIMEOUT_MS,
+    debugConfig: { interactive: true },
+    stealthConfig: { humanizeInteractions: true },
+  };
+  if (!paid) return body;
+  return { ...body, useProxy: true, solveCaptcha: true };
+}
+
+export function captchaPollDecision(payload: unknown): "wait" | "clear" | "blocked" {
+  const pages = Array.isArray(payload) ? payload : [];
+  let active = false;
+  let failed = false;
+  for (const page of pages) {
+    if (!page || typeof page !== "object") continue;
+    const record = page as { isSolvingCaptcha?: unknown; tasks?: unknown };
+    if (record.isSolvingCaptcha === true) active = true;
+    const tasks = Array.isArray(record.tasks) ? record.tasks : [];
+    for (const task of tasks) {
+      if (!task || typeof task !== "object") continue;
+      const status = "status" in task && typeof task.status === "string" ? task.status : "";
+      if (ACTIVE_CAPTCHA.has(status)) active = true;
+      if (FAILED_CAPTCHA.has(status)) failed = true;
+    }
+  }
+  if (active) return "wait";
+  if (failed) return "blocked";
+  return "clear";
+}
+
+/** A 402 or 403 that is not Cloudflare means the plan rejected proxy or captcha solving. */
+export function paidOptionRejected(error: unknown): boolean {
+  if (!(error instanceof APIError)) return false;
+  if (error.status !== 402 && error.status !== 403) return false;
+  return !cloudflareBody(errorBody(error));
+}
+
+export function redactSteelBody(value: string): string {
+  return value
+    .replace(/steel[_-]?api[_-]?key["']?\s*[:=]\s*["']?[^\s"',}]+/gi, "steel-api-key=[redacted]")
+    .replace(/\b(bearer\s+)\S+/gi, "$1[redacted]")
+    .replace(/\b(sk-|csk_|nvapi-|apikey_|gsk_)[a-z0-9._-]+/gi, "[redacted]")
+    .replace(/apiKey=[^&\s]+/gi, "apiKey=[redacted]")
+    .replace(/cf-ray[:\s]+[a-z0-9-]+/gi, "cf-ray=[redacted]")
+    .replace(/\bRAY-[A-Z0-9-]+/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 360);
+}
+
+function officialSteel(apiKey: string): SteelGateway {
+  const client = new Steel({ steelAPIKey: apiKey });
   return {
-    async goto(url) {
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    async create(body) {
+      const session = await client.sessions.create(body as SessionCreateParams);
+      return {
+        id: session.id,
+        sessionViewerUrl: session.sessionViewerUrl,
+        debugUrl: session.debugUrl,
+        websocketUrl: session.websocketUrl,
+      };
     },
-    url: () => page.url(),
-    async text() {
-      return page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+    async release(sessionId) {
+      await client.sessions.release(sessionId);
     },
-    fields: () => readFields(page),
-    async fill(id, value) {
-      await page.locator(cssId(id)).fill(value);
+    async captchaStatus(sessionId) {
+      return client.sessions.captchas.status(sessionId);
     },
-    async select(id, value) {
-      await page.locator(cssId(id)).selectOption({ label: value }).catch(async () => {
-        await page.locator(cssId(id)).selectOption(value);
-      });
-    },
-    upload: (id, filePath) => uploadToPage(page, id, filePath),
-    async check(id) {
-      await page.locator(cssId(id)).check();
-    },
-    click: (pattern) => clickNamed(page, pattern),
-    async screenshot() {
-      return new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
-    },
-    async wait(ms) {
-      await page.waitForTimeout(ms);
+    async upload(sessionId, file) {
+      const uploaded = await client.sessions.files.upload(sessionId, { file });
+      return uploaded.path ?? "";
     },
   };
 }
 
-function firstPage(browser: ConnectedBrowser): Page {
-  const page = browser.contexts()[0]?.pages()[0];
-  if (!page) throw new Error("Steel session has no page");
-  return page;
-}
-
-const DENY = /\b(sign[\s-]?in|log[\s-]?in|create an account|sign[\s-]?up|register|linkedin|google|facebook)\b/i;
-
-async function clickNamed(page: Page, pattern: RegExp): Promise<boolean> {
-  const buttons = page.locator("button, input[type=submit], a");
-  const count = await buttons.count();
-  for (let index = 0; index < Math.min(count, 40); index += 1) {
-    const item = buttons.nth(index);
-    const visible = (await item.innerText().catch(() => "")) || (await item.getAttribute("value")) || "";
-    const name = visible.replace(/\s+/g, " ").trim();
-    if (!name || DENY.test(name) || !pattern.test(name)) continue;
-    await item.click();
-    return true;
+function errorBody(error: unknown): string {
+  if (error instanceof APIError) {
+    const detail = error.error === undefined ? "" : JSON.stringify(error.error);
+    return `${error.message} ${detail}`.trim();
   }
-  return false;
+  if (error instanceof Error) return error.message;
+  return "";
 }
 
-async function readFields(page: Page): Promise<import("./fill.js").PageField[]> {
-  const raw = await page.locator("input, textarea, select").evaluateAll((elements) =>
-    elements.map((element, index) => {
-      const node = element as HTMLInputElement;
-      const id = node.id || `kngfshr-${index}`;
-      if (!node.id) node.id = id;
-      const type = (node.getAttribute("type") || node.tagName).toLowerCase();
-      const labelText = node.labels?.[0]?.textContent ?? "";
-      const label = [labelText, node.getAttribute("aria-label") ?? "", node.getAttribute("name") ?? "", node.getAttribute("placeholder") ?? ""]
-        .map((part) => part.replace(/\s+/g, " ").trim())
-        .find((part) => part.length > 0) ?? "";
-      return { id, type, label, required: node.required === true, tag: node.tagName.toLowerCase() };
-    }),
-  );
-  return raw.map((field) => ({ id: field.id, kind: fieldKind(field.tag, field.type), label: field.label, required: field.required }));
+function cloudflareBody(value: string): boolean {
+  return /cloudflare|cf-ray|cf-browser-verification|attention required|error 1010/i.test(value);
 }
 
-function fieldKind(tag: string, type: string): import("./fill.js").FieldKind {
-  if (tag === "select") return "select";
-  if (tag === "textarea") return "text";
-  switch (type) {
-    case "email":
-    case "tel":
-    case "file":
-    case "password":
-    case "checkbox":
-    case "hidden":
-      return type;
-    case "submit":
-    case "button":
-      return "hidden";
-    default:
-      return "text";
-  }
+/** Shareable interactive live view. The API key and any password query never leave the process. */
+export function steelLiveUrl(sessionId: string, payload: { sessionViewerUrl?: string; debugUrl?: string } | null): string {
+  const raw = payload?.sessionViewerUrl?.trim() || payload?.debugUrl?.trim() || "";
+  const cleaned = raw ? publicHttpUrl(raw) : "";
+  if (cleaned) return withInteractive(cleaned);
+  return `https://api.steel.dev/v1/sessions/debug?sessionId=${encodeURIComponent(sessionId)}&interactive=true`;
 }
 
-async function uploadToPage(page: Page, id: string, filePath: string): Promise<void> {
+function publicHttpUrl(value: string): string {
+  let parsed: URL;
   try {
-    const cdp = await page.context().newCDPSession(page);
-    const document = (await cdp.send("DOM.getDocument")) as { root?: { nodeId?: number } };
-    const root = document.root?.nodeId;
-    if (!root) {
-      await page.locator(cssId(id)).setInputFiles(filePath);
-      return;
-    }
-    const found = (await cdp.send("DOM.querySelector", { nodeId: root, selector: cssId(id) })) as { nodeId?: number };
-    if (!found.nodeId) {
-      await page.locator(cssId(id)).setInputFiles(filePath);
-      return;
-    }
-    await cdp.send("DOM.setFileInputFiles", { files: [filePath], nodeId: found.nodeId });
+    parsed = new URL(value);
   } catch {
-    await page.locator(cssId(id)).setInputFiles(filePath);
+    return "";
   }
-}
-
-function cssId(id: string): string {
-  return `[id="${id.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"]`;
-}
-
-function uploadMime(mime: string): string {
-  if (mime.includes("pdf")) return "application/pdf";
-  if (mime.includes("word") || mime.includes("officedocument")) {
-    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+  parsed.username = "";
+  parsed.password = "";
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (/api[_-]?key|password|token|secret/i.test(key)) parsed.searchParams.delete(key);
   }
-  if (mime.startsWith("text/")) return "text/plain";
-  return "application/pdf";
+  return parsed.toString();
 }
 
-function safeFileName(fileName: string, mime: string): string {
-  const cleaned = fileName.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 40);
-  if (cleaned.includes(".")) return cleaned;
-  if (mime.includes("word") || mime.includes("officedocument")) return "cv.docx";
-  return "cv.pdf";
+function withInteractive(value: string): string {
+  const parsed = new URL(value);
+  parsed.searchParams.set("interactive", "true");
+  return parsed.toString();
+}
+
+/** Playwright attaches with the official connect URL. The API key stays in this process. */
+export function steelConnectUrl(sessionId: string, apiKey: string): string {
+  return `wss://connect.steel.dev?apiKey=${encodeURIComponent(apiKey)}&sessionId=${encodeURIComponent(sessionId)}`;
 }
 
 function ownedBytes(bytes: Uint8Array): ArrayBuffer {
@@ -391,7 +571,37 @@ function ownedBytes(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
-  return null;
+export function steelSignInBlocked(reason: string): boolean {
+  return reason === "HTTP 403" || reason === "Cloudflare 403";
+}
+
+function cloudflareWall(text: string): boolean {
+  return /\b(just a moment|attention required|cf-browser-verification|cf-challenge|sorry, you have been blocked|error 1015|error 1010)\b/i.test(text);
+}
+
+function cloudflareReason(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  if (/cloudflare|cf-ray|error 1010|attention required/i.test(message) || /\b403\b/.test(message)) return "Cloudflare 403";
+  return "";
+}
+
+function signInSkipReason(error: unknown): string {
+  if (isTimeoutError(error)) return "Steel sign-in skipped: timeout.";
+  return "Steel sign-in skipped: session create error.";
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error && typeof error.name === "string" ? error.name : "";
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  const message = "message" in error && typeof error.message === "string" ? error.message : "";
+  return /timeout/i.test(message);
+}
+
+function withExtras(profile: FillProfile, extras: Record<string, string>): FillProfile {
+  return { ...profile, extras: { ...profile.extras, ...extras } };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

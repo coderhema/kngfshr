@@ -182,9 +182,14 @@ function phoneFrom(text: string): string | null {
 function educationFrom(text: string): EducationLevel | null {
   const value = text.toLowerCase();
   if (/fresh graduate|recent graduate|\bnysc\b/.test(value)) return "fresh_grad";
+  if (/\bmaster(?:'s|s)\b|\bmaster of\b|\bm\.?\s?sc\b|\bmba\b/.test(value)) return "masters";
   if (/\bb\.?\s?sc\b|bachelor|undergraduate/.test(value)) return "bsc";
+  if (/\bboot\s?camps?\b/.test(value)) return "bootcamp";
+  if (/\bassociate(?:'s)? degree\b/.test(value)) return "associate";
+  if (/\bhigh school\b|\bsecondary school\b|\ba-?levels?\b/.test(value)) return "high_school";
   if (/\bhnd\b|higher national diploma/.test(value)) return "hnd";
-  if (/\bond\b|ordinary national diploma/.test(value)) return "ond";
+  if (/\bond\b|ordinary national diploma|\bnational diploma\b/.test(value)) return "ond";
+  if (/\bdiploma\b/.test(value)) return "diploma";
   return null;
 }
 

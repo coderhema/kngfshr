@@ -362,3 +362,86 @@ export function postingsFromSmartRecruiters(spec: SourceSpec, body: unknown): In
   }
   return postings;
 }
+
+export function remotiveSource(spec: SourceSpec): Source {
+  return {
+    id: spec.id,
+    async collect(client: SourceClient): Promise<CollectResult> {
+      if (!spec.url) return { complete: false, postings: [] };
+      const body = await client.getJson(spec.url);
+      const jobs = postingsFromRemotive(spec, body);
+      if (!jobs) return { complete: false, postings: [] };
+      return { complete: true, postings: jobs };
+    },
+  };
+}
+
+export function postingsFromRemotive(spec: SourceSpec, body: unknown): IngestedPosting[] | null {
+  const record = asRecord(body);
+  if (!record) return null;
+  const jobs = objectArray(record.jobs);
+  if (!jobs) return null;
+  const postings: IngestedPosting[] = [];
+  for (const job of jobs) {
+    const title = stringField(job, "title");
+    const url = stringField(job, "url");
+    const externalId = idField(job, "id");
+    if (!title || !url || !externalId) continue;
+    postings.push(
+      posting({
+        sourceId: spec.id,
+        externalId,
+        title,
+        organisation: stringField(job, "company_name") || spec.organisation,
+        url,
+        locationText: stringField(job, "candidate_required_location"),
+        description: stringField(job, "category"),
+        workplace: "remote",
+        employmentType: stringField(job, "job_type"),
+        postedAt: parsePostedAt(job.publication_date),
+        audienceHint: spec.audienceHint,
+      }),
+    );
+  }
+  return postings;
+}
+
+export function remoteOkSource(spec: SourceSpec): Source {
+  return {
+    id: spec.id,
+    async collect(client: SourceClient): Promise<CollectResult> {
+      if (!spec.url) return { complete: false, postings: [] };
+      const body = await client.getJson(spec.url);
+      const jobs = postingsFromRemoteOk(spec, body);
+      if (!jobs) return { complete: false, postings: [] };
+      return { complete: true, postings: jobs };
+    },
+  };
+}
+
+export function postingsFromRemoteOk(spec: SourceSpec, body: unknown): IngestedPosting[] | null {
+  if (!Array.isArray(body)) return null;
+  const postings: IngestedPosting[] = [];
+  for (const item of body) {
+    const job = asRecord(item);
+    if (!job) continue;
+    const title = stringField(job, "position");
+    const url = stringField(job, "url") || stringField(job, "apply_url");
+    const externalId = idField(job, "id");
+    if (!title || !url || !externalId) continue;
+    postings.push(
+      posting({
+        sourceId: spec.id,
+        externalId,
+        title,
+        organisation: stringField(job, "company") || spec.organisation,
+        url,
+        locationText: stringField(job, "location") || "Remote",
+        workplace: "remote",
+        postedAt: parsePostedAt(job.date) ?? parsePostedAt(job.epoch),
+        audienceHint: spec.audienceHint,
+      }),
+    );
+  }
+  return postings;
+}

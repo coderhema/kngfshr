@@ -10,7 +10,10 @@ export type SourceAdapter =
   | "page"
   | "discovery"
   | "bamboohr"
-  | "jsonfeed";
+  | "jsonfeed"
+  | "remotive"
+  | "remoteok"
+  | "linkedin";
 
 export interface SourceSpec {
   id: string;

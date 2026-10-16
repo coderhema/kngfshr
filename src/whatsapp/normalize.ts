@@ -1,6 +1,6 @@
 import { mimeFromName, mimeIsOpaque } from "../cv/extract.js";
 import { isBroadcastJid, isGroupJid, preferUserJid } from "../jid.js";
-import type { InboundAudio, InboundDocument, InboundMessage } from "../types.js";
+import type { InboundAudio, InboundDocument, InboundMessage, QuotedMessage } from "../types.js";
 
 const MEDIA_WRAPPERS = [
   "ephemeralMessage",
@@ -30,16 +30,17 @@ export function normalizeMessage(raw: RawInbound, now: number): InboundMessage |
   const chatJid = key?.remoteJid ?? "";
   const id = key?.id ?? "";
   if (!chatJid || !id || isBroadcastJid(chatJid)) return null;
-  const content = unwrap(raw.message ?? null);
+  const isGroup = isGroupJid(chatJid);
+  const primary = isGroup ? key?.participant : chatJid;
+  const alternate = isGroup ? key?.participantAlt : key?.remoteJidAlt;
+  const senderJid = preferUserJid(primary, alternate);
+  if (!senderJid) return null;
+  const edit = readEdit(raw.message ?? null);
+  const content = unwrap(edit?.message ?? raw.message ?? null);
   const extracted = content ? readChoice(content) ?? readText(content) : null;
   const document = content ? readDocument(content) : null;
   const audio = content ? readAudio(content) : null;
   if ((!extracted || !extracted.text.trim()) && !document && !audio) return null;
-  const isGroup = isGroupJid(chatJid);
-  const senderJid = isGroup
-    ? preferUserJid(key?.participant, key?.participantAlt)
-    : preferUserJid(chatJid, key?.remoteJidAlt);
-  if (!senderJid) return null;
   return {
     id,
     chatJid,
@@ -53,7 +54,47 @@ export function normalizeMessage(raw: RawInbound, now: number): InboundMessage |
     timestamp: toMillis(raw.messageTimestamp, now),
     forwarded: content ? readForwarded(content) : false,
     replyTo: content ? readReply(content) : null,
+    aliasJid: otherJid(primary, alternate, senderJid),
+    editedFromId: edit?.id ?? null,
   };
+}
+
+const MESSAGE_EDIT = 14;
+
+function otherJid(primary: string | null | undefined, alternate: string | null | undefined, chosen: string): string | null {
+  for (const jid of [primary, alternate]) {
+    if (!jid || !jid.includes("@") || jid === chosen) continue;
+    return jid;
+  }
+  return null;
+}
+
+function readEdit(message: Record<string, unknown> | null): { id: string; message: Record<string, unknown> } | null {
+  if (!message) return null;
+  return findEdit(message, 0);
+}
+
+function findEdit(message: Record<string, unknown>, depth: number): { id: string; message: Record<string, unknown> } | null {
+  if (depth > 6) return null;
+  const protocol = asRecord(message.protocolMessage);
+  if (protocol && isMessageEdit(protocol.type)) {
+    const key = asRecord(protocol.key);
+    const id = textField(key?.id);
+    const inner = asRecord(protocol.editedMessage);
+    if (id && inner) return { id, message: inner };
+  }
+  for (const key of MEDIA_WRAPPERS) {
+    const wrapped = asRecord(message[key]);
+    const inner = wrapped ? asRecord(wrapped.message) : null;
+    if (!inner) continue;
+    const found = findEdit(inner, depth + 1);
+    if (found) return found;
+  }
+  return null;
+}
+
+function isMessageEdit(type: unknown): boolean {
+  return type === MESSAGE_EDIT || type === "MESSAGE_EDIT" || type === "14";
 }
 
 function readChoice(message: Record<string, unknown>): { text: string; mentions: string[] } | null {
@@ -186,7 +227,7 @@ function readForwarded(message: Record<string, unknown>): boolean {
   return false;
 }
 
-function readReply(message: Record<string, unknown>): { id: string; senderJid: string } | null {
+function readReply(message: Record<string, unknown>): QuotedMessage | null {
   const nodes = [
     message,
     asRecord(message.extendedTextMessage),
@@ -205,9 +246,26 @@ function readReply(message: Record<string, unknown>): { id: string; senderJid: s
     if (!context) continue;
     const id = typeof context.stanzaId === "string" ? context.stanzaId : "";
     const senderJid = typeof context.participant === "string" ? context.participant : "";
-    if (id || senderJid) return { id, senderJid };
+    if (id || senderJid) return { id, senderJid, text: quotedBody(context) };
   }
   return null;
+}
+
+const QUOTE_LIMIT = 500;
+
+function quotedBody(context: Record<string, unknown>): string {
+  const quoted = unwrapMessage(asRecord(context.quotedMessage));
+  if (!quoted) return "";
+  const extracted = readText(quoted);
+  if (extracted?.text) return clipQuote(extracted.text);
+  const document = asRecord(quoted.documentMessage);
+  if (!document) return "";
+  return clipQuote(documentFileName(document));
+}
+
+function clipQuote(value: string): string {
+  const trimmed = value.trim();
+  return trimmed.length <= QUOTE_LIMIT ? trimmed : trimmed.slice(0, QUOTE_LIMIT);
 }
 
 function uniqueMentions(values: readonly string[]): string[] {

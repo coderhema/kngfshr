@@ -1,3 +1,4 @@
+import { countryFromPhone } from "../phone/country.js";
 import { splitSkills } from "../opportunities/student.js";
 import type { Profile } from "../types.js";
 import type { CvFields } from "./extract.js";
@@ -19,8 +20,8 @@ export function buildProfileFromCv(input: {
     education: input.fields.education ?? existing?.education ?? "bsc",
     studyYear: existing?.studyYear ?? null,
     field: input.fields.field || existing?.field || "",
-    basedCountry: existing?.basedCountry || "NG",
-    nationality: existing?.nationality || "NG",
+    basedCountry: existing?.basedCountry || countryFromPhone(input.fields.phone || existing?.phone || "") || "",
+    nationality: existing?.nationality || "",
     workAuth: existing?.workAuth ?? "unknown",
     wantsRemote: existing?.wantsRemote ?? null,
     experience: input.fields.experience || existing?.experience || "",

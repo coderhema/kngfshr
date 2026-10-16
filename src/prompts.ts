@@ -12,7 +12,7 @@ export function helpPrompt(audience: "group" | "dm"): ReplyPrompt {
         {
           title: "Menu",
           choices: [
-            { id: "jobs", label: "Jobs", description: "Search the catalog" },
+            { id: "jobs", label: "Jobs", description: "Search openings" },
             { id: "results", label: "Results", description: "Show the last list" },
             { id: "filters", label: "Filters", description: "Country, level, remote" },
             { id: "status", label: "Status", description: "Your applications" },
@@ -32,7 +32,7 @@ export function helpPrompt(audience: "group" | "dm"): ReplyPrompt {
       {
         title: "Search",
         choices: [
-          { id: "jobs", label: "Jobs", description: "Search the catalog" },
+          { id: "jobs", label: "Jobs", description: "Search openings" },
           { id: "results", label: "Results", description: "Show the last list" },
           { id: "filters", label: "Filters", description: "Country, level, remote" },
         ],
@@ -50,11 +50,28 @@ export function helpPrompt(audience: "group" | "dm"): ReplyPrompt {
   };
 }
 
+export function offerPrompt(options: readonly { text: string; label: string }[] | undefined): ReplyPrompt | undefined {
+  if (!options || options.length === 0) return undefined;
+  return {
+    kind: "list",
+    allowPoll: true,
+    title: "Next search",
+    buttonText: "Options",
+    footer: "Reply with a number.",
+    sections: [
+      {
+        title: "Options",
+        choices: options.slice(0, 12).map((option) => ({ id: option.text, label: option.label })),
+      },
+    ],
+  };
+}
+
 export function filterPrompt(): ReplyPrompt {
   return {
     kind: "list",
     allowPoll: true,
-    title: "Filter the catalog",
+    title: "Filter the list",
     buttonText: "Filters",
     footer: "Reply with a number if the list does not show.",
     sections: [
@@ -87,10 +104,15 @@ export function filterPrompt(): ReplyPrompt {
   };
 }
 
-export function resultsPrompt(listings: readonly Listing[]): ReplyPrompt {
+export function resultsPrompt(listings: readonly Listing[], founders: readonly Listing[] = []): ReplyPrompt {
+  const founderChoices = founders.slice(0, 3).map((listing) => ({
+    id: `founder ${listing.rank}`,
+    label: founders.length === 1 ? "Email the founder" : `Email founder ${listing.rank}`,
+    description: listing.siteName,
+  }));
   return {
     kind: "list",
-    allowPoll: false,
+    allowPoll: true,
     title: "Results",
     buttonText: "Results",
     footer: "Reply with a number to apply. Nothing is submitted yet.",
@@ -99,18 +121,59 @@ export function resultsPrompt(listings: readonly Listing[]): ReplyPrompt {
         title: "Apply",
         choices: listings.map((listing) => ({
           id: `apply ${listing.rank}`,
-          label: listing.title,
-          description: listing.siteName,
+          label: `Apply ${listing.rank}`,
+          description: listing.title,
         })),
       },
+      ...(founderChoices.length > 0 ? [{ title: "Founder", choices: founderChoices }] : []),
+      {
+        title: "Next",
+        choices: [
+          { id: "more like this", label: "More like this" },
+          { id: "new search", label: "New search" },
+        ],
+      },
     ],
+  };
+}
+
+export function reminderPrompt(): ReplyPrompt {
+  return {
+    kind: "buttons",
+    allowPoll: true,
+    title: "Reminder",
+    buttonText: "Reply",
+    footer: "Reply with a number.",
+    sections: [
+      {
+        title: "Reminder",
+        choices: [
+          { id: "reminder done", label: "Done" },
+          { id: "remind me later", label: "Remind me later" },
+          { id: "reminders off", label: "Stop reminders" },
+        ],
+      },
+    ],
+  };
+}
+
+/** One screening question. Options become a poll. A free-text question has no prompt. */
+export function questionPrompt(label: string, options: readonly string[]): ReplyPrompt {
+  const choices = options.slice(0, 12).map((option) => ({ id: option, label: option }));
+  return {
+    kind: choices.length <= 3 ? "buttons" : "list",
+    allowPoll: true,
+    title: label.slice(0, 80) || "One question",
+    buttonText: "Answer",
+    footer: "Reply with one answer.",
+    sections: [{ title: "Answer", choices }],
   };
 }
 
 export function confirmPrompt(): ReplyPrompt {
   return {
     kind: "buttons",
-    allowPoll: false,
+    allowPoll: true,
     title: "Submit this application?",
     buttonText: "Reply",
     footer: "Nothing is sent until you confirm.",

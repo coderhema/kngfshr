@@ -26,7 +26,7 @@ const buttons: ReplyPrompt = {
 const menu: ReplyPrompt = {
   kind: "list",
   allowPoll: true,
-  title: "Filter the catalog",
+  title: "Filter the list",
   buttonText: "Filters",
   sections: [
     { title: "Type", choices: [{ id: "jobs type:internship", label: "Internships", description: "Placements" }] },
@@ -38,11 +38,15 @@ describe("interactive rendering", () => {
   it("picks buttons, lists, polls, or numbered text from the mode and the chat", () => {
     expect(chooseSurface({ mode: "off", isGroup: false, prompt: buttons, unsupported: false })).toBe("text");
     expect(chooseSurface({ mode: "auto", isGroup: false, prompt: buttons, unsupported: false })).toBe("buttons");
-    expect(chooseSurface({ mode: "auto", isGroup: false, prompt: menu, unsupported: false })).toBe("list");
+    expect(chooseSurface({ mode: "auto", isGroup: false, prompt: menu, unsupported: false })).toBe("poll");
+    expect(chooseSurface({ mode: "off", isGroup: false, prompt: menu, unsupported: false })).toBe("poll");
+    expect(chooseSurface({ mode: "auto", isGroup: false, prompt: menu, unsupported: false, pollsEnabled: false })).toBe("list");
+    expect(chooseSurface({ mode: "off", isGroup: true, prompt: menu, unsupported: false, pollsEnabled: false })).toBe("text");
     expect(chooseSurface({ mode: "auto", isGroup: true, prompt: menu, unsupported: false })).toBe("poll");
     expect(chooseSurface({ mode: "auto", isGroup: true, prompt: buttons, unsupported: false })).toBe("text");
     expect(chooseSurface({ mode: "on", isGroup: true, prompt: buttons, unsupported: false })).toBe("buttons");
     expect(chooseSurface({ mode: "auto", isGroup: false, prompt: buttons, unsupported: true })).toBe("text");
+    expect(chooseSurface({ mode: "auto", isGroup: false, prompt: menu, unsupported: true })).toBe("text");
     expect(chooseSurface({ mode: "on", isGroup: false, prompt: buttons, unsupported: true })).toBe("buttons");
     expect(chooseSurface({ mode: "auto", isGroup: false, prompt: undefined, unsupported: false })).toBe("text");
   });
@@ -89,9 +93,34 @@ describe("interactive rendering", () => {
 
     const poll = pollPayload({ ...reply, jid: "120363@g.us", prompt: menu });
     expect(poll?.name).toContain("@15550002222");
-    expect(poll?.values).toEqual(["1 Internships", "2 Nigeria"]);
-    const hash = createHash("sha256").update(Buffer.from("2 Nigeria")).digest();
+    expect(poll?.values).toEqual(["Internships", "Nigeria"]);
+    expect(poll?.messageSecret).toHaveLength(32);
+    const hash = createHash("sha256").update(Buffer.from("Nigeria")).digest();
     expect(choiceIdForVote([hash], poll?.options ?? [])).toBe("jobs country:ng");
+    const many: ReplyPrompt = {
+      kind: "list",
+      allowPoll: true,
+      title: "Results",
+      buttonText: "Results",
+      sections: [
+        {
+          title: "Apply",
+          choices: Array.from({ length: 12 }, (_item, index) => ({ id: `apply ${index + 1}`, label: `Apply ${index + 1}` })),
+        },
+        {
+          title: "Next",
+          choices: [
+            { id: "more like this", label: "More like this" },
+            { id: "new search", label: "New search" },
+          ],
+        },
+      ],
+    };
+    const capped = pollPayload({ jid: "chat", text: "Results", prompt: many });
+    expect(capped?.values).toHaveLength(12);
+    expect(capped?.values.slice(-2)).toEqual(["More like this", "New search"]);
+    expect(capped?.options[0]?.id).toBe("apply 1");
+    expect(capped?.options.at(-3)?.id).toBe("apply 10");
     expect(isUnsupportedNotice("This message can't be displayed")).toBe(true);
     const book = new RenderBook();
     expect(book.noteFailure("chat")).toBe(true);

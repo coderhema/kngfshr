@@ -1,21 +1,25 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { decryptPollVote } from "@whiskeysockets/baileys";
 import QRCode from "qrcode";
 
 import { assertNever } from "./assert-never.js";
 import { KngfshrBot } from "./bot.js";
 import { SteelClient } from "./steel/client.js";
+import { TinyFishBrowser } from "./tinyfish/browser.js";
+import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { HttpChatClient } from "./chat/client.js";
 import { CareerGuide } from "./chat/converse.js";
 import { BUILTIN_PERSONA, loadPersona, systemPrompt } from "./chat/persona.js";
 import { routeIntent } from "./chat/intent.js";
 import { runStudentTool } from "./chat/tools.js";
-import { chatStartupLine, interactiveSendMode, loadEnvFile, readConfig, whatsAppLoginIssue, type AppConfig } from "./config.js";
+import { chatStartupLine, googleRedirectUri, interactiveSendMode, loadEnvFile, readConfig, whatsAppLoginIssue, xSourceLine, type AppConfig } from "./config.js";
 import { CvVault } from "./cv/files.js";
+import { NominatimGeocoder } from "./geo/nominatim.js";
 import { PairBoard, startCvHost } from "./cv/host.js";
+import { OutreachRepo } from "./outreach/repo.js";
 import { interpretCvText } from "./cv/interpret.js";
 import { llamaParseText } from "./cv/llamaparse.js";
 import { readCvText } from "./cv/read.js";
@@ -31,6 +35,8 @@ import { createLogger } from "./logger.js";
 import { PresenceController } from "./presence.js";
 import { DecisionRanker } from "./rank/decision-ranker.js";
 import { OutboundGate, RateLimiter } from "./rate-limit.js";
+import { recentDecisions, recentSearches } from "./jobs/diagnostics.js";
+import { modelJev } from "./jev/model.js";
 import { emptyCounts, type TrafficSnapshot } from "./stats/traffic.js";
 import { HttpSourceClient } from "./sources/http-client.js";
 import { CatalogRefresher } from "./sources/refresh.js";
@@ -38,7 +44,9 @@ import { createSource, DEFAULT_SOURCE_SPECS, loadSourceSpecs } from "./sources/r
 import type { SourceSpec } from "./sources/types.js";
 import { Store } from "./store.js";
 import { TinyFishClient } from "./tinyfish/client.js";
-import type { Reply } from "./types.js";
+import { modelSlotReader } from "./jobs/slot-model.js";
+import { metaCacheFile, startMetaCacheRefresh } from "./jobs/slow-board.js";
+import type { Logger, Reply } from "./types.js";
 import { backupAndClearAuth } from "./whatsapp/auth-reset.js";
 import { createBaileysSocket } from "./whatsapp/baileys-socket.js";
 import { runConnection, type WaSocket } from "./whatsapp/connection.js";
@@ -64,11 +72,12 @@ async function main(): Promise<void> {
   else log.info("Decision scoring is off. Ranking uses the local rules.");
   if (config.llamaApiKey) log.info("LlamaParse is on.");
   else log.info("LlamaParse is off. PDFs, DOCX, and OCR still read a CV locally.");
-  if (config.steelApiKey) log.info("Steel is on.");
-  else log.info("Steel is off. TinyFish still fills applications.");
+  if (config.steelApiKey) log.info("Steel is on for student sign-in pages.");
+  else log.info("Steel is off. A login wall gets the guided handoff.");
   if (config.deepgramApiKey) log.info("Deepgram is on.");
   else log.info("Deepgram is off. Voice notes stay off until DEEPGRAM_API_KEY is set.");
   log.info(chatStartupLine(config));
+  log.info(xSourceLine(Boolean(config.xBearerToken)));
   const loginIssue = whatsAppLoginIssue(config);
   if (loginIssue) log.warn(loginIssue);
   for (const invite of config.inviteWarnings) {
@@ -77,12 +86,14 @@ async function main(): Promise<void> {
   mkdirSync(config.authDir, { recursive: true });
   mkdirSync(config.cvDir, { recursive: true });
   const held: { store: Store | null } = { store: null };
+  const outreachGate: { repo: OutreachRepo | null } = { repo: null };
   const tinyfish = new TinyFishClient({ apiKey: config.tinyFishApiKey, log });
   const vault = new CvVault(config.cvDir);
   const pairing = new PairBoard();
   let cvServer: Server | null = null;
   let current: WaSocket | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
+  let slowRefresh: { stop: () => void } | null = null;
   const stopped = { value: false };
   let stopping = false;
   const shutdown = (signal: "SIGINT" | "SIGTERM") => {
@@ -91,6 +102,7 @@ async function main(): Promise<void> {
     stopped.value = true;
     log.info(`Received ${signal}. Closing WhatsApp.`);
     if (refreshTimer) clearInterval(refreshTimer);
+    slowRefresh?.stop();
     current?.end(new Error("shutdown"));
   };
   process.on("SIGINT", () => shutdown("SIGINT"));
@@ -102,12 +114,22 @@ async function main(): Promise<void> {
       pairToken: config.pairToken,
       pair: pairing,
       dashboardToken: config.dashboardToken,
-      dashboard: () => (held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),
+      dashboard: () => ({
+        ...(held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),
+        searches: recentSearches(),
+        decisions: recentDecisions(),
+      }),
       resolve: (token) => {
         const file = vault.fileFor(token);
         const owner = held.store?.profileByCvToken(token);
         if (!file || !owner) return null;
         return { path: file.path, mime: file.mime, fileName: owner.fileName };
+      },
+      google: {
+        clientId: config.googleOauthClientId,
+        clientSecret: config.googleOauthClientSecret,
+        redirectUri: googleRedirectUri(config),
+        repo: () => outreachGate.repo,
       },
     });
     cvServer = hosted.server;
@@ -135,9 +157,13 @@ async function main(): Promise<void> {
   }
   held.store = opened;
   const store = opened;
-  const browser = config.steelApiKey
-    ? new SteelClient({ apiKey: config.steelApiKey, log, timeoutMs: config.applySessionMinutes * 60_000 })
-    : null;
+  const outreachRepo = OutreachRepo.open(join(config.dataDir, "outreach.sqlite"));
+  outreachGate.repo = outreachRepo;
+  const sessionMs = config.applySessionMinutes * 60_000;
+  const browser = new ApplyBrowsers(
+    config.tinyFishApiKey ? new TinyFishBrowser({ apiKey: config.tinyFishApiKey, log, timeoutMs: sessionMs }) : null,
+    config.steelApiKey ? new SteelClient({ apiKey: config.steelApiKey, log, timeoutMs: sessionMs }) : null,
+  );
   const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);
   if (stickers.length > 0) log.info(`Sticker pack has ${stickers.length} stickers.`);
   const pendingDocs = new Map<string, RawInbound>();
@@ -168,6 +194,11 @@ async function main(): Promise<void> {
   };
   runRefresh();
   refreshTimer = config.refreshMs > 0 ? setInterval(runRefresh, config.refreshMs) : undefined;
+  slowRefresh = startMetaCacheRefresh({
+    file: metaCacheFile(config.dataDir),
+    scrape: config.tinyFishApiKey ? (url) => tinyfish.scrapeMetaJobs(url) : null,
+    log,
+  });
 
   const ranker = new DecisionRanker({
     client: decisions,
@@ -189,7 +220,7 @@ async function main(): Promise<void> {
     decisions,
     decisionCache,
     chatClient,
-    (message) => log.warn(message),
+    log,
     browser,
   );
   let deliverNow: (replies: Reply[]) => Promise<void> = async () => {};
@@ -206,6 +237,15 @@ async function main(): Promise<void> {
     markRead: (message) => socketPresence.markRead(message),
     update: (jid, kind) => socketPresence.update(jid, kind),
   });
+  const geocoder = new NominatimGeocoder({
+    fetchImpl: fetch,
+    cache: {
+      get: (query) => store.readGeocode(query),
+      set: (query, hit, now) => store.writeGeocode(query, hit, now),
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+  });
   const bot = new KngfshrBot({
     store,
     tinyfish,
@@ -215,7 +255,12 @@ async function main(): Promise<void> {
     config,
     log,
     deliverNow: (replies) => deliverNow(replies),
+    readSlots: chatClient ? modelSlotReader(chatClient) : undefined,
+    readAnswers: chatClient ? modelAnswerReader(chatClient) : undefined,
+    jev: chatClient ? modelJev(chatClient) : undefined,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    geocode: (query) => geocoder.geocode(query),
+    outreach: { repo: outreachRepo, contactsPath: join(config.dataDir, "yc-contacts.json") },
     interactive,
     presence,
     acceptInvite: async (code) => {
@@ -327,6 +372,17 @@ async function main(): Promise<void> {
         botJids = [...new Set(jids.filter(Boolean))];
       },
       noteSent: (id) => bot.rememberSent(id),
+      noteBound: (messageId, chatJid, bind) => {
+        bot.rememberSent(messageId);
+        store.rememberOutbound({
+          messageId,
+          chatJid,
+          kind: bind.kind,
+          searchId: bind.searchId,
+          applicationId: bind.applicationId,
+          now: Date.now(),
+        });
+      },
       onSocket: (socket) => {
         current = socket;
       },
@@ -338,20 +394,9 @@ async function main(): Promise<void> {
       },
       interactiveMode: interactiveSendMode(config),
       interactive,
-      pollCipher: {
-        decrypt(input) {
-          const vote = decryptPollVote(
-            { encPayload: input.encPayload, encIv: input.encIv },
-            {
-              pollCreatorJid: input.pollCreatorJid,
-              pollMsgId: input.pollMsgId,
-              pollEncKey: input.pollEncKey,
-              voterJid: input.voterJid,
-            },
-          );
-          return vote.selectedOptions ?? [];
-        },
-      },
+      pollsEnabled: config.polls,
+      chatPolls: (jid) => store.chatPollsEnabled(jid),
+      pollStore: store,
       onDocument: (raw) => {
         const id = raw.key?.id;
         if (!id) return;
@@ -370,6 +415,7 @@ async function main(): Promise<void> {
     await waitUntilStopped(stopped);
   } finally {
     if (refreshTimer) clearInterval(refreshTimer);
+    slowRefresh?.stop();
     cvServer?.close();
     await refreshTail;
     store.close();
@@ -386,8 +432,8 @@ function openCareerGuide(
   decisions: DecisionClient | null,
   decisionCache: DecisionCache,
   client: HttpChatClient | null,
-  warn: (message: string) => void,
-  browser: SteelClient | null,
+  log: Logger,
+  browser: ApplyBrowsers,
 ): CareerGuide | null {
   if (!client) return null;
   let persona = BUILTIN_PERSONA;
@@ -395,7 +441,7 @@ function openCareerGuide(
     const loaded = loadPersona(config.chat.personaPath);
     if (loaded) persona = loaded;
   } catch {
-    warn(`Could not read ${config.chat.personaPath}. Using the built-in persona.`);
+    log.warn(`Could not read ${config.chat.personaPath}. Using the built-in persona.`);
   }
   return new CareerGuide({
     client,
@@ -426,6 +472,8 @@ function openCareerGuide(
         language: turn.language,
         allowLinkCheck: turn.allowLinkCheck,
         utterance: turn.utterance,
+        onLateSearch: turn.onLateSearch,
+        log,
         cancelRunning: async () => {
           const running = store.latestByStatus(userJid, "running");
           if (!running?.runId) return;
@@ -453,8 +501,11 @@ function cvMime(kind: "pdf" | "docx" | "image"): string {
 }
 
 function openChatClient(config: AppConfig, warn: (message: string) => void): HttpChatClient | null {
-  if (!config.chat.cerebrasApiKey && !config.chat.openRouterApiKey) return null;
+  if (!config.chat.nvidiaApiKey && !config.chat.openRouterApiKey && !config.chat.cerebrasApiKey) return null;
   return new HttpChatClient({
+    nvidiaApiKey: config.chat.nvidiaApiKey,
+    nvidiaModel: config.chat.nvidiaModel,
+    enableThinking: config.chat.nvidiaEnableThinking,
     cerebrasApiKey: config.chat.cerebrasApiKey,
     openRouterApiKey: config.chat.openRouterApiKey,
     model: config.chat.model,

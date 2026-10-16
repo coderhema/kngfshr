@@ -1,15 +1,35 @@
+import { countryFromPhone } from "../phone/country.js";
 import type { Profile } from "../types.js";
 import { countryCodeFor } from "./places.js";
 import type { EducationLevel, StudentSignals, WorkAuth } from "./types.js";
 
 export function parseEducation(value: string): EducationLevel | null {
-  const key = value.trim().toLowerCase().replace(/[._]/g, "");
+  const key = value.trim().toLowerCase().replace(/[._]/g, "").replace(/\s+/g, " ");
   switch (key) {
+    case "highschool":
+    case "high school":
+    case "secondary":
+    case "secondary school":
+    case "secondaryschool":
+    case "alevel":
+    case "a level":
+    case "alevels":
+    case "ss3":
+    case "waec":
+      return "high_school";
     case "ond":
     case "nd":
-    case "diploma":
+    case "national diploma":
+    case "ordinary national diploma":
       return "ond";
+    case "diploma":
+      return "diploma";
+    case "associate":
+    case "associates":
+    case "associate degree":
+      return "associate";
     case "hnd":
+    case "higher national diploma":
       return "hnd";
     case "bsc":
     case "bs":
@@ -19,6 +39,17 @@ export function parseEducation(value: string): EducationLevel | null {
     case "undergrad":
     case "uni":
       return "bsc";
+    case "masters":
+    case "master":
+    case "master's":
+    case "msc":
+    case "mba":
+    case "postgraduate":
+    case "postgrad":
+      return "masters";
+    case "bootcamp":
+    case "boot camp":
+      return "bootcamp";
     case "fresh":
     case "freshgrad":
     case "freshgraduate":
@@ -26,6 +57,23 @@ export function parseEducation(value: string): EducationLevel | null {
     case "grad":
     case "nysc":
       return "fresh_grad";
+    default:
+      return null;
+  }
+}
+
+export function knownEducation(value: string): EducationLevel | null {
+  switch (value) {
+    case "high_school":
+    case "diploma":
+    case "associate":
+    case "ond":
+    case "hnd":
+    case "bsc":
+    case "masters":
+    case "bootcamp":
+    case "fresh_grad":
+      return value;
     default:
       return null;
   }
@@ -58,8 +106,8 @@ export function signalsFromProfile(profile: Profile | null): StudentSignals {
     education: profile?.education ?? "bsc",
     studyYear: profile?.studyYear ?? null,
     field: profile?.field ?? "",
-    basedCountry: profile?.basedCountry || "NG",
-    nationality: profile?.nationality || "NG",
+    basedCountry: profile?.basedCountry || countryFromPhone(profile?.phone ?? "") || "",
+    nationality: profile?.nationality ?? "",
     workAuth: profile?.workAuth ?? "unknown",
     wantsRemote: profile?.wantsRemote ?? null,
     skills: splitSkills(profile?.skills ?? ""),
@@ -83,12 +131,22 @@ export function countryFromProfileValue(value: string): string | null {
 
 export function educationLabel(level: EducationLevel): string {
   switch (level) {
+    case "high_school":
+      return "high school";
+    case "diploma":
+      return "diploma";
+    case "associate":
+      return "associate";
     case "ond":
       return "OND";
     case "hnd":
       return "HND";
     case "bsc":
-      return "BSc";
+      return "bachelor's";
+    case "masters":
+      return "master's";
+    case "bootcamp":
+      return "bootcamp";
     case "fresh_grad":
       return "fresh graduate";
     default: {

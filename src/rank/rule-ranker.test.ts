@@ -134,7 +134,7 @@ describe("RuleRanker", () => {
       title: "Software intern",
       organisation: "GitLab",
       url: "https://boards.greenhouse.io/gitlab/jobs/intern",
-      locationText: "Remote",
+      locationText: "Lagos",
       description: "Internship.",
     });
     const finalYear = listing({
@@ -184,6 +184,26 @@ describe("RuleRanker", () => {
       listings: [intern, remoteUs],
     });
     expect(remoteOnly.map((hit) => hit.listing.externalId)).toEqual(["intern"]);
+
+    const remoteAnywhere = listing({
+      sourceId: "ashby:notion",
+      externalId: "anywhere",
+      title: "Support intern",
+      organisation: "Notion",
+      url: "https://jobs.ashbyhq.com/notion/anywhere",
+      locationText: "Remote",
+      workplace: "remote",
+      description: "Internship.",
+    });
+    expect(
+      ranker.rank({
+        student: student(),
+        now: NOW,
+        limit: 5,
+        query: query({ country: "NG" }),
+        listings: [remoteAnywhere],
+      }),
+    ).toEqual([]);
 
     expect(
       ranker.rank({

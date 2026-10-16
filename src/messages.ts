@@ -1,12 +1,14 @@
 import { assertNever } from "./assert-never.js";
 import type { StudentLanguage } from "./chat/language.js";
 import type { CvFields } from "./cv/extract.js";
-import { missingProfileFields } from "./cv/profile.js";
 import type { CvDelivery } from "./cv/files.js";
 import { countryName, countryQueryCode, isRemoteWord } from "./opportunities/places.js";
+import { payLabel } from "./jobs/pay.js";
+import { stageLabel } from "./jobs/slots.js";
 import type { CatalogListing, OpportunityQuery, RemoteMode } from "./opportunities/types.js";
+import { sanitizeIdentity } from "./commands/profile.js";
 import { educationLabel, remotePreferenceLabel, workAuthLabel } from "./opportunities/student.js";
-import { takeOpening } from "./jobs/search.js";
+import { cleanApplyUrl, takeOpening } from "./jobs/search.js";
 import { formatPostedLabel } from "./sources/posted.js";
 import type { ApplicationRecord, ApplicationStatus, Listing, ListingDraft, Profile } from "./types.js";
 
@@ -21,19 +23,23 @@ export function helpText(audience: "group" | "dm", prefix: string): string {
     `- ${prefix}submit`,
     `- ${prefix}cancel`,
     `- ${prefix}status`,
+    `- ${prefix}polls off`,
+    `- ${prefix}reminders`,
+    `- ${prefix}reminders off`,
+    `- ${prefix}outreach`,
   ];
   if (audience === "group") {
     return [
-      "kngfshr finds jobs, internships, and student programmes for people in EMEA, with Nigeria as home.",
+      "kngfshr finds jobs, internships, and student programmes worldwide. A place you name is required.",
       "",
       ...commands,
       "",
       "Send a job link and I'll open the form. Profile, CV, and submit stay in a private chat.",
-      "Reply with the number next to a menu.",
+      "Reply with the number next to a menu. A poll is the same choice, and everyone in the group can see that vote.",
     ].join("\n");
   }
   return [
-    "kngfshr finds openings you can apply to from EMEA. Paste a job link and I'll open the form, ask only for what's missing, and submit after you say yes.",
+    "kngfshr finds openings worldwide. Paste a job link and I'll open the form, ask only for what's missing, and submit after you say yes.",
     "",
     ...commands,
     `- ${prefix}profile`,
@@ -71,10 +77,10 @@ export function filtersText(
 
 export function jobsUsage(prefix: string): string {
   return [
-    "Tell me a role, or filter the catalog.",
+    "Tell me a role, or filter the list.",
     `Example: ${prefix}jobs software engineer in Lagos`,
     `Example: ${prefix}jobs type:internship country:ng level:bsc`,
-    "Filters: type (job, internship, opportunity), country, level (ond, hnd, bsc, fresh), and remote.",
+    "Filters: type (job, internship, opportunity), country, level (high school, diploma, associate, ond, hnd, bachelor's, master's, bootcamp, fresh), and remote.",
   ].join("\n");
 }
 
@@ -86,8 +92,9 @@ export function profileInstructions(prefix: string): string {
     "",
     "Or send a PDF or DOCX in this chat with your name as the caption. I read it, store the file privately, and ask you to correct anything missing.",
     "I need a name, email, phone, skills, and either that file or a CV link before I can apply.",
-    "Optional, and used only to rank openings: level (ond, hnd, bsc, fresh), year (1–6), field, country, nationality, auth (authorised or sponsorship), remote (yes, no, or either).",
-    "Until you set those, I assume a BSc student based in Nigeria.",
+    "Optional, and used only to rank openings: level (high school, diploma, associate, ond, hnd, bachelor's, master's, bootcamp, fresh), year (1–6), field, country, nationality, auth (authorised or sponsorship), remote (yes, no, or either).",
+    "Tell me your country if you want. If you leave it blank, I use the country on your phone number only to rank matches and to reset the daily limit. It is never a search filter.",
+    "Until you set a level, I assume a bachelor's student.",
   ].join("\n");
 }
 
@@ -158,20 +165,38 @@ function plain(value: string): string {
 /** `• *1. Title* — Company, Place`, then posted date, deadline, type, and the apply URL. */
 export function formatListingEntry(listing: Listing, now = Date.now()): string {
   const lines = [listingHeadline(listing), ...listingDetailLines(listing, now)];
-  const url = listing.url.trim();
+  const url = cleanApplyUrl(listing.url);
   if (url) lines.push(`  ${url}`);
   return lines.join("\n");
 }
 
 function listingDetailLines(listing: Listing, now: number): string[] {
-  const lines = [`  ${formatPostedLabel(listing.postedAt, now)}`];
+  const lines: string[] = [];
+  if (listing.postedAt !== null) {
+    const posted = formatPostedLabel(listing.postedAt, now);
+    if (posted !== "Posted: unknown") lines.push(`  ${posted}`);
+  }
   const deadline = plain(listing.deadline);
   if (deadline) lines.push(`  Deadline: ${deadline}`);
-  const facts = [plain(listing.commitment), plain(listing.workplace)].filter(Boolean);
+  const commitment = plain(listing.commitment);
+  const facts = [commitment.toLowerCase() === "job" ? "" : commitment, plain(listing.workplace)].filter(Boolean);
   if (facts.length > 0) lines.push(`  ${facts.join(" · ")}`);
   const summary = plain(listing.summary);
   if (summary) lines.push(`  ${summary}`);
   return lines;
+}
+
+/** One job from a quoted bullet: title, place, deadline, summary, and the apply URL. */
+export function formatJobDetails(listing: Listing): string {
+  const lines = [listingHeadline(listing).replace(/^•\s*/, "")];
+  const deadline = plain(listing.deadline);
+  if (deadline) lines.push(`Deadline: ${deadline}`);
+  const body = plain(listing.summary) || plain(listing.snippet);
+  if (body) lines.push(body);
+  const url = cleanApplyUrl(listing.url);
+  if (url) lines.push(url);
+  lines.push(`Reply apply ${listing.rank} if you want this one. Nothing is submitted until you confirm.`);
+  return lines.join("\n");
 }
 
 function listingHeadline(listing: Listing): string {
@@ -196,8 +221,11 @@ export function formatListingMessages(listings: readonly Listing[], now = Date.n
     chars = 0;
   };
   for (const listing of listings) {
-    if (!takeOpening(seenUrl, seenTitle, listing.title, listing.siteName, listing.url)) continue;
-    const entry = formatListingEntry(listing, now);
+    const url = cleanApplyUrl(listing.url);
+    if (!url) continue;
+    const shown = url === listing.url ? listing : { ...listing, url };
+    if (!takeOpening(seenUrl, seenTitle, shown.title, shown.siteName, shown.url)) continue;
+    const entry = formatListingEntry(shown, now);
     const next = chars + entry.length + (chunk.length > 0 ? 2 : 0);
     if (chunk.length >= LISTINGS_PER_MESSAGE || (chunk.length > 0 && next > LISTING_PAGE_CHARS)) flush();
     chunk.push(entry);
@@ -217,10 +245,12 @@ export function previewCards(listings: readonly Listing[], now = Date.now()): Ar
   const seenUrl = new Set<string>();
   const seenTitle = new Set<string>();
   for (const listing of listings) {
-    if (!takeOpening(seenUrl, seenTitle, listing.title, listing.siteName, listing.url)) continue;
-    const url = listing.url.trim();
+    const url = cleanApplyUrl(listing.url);
+    if (!url) continue;
+    const shown = url === listing.url ? listing : { ...listing, url };
+    if (!takeOpening(seenUrl, seenTitle, shown.title, shown.siteName, shown.url)) continue;
     if (!/^https?:\/\//i.test(url)) continue;
-    const lines = [url, listingHeadline(listing), ...listingDetailLines(listing, now)];
+    const lines = [url, listingHeadline(shown), ...listingDetailLines(shown, now)];
     cards.push({ url, text: lines.join("\n") });
     if (cards.length >= PREVIEW_CARD_LIMIT) break;
   }
@@ -262,27 +292,144 @@ export function searchMissText(toolName: string, raw: string): string | null {
   }
 }
 
+export const SEARCH_FAILED = "The search hit an error on my side, so I have no list yet. Your filters are saved. Send the same message again in a minute.";
+
+/** "Still waiting?" while their search runs. */
+export const STILL_SEARCHING = "Still on it. Your list will land in this chat as soon as the search finishes.";
+
+/** Sent when a search passes its budget. The list follows in another message. */
+export const SEARCH_SLOW = "Still searching the live sources. I'll send the list here as soon as it's ready.";
+
 export const CATALOG_EMPTY =
-  "The opportunity list is empty right now. It refreshes in the background from career pages and boards. Try again in a little while.";
+  "I have no openings saved yet, and the live job sources returned none. The list refreshes in the background, so try again in a little while.";
 
 export const CATALOG_MISS =
-  "Nothing in the catalog matches that yet. Try a broader role, or drop a country or level filter.";
+  "I couldn't find an open match for that right now, including the live job sources. Try a broader role, or drop a country or level filter.";
 
 /** Honest empty result. Names what they asked for and offers one wider search. */
 export function noMatchMessage(query: OpportunityQuery): string {
+  const company = query.company.trim();
+  if (company && query.type === "internship" && isUnitedKingdom(query)) {
+    return `I couldn't find open ${company} internships in the UK right now. I can look at other UK finance and tech firms, ${company} in other countries, or watch for new ones.`;
+  }
   const what = describeAsk(query);
   const place = query.location.trim();
   if (query.remoteOnly || isRemoteWord(place)) {
-    return `Nothing in the catalog matches ${what} remote. Want me to try a city instead?`;
+    return `${couldNotFind(what, " remote")} Want me to try a city instead?`;
   }
   if (place && !countryQueryCode(place)) {
-    return `Nothing in the catalog matches ${what} in ${place}. Want remote?`;
+    return `${couldNotFind(what, ` in ${place}`)} Want remote?`;
   }
   if (query.country) {
-    const name = countryName(query.country);
-    return `Nothing in the catalog matches ${what} in ${name}. Want remote, or another country?`;
+    return `${couldNotFind(what, ` in ${countryWithArticle(query.country)}`)} Want remote, or another country?`;
   }
-  return `Nothing in the catalog matches ${what}. I can broaden the role or the place if you want.`;
+  return `${couldNotFind(what, "")} ${widenOffer(query)}`;
+}
+
+/** Shown when the phone country was too thin and the list includes the wider pass. */
+export const COUNTRY_WIDENED = "I widened this past your country to remote and worldwide.";
+
+/** Shown when the fan-out budget cut a source and the student already has a list. */
+export const STILL_CHECKING_SOURCES = "Still checking more sources.";
+
+/** One line of what the search understood: "Software engineer · UK · KPMG · internship · £40k+/year". */
+export function filterEcho(query: OpportunityQuery): string {
+  const role = query.role.trim();
+  const place = query.remoteOnly
+    ? "remote"
+    : query.location.trim()
+      ? query.location.trim()
+      : query.country
+        ? countryName(query.country)
+        : "worldwide";
+  const kind = query.programme
+    ? query.programme.toUpperCase()
+    : query.stage
+      ? stageLabel(query.stage)
+      : query.type === "internship"
+        ? "internship"
+        : query.type === "job"
+          ? "job"
+          : query.type === "opportunity"
+            ? "graduate programme"
+            : "";
+  const workplace = query.workplace && query.workplace !== "remote" ? query.workplace : "";
+  const parts = [
+    role ? role.charAt(0).toUpperCase() + role.slice(1) : "Any role",
+    place,
+    query.company.trim(),
+    query.industry?.trim() ?? "",
+    kind,
+    workplace,
+    query.pay ? payLabel(query.pay) : "",
+  ].filter(Boolean);
+  return `Looking for: ${parts.join(" · ")}`;
+}
+
+function countryWithArticle(code: string): string {
+  const name = countryName(code);
+  return ["GB", "US", "AE", "NL"].includes(code) ? `the ${name}` : name;
+}
+
+function couldNotFind(what: string, where: string): string {
+  return `I couldn't find ${what}${where} open right now. I checked saved listings and the live job sources.`;
+}
+
+export type MissChoice = "remote" | "sector" | "worldwide" | "watch";
+
+export interface MissOption {
+  id: MissChoice;
+  label: string;
+  /** Sent when they tap the poll or reply with the number. */
+  text: string;
+}
+
+/** Choices a miss offers. The first one is what "yes" runs. */
+export function missOptions(query: OpportunityQuery): MissOption[] {
+  const company = query.company.trim();
+  if (company && query.type === "internship" && isUnitedKingdom(query)) {
+    return [
+      { id: "sector", label: "Other UK finance and tech firms", text: "other uk finance and tech firms" },
+      { id: "worldwide", label: `${company} in other countries`, text: "worldwide" },
+      { id: "watch", label: "Watch for new ones", text: "watch for new ones" },
+    ];
+  }
+  const place = query.location.trim();
+  if (query.remoteOnly || isRemoteWord(place)) return [];
+  if ((place && !countryQueryCode(place)) || query.country) {
+    return [{ id: "remote", label: "Remote", text: "remote" }];
+  }
+  return [];
+}
+
+/** The wider search noMatchMessage offers, so a bare "yes" can take it. */
+export function missOffer(query: OpportunityQuery): MissChoice | null {
+  return missOptions(query)[0]?.id ?? null;
+}
+
+/** A second identical reply keeps the answer and adds one line, so the chat does not repeat itself. */
+export function avoidRepeat(previous: string, next: string): string {
+  if (!previous.trim() || foldMessage(previous) !== foldMessage(next)) return next;
+  const note = "\nSame as what I just sent. Name a company or a place if you want a different list.";
+  if (foldMessage(previous) === foldMessage(`${next}${note}`)) return `${next}\nSend a company and a place.`;
+  return `${next}${note}`;
+}
+
+function foldMessage(value: string): string {
+  return value.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** Offer to open a slot they did not waive. */
+function widenOffer(query: OpportunityQuery): string {
+  if (query.role.trim()) return "I can widen the role if you want.";
+  if (query.company.trim()) return "I can widen it past the company if you want.";
+  if (query.type || query.programme) return "I can widen the type if you want.";
+  if (query.location.trim() || query.country || query.remoteOnly) return "I can widen the place if you want.";
+  return "I can widen the search if you want.";
+}
+
+function article(kind: string): string {
+  return /^[aeiou]/i.test(kind) ? `an ${kind}` : `a ${kind}`;
 }
 
 function describeAsk(query: OpportunityQuery): string {
@@ -297,9 +444,12 @@ function describeAsk(query: OpportunityQuery): string {
           : "";
   const role = query.role.trim();
   const company = query.company.trim();
+  const industry = query.industry?.trim() ?? "";
   if (role && company && kind) return `a ${role} ${kind} at ${company}`;
+  if (!role && !company && industry && kind) return `a ${industry} ${kind}`;
+  if (!role && !company && industry) return industry;
   if (role && company) return `${role} at ${company}`;
-  if (company && kind) return `${kind === "job" ? "a job" : `a ${kind}`} at ${company}`;
+  if (company && kind) return `${kind === "job" ? "a job" : article(kind)} at ${company}`;
   if (company) return company;
   if (role && kind) return `a ${role} ${kind}`;
   if (role) return role;
@@ -310,14 +460,24 @@ function describeAsk(query: OpportunityQuery): string {
   return "that";
 }
 
-export const RANKING_HINT =
-  "Ranking uses a default student profile until you set level and field in a private chat.";
+export const RANKING_HINT = "Set your level and field in a private chat and I'll use them next time.";
+/** Shown when Fetch could not replace a LinkedIn posting with the employer's own apply page. */
+export const LINKEDIN_UNRESOLVED = "I couldn't find the company's own apply page, so the LinkedIn link stays.";
+/** Persisted so the ranking hint is shown once per student, not once per search draft. */
+export const PROFILE_TIP_NOTE = "profile-tip";
+
+function isUnitedKingdom(query: OpportunityQuery): boolean {
+  if (query.country === "GB") return true;
+  const place = query.location.trim();
+  return countryQueryCode(place) === "GB";
+}
 
 function profileLines(profile: Profile): string[] {
+  const clean = sanitizeIdentity(profile);
   const lines = [
-    bullet(`Name: ${profile.name}`),
-    bullet(`Email: ${profile.email}`),
-    bullet(`Phone: ${profile.phone}`),
+    bullet(`Name: ${clean.name}`),
+    bullet(`Email: ${clean.email}`),
+    bullet(phoneLine(clean.phone)),
     bullet(`Skills: ${profile.skills}`),
     bullet(`Education: ${educationLabel(profile.education)}`),
   ];
@@ -331,8 +491,8 @@ function profileLines(profile: Profile): string[] {
   if (profile.graduationYear) lines.push(bullet(`Graduation: ${profile.graduationYear}`));
   if (profile.city) lines.push(bullet(`Location: ${profile.city}`));
   if (profile.links?.trim()) lines.push(bullet(`Links: ${profile.links.replace(/\n/g, ", ")}`));
-  lines.push(bullet(`Based in: ${countryName(profile.basedCountry)}`));
-  lines.push(bullet(`Nationality: ${countryName(profile.nationality)}`));
+  lines.push(bullet(`Based in: ${countryName(profile.basedCountry) || "not set"}`));
+  lines.push(bullet(`Nationality: ${countryName(profile.nationality) || "not set"}`));
   lines.push(bullet(`Work authorisation: ${workAuthLabel(profile.workAuth)}`));
   lines.push(bullet(`Remote: ${remotePreferenceLabel(profile.wantsRemote)}`));
   return lines;
@@ -343,14 +503,15 @@ function bullet(text: string): string {
 }
 
 export function formatPreview(listing: Listing, profile: Profile, delivery: CvDelivery | null): string {
+  const clean = sanitizeIdentity(profile);
   return [
     `I'll apply to ${listing.title} (${listing.siteName}).`,
     listing.url,
     "",
     "Details that will be entered:",
-    bullet(`Name: ${profile.name}`),
-    bullet(`Email: ${profile.email}`),
-    bullet(`Phone: ${profile.phone}`),
+    bullet(`Name: ${clean.name}`),
+    bullet(`Email: ${clean.email}`),
+    bullet(phoneLine(clean.phone)),
     bullet(`Skills: ${profile.skills}`),
     bullet(cvDeliveryLine(profile, delivery).replace(/\n/g, "\n  ")),
     "",
@@ -436,7 +597,7 @@ export function checkNeedsText(prefix: string): string {
 }
 
 export function checkUnavailable(prefix: string): string {
-  return `The decision model is off, so I can't classify that post. Search the catalog with ${prefix}jobs.`;
+  return `The decision model is off, so I can't classify that post. Search openings with ${prefix}jobs.`;
 }
 
 export function retryMessage(title: string): string {
@@ -445,6 +606,123 @@ export function retryMessage(title: string): string {
 
 export function handoffMessage(title: string, url: string, summary: string): string {
   return `I stopped the application for ${title} so you can finish it yourself.\n${url}\n${summary}`;
+}
+
+/** Live Steel view. The student signs in with their own email. The bot never sees the password. */
+export function signInMessage(title: string, liveUrl: string): string {
+  return `*${plain(title) || "This job"}* needs an account. Tap here to sign in or create one (use your own email): ${liveUrl}. I'll notice when you're in and keep filling. Reply *done* if I don't.`;
+}
+
+/** One unknown screening question. The next answer continues the same form. */
+export function screeningQuestion(title: string, label: string): string {
+  return `*${plain(title) || "This job"}* asks: ${label}\nReply with your answer. I'll ask one question at a time.`;
+}
+
+/** Sent once, halfway through the sign-in window, if the student has not finished. */
+export function signInReminder(title: string): string {
+  return `Still waiting for you to sign in to *${plain(title) || "this job"}*. Open the link I sent, sign in or create the account, and I'll continue on that same page. Reply cancel to stop.`;
+}
+
+export type GuidedReason = "closed" | "failed" | "blocked" | "linkedin" | "offsite";
+
+/** Direct apply link plus the saved answers, when the live session cannot continue. */
+export function guidedApplyMessage(
+  title: string,
+  url: string,
+  profile: Profile,
+  extras: Readonly<Record<string, string>> = {},
+  cvAttached = false,
+  reason: GuidedReason = "closed",
+): string {
+  const clean = sanitizeIdentity(profile);
+  const lines = [
+    guidedLead(reason, title),
+    url,
+    "",
+    "Copy these answers:",
+    `Name: ${clean.name}`,
+    `Email: ${clean.email}`,
+    phoneLine(clean.phone),
+  ];
+  const school = profile.school?.trim() ?? "";
+  const course = profile.field.trim();
+  const city = profile.city?.trim() ?? "";
+  if (school) lines.push(`School: ${school}`);
+  if (course) lines.push(`Course: ${course}`);
+  if (profile.graduationYear) lines.push(`Graduation year: ${profile.graduationYear}`);
+  if (city) lines.push(`Location: ${city}`);
+  if (profile.skills.trim()) lines.push(`Skills: ${profile.skills.trim()}`);
+  for (const [label, value] of Object.entries(extras)) {
+    if (value.trim()) lines.push(`${label}: ${value.trim()}`);
+  }
+  lines.push("", cvAttached ? "Your CV is attached." : "I don't have a CV file to attach.", "Nothing was submitted.");
+  return lines.join("\n");
+}
+
+function guidedLead(reason: GuidedReason, title: string): string {
+  const name = plain(title) || "this job";
+  switch (reason) {
+    case "closed":
+      return `I closed the sign-in page for *${name}*. Apply here:`;
+    case "failed":
+      return `I couldn't open a sign-in page for *${name}*. Apply here:`;
+    case "blocked":
+      return `Steel was blocked (HTTP 403) before it could open a sign-in page for *${name}*. Apply here:`;
+    case "linkedin":
+      return `This posting needs a LinkedIn login. Apply here:`;
+    case "offsite":
+      return `This posting applies on the company's site, and I couldn't open that page. Apply here:`;
+    default:
+      return assertNever(reason);
+  }
+}
+
+function phoneLine(phone: string): string {
+  const value = phone.trim();
+  if (value) return `Phone: ${value}`;
+  return "Phone: not set. Reply with your phone number";
+}
+
+/** Proof of what was written. The image, when there is one, is sent beside this text. */
+export function filledProofText(fields: readonly { label: string; value: string }[], hasImage: boolean): string {
+  const lines = fields
+    .filter((field) => field.label.trim() && field.value.trim())
+    .map((field) => `- ${field.label.trim()}: ${field.value.trim()}`);
+  const summary = lines.length > 0 ? `What I filled:\n${lines.join("\n")}` : "No fields were filled.";
+  return hasImage ? summary : `${summary}\nI couldn't take a screenshot of the page.`;
+}
+
+export function profileFilledLines(profile: Profile): Array<{ label: string; value: string }> {
+  const clean = sanitizeIdentity(profile);
+  const lines: Array<{ label: string; value: string }> = [];
+  if (clean.name.trim()) lines.push({ label: "Name", value: clean.name.trim() });
+  if (clean.email.trim()) lines.push({ label: "Email", value: clean.email.trim() });
+  if (clean.phone.trim()) lines.push({ label: "Phone", value: clean.phone.trim() });
+  if (profile.school?.trim()) lines.push({ label: "School", value: profile.school.trim() });
+  if (profile.field.trim()) lines.push({ label: "Course", value: profile.field.trim() });
+  if (profile.graduationYear) lines.push({ label: "Graduation", value: String(profile.graduationYear) });
+  if (profile.city?.trim()) lines.push({ label: "Location", value: profile.city.trim() });
+  if (profile.skills.trim()) lines.push({ label: "Skills", value: profile.skills.trim() });
+  return lines;
+}
+
+/** One WhatsApp message for every required answer the form still needs. */
+export function askMissingFields(title: string, labels: readonly string[]): string {
+  const name = plain(title) || "this job";
+  const example = labels
+    .slice(0, 4)
+    .map((label) => `${label}: your answer`)
+    .join(" | ");
+  const numbered = labels.map((label, index) => `${index + 1}. ${label}`);
+  if (labels.length === 1) return [`Before I fill *${name}* I still need:`, ...numbered, "", "Reply with your answer."].join("\n");
+  return [
+    `Before I fill *${name}* I still need:`,
+    ...numbered,
+    "",
+    "Reply in one message with one answer per line, in the same order (a numbered or dash list works too).",
+    `Or label them, like: ${example}`,
+    "Reply skip for any you want to leave for now.",
+  ].join("\n");
 }
 
 function cvDeliveryLine(profile: Profile, delivery: CvDelivery | null): string {
@@ -509,6 +787,22 @@ export function chatUnavailable(prefix: string): string {
 }
 
 /** A greeting. First meetings get a short intro. No listings. */
+/** A greeting from a student with a remembered search. `echo` is the filterEcho line. */
+export function welcomeBack(language: StudentLanguage, echo: string): string {
+  const filters = echo.replace(/^Looking for: /, "");
+  switch (language) {
+    case "pcm":
+      return `I dey. I still get your search: ${filters}. Send new role, place, or company to change am, or say "new jobs" for fresh list.`;
+    case "fr":
+      return `Salut. Je garde ta recherche : ${filters}. Envoie un autre poste, lieu ou employeur pour la changer, ou dis "new jobs" pour une nouvelle liste.`;
+    case "en":
+    case "other":
+      return `Hey again. I still have your search: ${filters}. Send a new role, place, or company to change it, or say "new jobs" for a fresh list.`;
+    default:
+      return assertNever(language);
+  }
+}
+
 export function greetingText(language: StudentLanguage, firstMeeting: boolean): string {
   switch (language) {
     case "pcm":
@@ -571,5 +865,5 @@ export function hiredNote(language: StudentLanguage): string {
   }
 }
 
-export const SEARCH_COOLDOWN = "I just looked that up for you. Wait a few minutes before the next one.";
+export const SEARCH_COOLDOWN = "You have searched a lot in the last few minutes, so I am pausing new searches briefly. Your filters are saved; send the same message again in a few minutes.";
 export const APPLY_COOLDOWN = "You've started several applications recently. Wait before applying again.";

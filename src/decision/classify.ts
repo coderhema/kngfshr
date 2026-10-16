@@ -92,7 +92,7 @@ export function classificationReply(label: SubmissionLabel, prefix: string, thre
     return `I'm not sure about this post. Check who sent it before you share documents or pay anyone. You can still search the catalog with ${prefix}jobs.`;
   }
   if (!label.real || label.type === "none") {
-    return `This doesn't look like an opening a student can apply to. Search the catalog with ${prefix}jobs.`;
+    return `This doesn't look like an opening a student can apply to. Search openings with ${prefix}jobs.`;
   }
   const kind = label.type === "internship" ? "an internship" : label.type === "opportunity" ? "a student opportunity" : "a job";
   return `This looks like ${kind}. Search similar listings with ${prefix}jobs, then apply from a result number.`;

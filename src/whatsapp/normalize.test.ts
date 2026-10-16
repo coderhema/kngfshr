@@ -62,7 +62,7 @@ describe("normalizeMessage", () => {
       },
       0,
     );
-    expect(quoted?.replyTo).toEqual({ id: "bot-1", senderJid: "15550001111@s.whatsapp.net" });
+    expect(quoted?.replyTo).toEqual({ id: "bot-1", senderJid: "15550001111@s.whatsapp.net", text: "" });
 
     const missingSender = normalizeMessage(
       {
@@ -71,7 +71,71 @@ describe("normalizeMessage", () => {
       },
       0,
     );
-    expect(missingSender?.replyTo).toEqual({ id: "bot-1", senderJid: "" });
+    expect(missingSender?.replyTo).toEqual({ id: "bot-1", senderJid: "", text: "" });
+  });
+
+  it("reads a quoted conversation, caption, or document name", () => {
+    const conversation = normalizeMessage(
+      {
+        key: { id: "q", remoteJid: "15550002222@s.whatsapp.net", fromMe: false },
+        message: {
+          extendedTextMessage: {
+            text: "2",
+            contextInfo: {
+              stanzaId: "bot-1",
+              participant: "15550001111@s.whatsapp.net",
+              quotedMessage: { conversation: "• *2. Ward nurse* — Kuda" },
+            },
+          },
+        },
+      },
+      0,
+    );
+    expect(conversation?.replyTo).toEqual({
+      id: "bot-1",
+      senderJid: "15550001111@s.whatsapp.net",
+      text: "• *2. Ward nurse* — Kuda",
+    });
+
+    const caption = normalizeMessage(
+      {
+        key: { id: "q2", remoteJid: "15550002222@s.whatsapp.net", fromMe: false },
+        message: {
+          extendedTextMessage: {
+            text: "more details",
+            contextInfo: {
+              stanzaId: "pic-1",
+              participant: "15550001111@s.whatsapp.net",
+              quotedMessage: { imageMessage: { caption: "Proof for the nurse role" } },
+            },
+          },
+        },
+      },
+      0,
+    );
+    expect(caption?.replyTo?.text).toBe("Proof for the nurse role");
+
+    const named = normalizeMessage(
+      {
+        key: { id: "q3", remoteJid: "15550002222@s.whatsapp.net", fromMe: false },
+        message: {
+          extendedTextMessage: {
+            text: "this one",
+            contextInfo: {
+              stanzaId: "doc-1",
+              participant: "15550001111@s.whatsapp.net",
+              quotedMessage: {
+                documentWithCaptionMessage: {
+                  message: { documentMessage: { fileName: "Ada-CV.pdf", mimetype: "application/pdf" } },
+                },
+              },
+            },
+          },
+        },
+      },
+      0,
+    );
+    expect(named?.replyTo?.text).toBe("Ada-CV.pdf");
   });
 
   it("reads button, list, and quick-reply taps as the command id", () => {
@@ -103,7 +167,7 @@ describe("normalizeMessage", () => {
       0,
     );
     expect(list?.text).toBe("jobs type:internship");
-    expect(list?.replyTo).toEqual({ id: "menu-1", senderJid: "15550001111@s.whatsapp.net" });
+    expect(list?.replyTo).toEqual({ id: "menu-1", senderJid: "15550001111@s.whatsapp.net", text: "" });
 
     const chip = normalizeMessage(
       {
@@ -259,6 +323,50 @@ describe("normalizeMessage", () => {
       key: { id: "v", remoteJid: "15550002222@s.whatsapp.net", fromMe: false },
       message: { videoMessage: { mimetype: "video/mp4" } },
     }, 0)).toBeNull();
+  });
+
+  it("maps a phone and a LID on one stanza and keeps the original id of an edit", () => {
+    const paired = normalizeMessage(
+      {
+        key: {
+          id: "dm",
+          remoteJid: "999888777@lid",
+          remoteJidAlt: "15550002222@s.whatsapp.net",
+          fromMe: false,
+        },
+        message: { conversation: "nurse jobs" },
+      },
+      0,
+    );
+    expect(paired).toMatchObject({
+      senderJid: "15550002222@s.whatsapp.net",
+      aliasJid: "999888777@lid",
+      text: "nurse jobs",
+      editedFromId: null,
+    });
+
+    const edited = normalizeMessage(
+      {
+        key: { id: "edit-1", remoteJid: "15550002222@s.whatsapp.net", fromMe: false },
+        message: {
+          editedMessage: {
+            message: {
+              protocolMessage: {
+                key: { id: "orig-1" },
+                type: 14,
+                editedMessage: { conversation: "data scientist jobs" },
+              },
+            },
+          },
+        },
+      },
+      0,
+    );
+    expect(edited).toMatchObject({
+      id: "edit-1",
+      text: "data scientist jobs",
+      editedFromId: "orig-1",
+    });
   });
 });
 

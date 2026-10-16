@@ -102,16 +102,30 @@ export function isUnsupportedNotice(text: string): boolean {
   return UNSUPPORTED_NOTICES.has(text.trim().toLowerCase());
 }
 
+export const GROUP_POLL_NOTE = "Votes on this poll are visible to everyone in this chat.";
+
+const PINNED_POLL_IDS = new Set(["more like this", "new search"]);
+
+export function withPollNote(text: string, isGroup: boolean): string {
+  if (!isGroup || text.includes(GROUP_POLL_NOTE)) return text;
+  const body = text.trimEnd();
+  return body ? `${body}\n\n${GROUP_POLL_NOTE}` : GROUP_POLL_NOTE;
+}
+
 export function chooseSurface(input: {
   mode: InteractiveMode;
   isGroup: boolean;
   prompt: ReplyPrompt | undefined;
   unsupported: boolean;
+  /** False is numbers only. Omitted means polls are allowed. */
+  pollsEnabled?: boolean;
 }): Surface {
   const choices = input.prompt ? flattenChoices(input.prompt) : [];
-  if (!input.prompt || choices.length === 0 || input.mode === "off") return "text";
-  if (input.mode === "auto" && input.unsupported) return "text";
-  if (input.isGroup && input.prompt.allowPoll && choices.length <= POLL_MAX) return "poll";
+  if (!input.prompt || choices.length === 0) return "text";
+  const pollsOn = input.pollsEnabled !== false;
+  const pollsBlocked = input.mode === "auto" && input.unsupported;
+  if (pollsOn && input.prompt.allowPoll && choices.length <= POLL_MAX && !pollsBlocked) return "poll";
+  if (input.mode === "off" || (input.mode === "auto" && input.unsupported)) return "text";
   if (input.isGroup && input.mode === "auto") return "text";
   if (input.prompt.kind === "buttons" && choices.length <= BUTTON_MAX) return "buttons";
   if (choices.length <= LIST_MAX) return "list";
@@ -133,12 +147,12 @@ export interface PollPayload {
 
 export function pollPayload(reply: Reply): PollPayload | null {
   if (!reply.prompt) return null;
-  const choices = flattenChoices(reply.prompt).slice(0, POLL_MAX);
+  const choices = pollChoices(flattenChoices(reply.prompt));
   if (choices.length === 0) return null;
   const mention = /^@\d+/.exec(reply.text)?.[0] ?? "";
   const name = [mention, reply.prompt.title].filter(Boolean).join(" ").slice(0, POLL_NAME_MAX);
-  const options = choices.map((choice, index) => ({
-    name: `${index + 1} ${choice.label}`.slice(0, POLL_OPTION_MAX),
+  const options = choices.map((choice) => ({
+    name: choice.label.slice(0, POLL_OPTION_MAX),
     id: choice.id,
   }));
   return {
@@ -148,6 +162,14 @@ export function pollPayload(reply: Reply): PollPayload | null {
     messageSecret: randomBytes(32),
     options,
   };
+}
+
+/** Keep More / New search, then fill the remaining slots with the other choices. WhatsApp allows 12. */
+function pollChoices(choices: readonly Choice[]): Choice[] {
+  const pinned = choices.filter((choice) => PINNED_POLL_IDS.has(choice.id));
+  const rest = choices.filter((choice) => !PINNED_POLL_IDS.has(choice.id));
+  const room = Math.max(0, POLL_MAX - pinned.length);
+  return [...rest.slice(0, room), ...pinned].slice(0, POLL_MAX);
 }
 
 export function choiceIdForVote(selected: readonly Uint8Array[], options: readonly PollOption[]): string | null {
@@ -197,9 +219,13 @@ export interface PollCipher {
 
 export interface StoredPoll {
   id: string;
+  chatJid: string;
   creatorJid: string;
+  /** Every creator JID form known when the poll was sent. A vote may arrive as any of them. */
+  creatorJids: string[];
   secret: Uint8Array;
   options: PollOption[];
+  createdAt: number;
 }
 
 export function sentMessageId(result: unknown): string {

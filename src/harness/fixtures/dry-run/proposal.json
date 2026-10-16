@@ -1,0 +1,4 @@
+{
+  "thresholds": { "fanoutLimit": 24 },
+  "includeDomains": [{ "company": "Stripe", "hosts": ["stripe.com"] }]
+}

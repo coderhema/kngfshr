@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Profile } from "../types.js";
-import { mergeProfile } from "./profile.js";
+import { mergeProfile, rememberFields } from "./profile.js";
 
 const academic = {
   education: "bsc" as const,
@@ -49,7 +49,7 @@ describe("mergeProfile", () => {
         studyYear: null,
         field: "",
         basedCountry: "NG",
-        nationality: "NG",
+        nationality: "",
         workAuth: "unknown",
         wantsRemote: null,
         school: "",
@@ -57,6 +57,25 @@ describe("mergeProfile", () => {
         city: "",
       },
     });
+  });
+
+  it("uses a phone country as a soft default and leaves a shared calling code blank", () => {
+    const uk = mergeProfile(null, {
+      name: "Ada Lovelace",
+      email: "ada@university.edu",
+      phone: "+447911123456",
+      cvUrl: "https://example.com/ada.pdf",
+      skills: "python",
+    });
+    expect(uk).toMatchObject({ ok: true, value: { basedCountry: "GB", nationality: "" } });
+    const shared = mergeProfile(null, {
+      name: "Ada Lovelace",
+      email: "ada@university.edu",
+      phone: "+15551234567",
+      cvUrl: "https://example.com/ada.pdf",
+      skills: "python",
+    });
+    expect(shared).toMatchObject({ ok: true, value: { basedCountry: "", nationality: "" } });
   });
 
   it("names the missing and invalid fields", () => {
@@ -90,6 +109,14 @@ describe("mergeProfile", () => {
       ok: true,
       value: { cvUrl: "", skills: "python, writing", name: "Ada Lovelace" },
     });
+  });
+
+  it("keeps the name when an answer also carries email and phone labels", () => {
+    const remembered = rememberFields(null, { name: "Tolulope Olugbemi email: olugbemiopedepo@gmail.com phone: +2348012345678" });
+    expect(remembered.value.name).toBe("Tolulope Olugbemi");
+    expect(remembered.value.email).toBe("olugbemiopedepo@gmail.com");
+    expect(remembered.value.phone).toBe("+2348012345678");
+    expect(remembered.problems).toEqual([]);
   });
 
   it("updates education without dropping contact details", () => {

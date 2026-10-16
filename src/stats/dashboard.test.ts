@@ -53,6 +53,16 @@ describe("dashboard", () => {
       });
       expect(body).not.toContain(phone);
       expect(body).not.toContain("dash-secret");
+
+      const stats = await fetch(`http://127.0.0.1:${hosted.port}/stats.json`);
+      expect(stats.status).toBe(200);
+      expect(stats.headers.get("cache-control")).toContain("max-age=60");
+      const publicBody = await stats.text();
+      expect(JSON.parse(publicBody)).toEqual({ users: 1, messages: 1, dms: 0, groups: 1, community: 1 });
+      expect(publicBody).not.toContain("today");
+      expect(publicBody).not.toContain("week");
+      expect(publicBody).not.toContain(phone);
+      expect(publicBody).not.toContain("hash");
     } finally {
       await closeServer(hosted.server);
       store.close();
@@ -66,6 +76,7 @@ describe("dashboard", () => {
     try {
       expect((await fetch(`http://127.0.0.1:${closed.port}/dashboard`)).status).toBe(404);
       expect((await fetch(`http://127.0.0.1:${closed.port}/dashboard.json`)).status).toBe(404);
+      expect((await fetch(`http://127.0.0.1:${closed.port}/stats.json`)).status).toBe(404);
       expect((await fetch(`http://127.0.0.1:${closed.port}/healthz`)).status).toBe(200);
     } finally {
       await closeServer(closed.server);

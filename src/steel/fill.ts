@@ -1,12 +1,35 @@
 import { assertNever } from "../assert-never.js";
+import { skipsSignIn } from "../jobs/apply.js";
 
-export type FieldKind = "text" | "email" | "tel" | "file" | "select" | "checkbox" | "password" | "hidden";
+export type FieldKind = "text" | "email" | "tel" | "url" | "number" | "date" | "file" | "select" | "radio" | "checkbox" | "password" | "hidden";
 
 export interface PageField {
   id: string;
   kind: FieldKind;
   label: string;
   required: boolean;
+  /** Input name, used to find the control again when a generated id goes stale. */
+  name?: string;
+  /** Visible choices for a select or a radio group. */
+  options?: readonly string[];
+  /** Radio option label to the input id that selects it. */
+  optionIds?: Readonly<Record<string, string>>;
+  /** File input accept attribute. */
+  accept?: string;
+}
+
+/** A required question the profile cannot answer. Options make a WhatsApp poll. */
+export interface FieldAsk {
+  label: string;
+  options: string[];
+  /** Input kind, so a stand-in or parsed answer can match the field (number, date, text...). */
+  kind?: FieldKind;
+}
+
+/** One field the filler wrote, for the proof the student sees. */
+export interface FilledValue {
+  label: string;
+  value: string;
 }
 
 /** The slice of a Playwright page the filler needs. Tests supply a fake. */
@@ -15,7 +38,8 @@ export interface SteelPage {
   url(): string;
   text(): Promise<string>;
   fields(): Promise<PageField[]>;
-  fill(id: string, value: string): Promise<void>;
+  /** False when a dropdown opened and no choice matched the value. */
+  fill(id: string, value: string): Promise<boolean | void>;
   select(id: string, value: string): Promise<void>;
   upload(id: string, filePath: string): Promise<void>;
   check(id: string): Promise<void>;
@@ -45,6 +69,12 @@ export interface FillInput {
   /** Path of the CV inside the Steel session. Empty when there is no file. */
   cvPath: string;
   captchaWaitMs: number;
+  /** When false, write the form and stop before the submit click. Defaults to submitting. */
+  submit?: boolean;
+  /** Stay on the current page. Used after the student signs in on this same session. */
+  stay?: boolean;
+  /** Poll Steel's captcha solver. Absent waits captchaWaitMs and re-reads the page. */
+  onCaptcha?: () => Promise<"clear" | "blocked">;
 }
 
 export interface FillResult {
@@ -52,12 +82,48 @@ export interface FillResult {
   confirmation: string;
   notes: string;
   image: Uint8Array | null;
+  /** Fields are written and the submit click is waiting for a yes. */
+  readyToSubmit: boolean;
+  /** Which step stopped or paused. Empty when the submit itself succeeded. */
+  step: string;
+  /** Required questions still unanswered. The first one is asked on WhatsApp. */
+  asks: FieldAsk[];
+  wall: "login" | "account" | "captcha" | null;
+  /** Labels and values written before this result. */
+  filled: FilledValue[];
 }
 
 const SUBMIT = /^(apply|apply now|submit|submit application|send|send application)$/i;
 const OPEN_FORM = /\bapply\b/i;
+const APPLY_NOW = /^apply now$/i;
+const APPLY_MANUAL = /\b(?:apply manually|autofill with resume)\b/i;
+const COOKIE = /^(accept all|accept all cookies|accept cookies|allow all|allow all cookies|i agree|got it)$/i;
 
 /** Read the "Use only these details" lines from an application goal. */
+const PHOTO_INPUT = /\b(photo|photograph|avatar|picture|headshot|selfie|portrait|profile (image|pic)|image)\b/i;
+const CV_INPUT = /\b(resume|r[eé]sum[eé]|cv|curriculum vitae)\b/i;
+
+/** True when a file input only takes images, or is labelled as a photo or avatar. */
+export function isPhotoInput(field: Pick<PageField, "label" | "name" | "accept">): boolean {
+  const text = `${field.label} ${field.name ?? ""}`;
+  if (PHOTO_INPUT.test(text) && !CV_INPUT.test(text)) return true;
+  const accept = (field.accept ?? "").toLowerCase().split(",").map((part) => part.trim()).filter(Boolean);
+  return accept.length > 0 && accept.every((part) => part.startsWith("image/") || /^\.(jpe?g|png|gif|webp|heic|bmp|svg)$/.test(part));
+}
+
+/**
+ * The file input that should get the CV. A resume/CV label or a document accept wins;
+ * otherwise the first file input that isn't a photo. Never a photo or avatar input.
+ */
+export function cvFileField(fields: readonly PageField[]): PageField | undefined {
+  const files = fields.filter((field) => field.kind === "file" && !isPhotoInput(field));
+  const byLabel = files.find((field) => CV_INPUT.test(`${field.label} ${field.name ?? ""}`));
+  if (byLabel) return byLabel;
+  const byAccept = files.find((field) => /(\.pdf|\.docx?|application\/pdf|msword|officedocument)/i.test(field.accept ?? ""));
+  if (byAccept) return byAccept;
+  return files.find((field) => !/\b(cover letter|transcript|portfolio)\b/i.test(field.label)) ?? undefined;
+}
+
 export function profileFromTask(task: string): FillProfile {
   const lines = new Map<string, string>();
   for (const match of task.matchAll(/^- ([^:\n]+): (.+)$/gm)) {
@@ -102,115 +168,484 @@ export function profileFromTask(task: string): FillProfile {
  * Login, a new account, and a captcha Steel could not clear stop without submitting.
  */
 export async function fillConfirmedApplication(page: SteelPage, input: FillInput): Promise<FillResult> {
-  await page.goto(input.startUrl);
+  if (!input.stay) await page.goto(input.startUrl);
+  await page.click(COOKIE);
   let fields = await page.fields();
   const early = blockerFrom(await page.text(), page.url(), fields);
-  if (early) return stopped(early);
-  if (!fields.some((field) => field.kind !== "hidden" && field.kind !== "password")) {
+  if (early) return halted(page, early.step, early.notes, early.wall, []);
+  if (!applicationReached(fields)) {
+    const opened = await page.click(APPLY_NOW);
+    if (opened) {
+      await page.wait(300);
+      fields = await page.fields();
+    }
+  }
+  if (!formFields(fields)) {
     const opened = await page.click(OPEN_FORM);
     if (opened) {
       await page.wait(300);
       fields = await page.fields();
     }
   }
-  const captcha = await clearCaptcha(page, input.captchaWaitMs);
-  if (captcha) return stopped(captcha);
+  if (!formFields(fields)) {
+    const manual = await page.click(APPLY_MANUAL);
+    if (manual) {
+      await page.wait(300);
+      fields = await page.fields();
+    }
+  }
+  fields = await page.fields();
+  if (!formFields(fields) && (await captchaStillBlocking(page, input, "wall"))) {
+    return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
+  }
   fields = await page.fields();
   const blocked = blockerFrom(await page.text(), page.url(), fields);
-  if (blocked) return stopped(blocked);
+  if (blocked) return halted(page, blocked.step, blocked.notes, blocked.wall, []);
+  if (!formFields(fields)) {
+    const ats = boardSignIn(await page.text(), page.url());
+    if (ats) return halted(page, "sign_in", ats === "account" ? "The site asked to create an account." : "The site asked for a login.", ats, []);
+    return halted(page, "click_apply", "I could not find an Apply button, so nothing was submitted.", null, []);
+  }
 
-  const missing = await writeFields(page, fields, input.profile);
-  if (missing) return stopped(missing);
-  const file = fields.find((field) => field.kind === "file");
-  if (file?.required && !input.cvPath) return stopped("The form requires a CV file, so nothing was submitted.");
-  if (file && input.cvPath) await page.upload(file.id, input.cvPath);
+  const written = await writeFields(page, fields, input.profile);
+  const filled = written.filled;
+  const file = cvFileField(fields);
+  if (file?.required && !input.cvPath) return halted(page, "upload_cv", "The form requires a CV file, so nothing was submitted.", null, filled);
+  if (file && input.cvPath) {
+    await page.upload(file.id, input.cvPath);
+    filled.push({ label: file.label || "CV", value: "attached" });
+  }
+  if (written.asks.length > 0) {
+    const first = written.asks[0];
+    return {
+      submitted: false,
+      confirmation: "",
+      notes: first ? `The form asked for ${first.label}, and that isn't in the profile.` : "The form asked for something that isn't in the profile.",
+      image: await shot(page),
+      readyToSubmit: false,
+      step: "screening",
+      asks: written.asks,
+      wall: null,
+      filled,
+    };
+  }
+
+  if (await captchaStillBlocking(page, input, "confirm")) {
+    return halted(page, "captcha", "The site asked for a captcha.", "captcha", filled);
+  }
+
+  if (input.submit === false) {
+    if (filled.length === 0) {
+      return halted(page, "click_apply", "I could not find an Apply button, so nothing was submitted.", null, filled);
+    }
+    return {
+      submitted: false,
+      confirmation: "Filled. Waiting for confirm.",
+      notes: "",
+      image: await shot(page),
+      readyToSubmit: true,
+      step: "confirm",
+      asks: [],
+      wall: null,
+      filled,
+    };
+  }
 
   const clicked = await page.click(SUBMIT);
-  if (!clicked) return stopped("I could not find a submit button, so nothing was submitted.");
+  if (!clicked) return halted(page, "submit", "I could not find a submit button, so nothing was submitted.", null, filled);
   await page.wait(300);
+  if (await captchaStillBlocking(page, input, "confirm")) {
+    return halted(page, "captcha", "The site asked for a captcha.", "captcha", filled);
+  }
   const after = await page.text();
-  if (looksLikeCaptcha(after)) return stopped("The site asked for a captcha.");
   const again = blockerFrom(after, page.url(), await page.fields());
-  if (again) return stopped(again);
-  if (!confirmed(after)) return stopped("The run finished without a clear submission.");
+  if (again) return halted(page, again.step, again.notes, again.wall, filled);
+  if (!confirmed(after)) return halted(page, "submit", "The run finished without a clear submission.", null, filled);
   return {
     submitted: true,
     confirmation: confirmationLine(after),
     notes: "",
     image: await page.screenshot(),
+    readyToSubmit: false,
+    step: "",
+    asks: [],
+    wall: null,
+    filled,
   };
 }
 
-function stopped(notes: string): FillResult {
-  return { submitted: false, confirmation: "", notes, image: null };
+/** A login or create-account wall, or a captcha. Password values are never read. */
+export function pageWall(text: string, url: string, fields: readonly PageField[]): "login" | "account" | "captcha" | null {
+  if (captchaChallenge(text)) return "captcha";
+  if (captchaMention(text) && !formFields(fields)) return "captcha";
+  const password = fields.some((field) => field.kind === "password");
+  const loginUrl = /\/(?:login|signin|sign-in|log-in)(?:\/|$|\?)/i.test(url);
+  if (!password && !loginUrl) return null;
+  if (/\b(create an account|create account|sign up|register an account)\b/i.test(text)) return "account";
+  return "login";
 }
 
-async function clearCaptcha(page: SteelPage, waitMs: number): Promise<string | null> {
-  if (!looksLikeCaptcha(await page.text())) return null;
-  if (waitMs > 0) await page.wait(waitMs);
-  if (looksLikeCaptcha(await page.text())) return "The site asked for a captcha.";
-  return null;
+/** Click submit on a form that was already filled. Does not read or write password fields. */
+export async function submitFilledPage(
+  page: SteelPage,
+  options: { captchaWaitMs?: number; onCaptcha?: () => Promise<"clear" | "blocked"> } = {},
+): Promise<FillResult> {
+  const fields = await page.fields();
+  const blocked = blockerFrom(await page.text(), page.url(), fields);
+  if (blocked) return halted(page, blocked.step, blocked.notes, blocked.wall, []);
+  const input: FillInput = {
+    startUrl: page.url(),
+    profile: profileFromTask(""),
+    cvPath: "",
+    captchaWaitMs: options.captchaWaitMs ?? 0,
+    ...(options.onCaptcha ? { onCaptcha: options.onCaptcha } : {}),
+  };
+  if (await captchaStillBlocking(page, input, "confirm")) {
+    return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
+  }
+  const clicked = await page.click(SUBMIT);
+  if (!clicked) return halted(page, "submit", "I could not find a submit button, so nothing was submitted.", null, []);
+  await page.wait(300);
+  if (await captchaStillBlocking(page, input, "confirm")) {
+    return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
+  }
+  const after = await page.text();
+  const again = blockerFrom(after, page.url(), await page.fields());
+  if (again) return halted(page, again.step, again.notes, again.wall, []);
+  if (!confirmed(after)) return halted(page, "submit", "The run finished without a clear submission.", null, []);
+  return {
+    submitted: true,
+    confirmation: confirmationLine(after),
+    notes: "",
+    image: await page.screenshot(),
+    readyToSubmit: false,
+    step: "",
+    asks: [],
+    wall: null,
+    filled: [],
+  };
 }
 
-async function writeFields(page: SteelPage, fields: readonly PageField[], profile: FillProfile): Promise<string | null> {
+async function halted(
+  page: SteelPage,
+  step: string,
+  notes: string,
+  wall: FillResult["wall"],
+  filled: FilledValue[],
+): Promise<FillResult> {
+  return { submitted: false, confirmation: "", notes, image: await shot(page), readyToSubmit: false, step, asks: [], wall, filled };
+}
+
+async function shot(page: SteelPage): Promise<Uint8Array | null> {
+  try {
+    return await page.screenshot();
+  } catch {
+    return null;
+  }
+}
+
+function formFields(fields: readonly PageField[]): boolean {
+  return fields.some((field) => field.kind !== "hidden" && field.kind !== "password");
+}
+
+/**
+ * Workday, Avature, Taleo, iCIMS, SuccessFactors, and LinkedIn ask the student to sign in.
+ * A header link on a job description is not enough. The apply path or a sign-in modal is.
+ */
+export function boardSignIn(text: string, url: string): "login" | "account" | null {
+  const host = /(myworkday\.com|workdayjobs\.com|avature\.net|taleo\.net|icims\.com|successfactors\.com|linkedin\.com)/i.test(url);
+  if (!host) return null;
+  const account = /\b(create an account|create account|sign up|register an account)\b/i.test(text);
+  const login = /\b(sign[\s-]?in|log[\s-]?in)\b/i.test(text);
+  if (!account && !login) return null;
+  const applyPath = /\/apply(?:\/|$|\?)|\/(?:login|signin|sign-in|log-in)(?:\/|$|\?)/i.test(url);
+  const linkedInGate = /linkedin\.com/i.test(url) && /\b(join or sign in|sign in to)\b/i.test(text);
+  const modal = /\b(sign[\s-]?in to (?:apply|continue)|create an account to apply)\b/i.test(text);
+  if (!applyPath && !linkedInGate && !modal) return null;
+  return account ? "account" : "login";
+}
+
+/** True when a captcha is still in the way after Steel's solver has had its turn. */
+async function captchaStillBlocking(page: SteelPage, input: FillInput, mode: "wall" | "confirm"): Promise<boolean> {
+  const blocking = async (): Promise<boolean> => {
+    const text = await page.text();
+    if (mode === "confirm") return captchaChallenge(text);
+    if (formFields(await page.fields())) return false;
+    return captchaChallenge(text) || captchaMention(text);
+  };
+  if (!(await blocking())) return false;
+  if (input.onCaptcha) {
+    const outcome = await input.onCaptcha();
+    if (outcome === "clear" && !(await blocking())) return false;
+    return true;
+  }
+  if (input.captchaWaitMs > 0) {
+    await page.wait(input.captchaWaitMs);
+    if (!(await blocking())) return false;
+  }
+  return true;
+}
+
+async function writeFields(
+  page: SteelPage,
+  fields: readonly PageField[],
+  profile: FillProfile,
+): Promise<{ asks: FieldAsk[]; filled: FilledValue[] }> {
+  const asks: FieldAsk[] = [];
+  const filled: FilledValue[] = [];
   for (const field of fields) {
-    switch (field.kind) {
-      case "hidden":
-      case "file":
-      case "password":
-        break;
-      case "checkbox":
-        if (field.required && /\b(terms|privacy|consent|agree)\b/i.test(field.label)) await page.check(field.id);
-        else if (field.required) return "The form asked for something that isn't in the profile, so nothing was submitted.";
-        break;
-      case "select":
-      case "text":
-      case "email":
-      case "tel": {
-        const value = valueFor(field, profile);
-        if (value) {
-          if (field.kind === "select") await page.select(field.id, value);
-          else await page.fill(field.id, value);
-        } else if (field.required) {
-          return "The form asked for something that isn't in the profile, so nothing was submitted.";
-        }
-        break;
-      }
-      default:
-        return assertNever(field.kind);
+    try {
+      await writeField(page, field, profile, asks, filled);
+    } catch {
+      if (field.required) asks.push(askFor(field));
     }
   }
-  return null;
+  return { asks, filled };
+}
+
+/** One control. A throw is caught by the caller so the rest of the form still fills. */
+async function writeField(
+  page: SteelPage,
+  field: PageField,
+  profile: FillProfile,
+  asks: FieldAsk[],
+  filled: FilledValue[],
+): Promise<void> {
+  if (isSearchField(field)) return;
+  switch (field.kind) {
+    case "hidden":
+    case "file":
+    case "password":
+      return;
+    case "checkbox":
+      if (field.required && /\b(terms|privacy|consent|agree)\b/i.test(field.label)) {
+        await page.check(field.id);
+        filled.push({ label: field.label || "Confirmation", value: "yes" });
+      } else if (field.required) asks.push({ label: field.label || "Confirmation", options: [] });
+      return;
+    case "radio": {
+      const choice = selectValue(field, valueFor(field, profile));
+      const optionId = choice ? field.optionIds?.[choice] : "";
+      if (!choice || !optionId) {
+        if (field.required) asks.push(askFor(field));
+        return;
+      }
+      await page.check(optionId);
+      filled.push({ label: field.label || choice, value: choice });
+      return;
+    }
+    case "select": {
+      const value = selectValue(field, valueFor(field, profile));
+      if (!value) {
+        if (field.required) asks.push(askFor(field));
+        return;
+      }
+      await selectField(page, field.id, value);
+      filled.push({ label: field.label || field.id, value });
+      return;
+    }
+    case "number":
+    case "date":
+    case "url":
+    case "text":
+    case "email":
+    case "tel": {
+      const value = writableValue(field, valueFor(field, profile));
+      if (!value) {
+        if (field.required) asks.push(askFor(field));
+        return;
+      }
+      const accepted = await page.fill(field.id, value);
+      if (accepted === false) {
+        if (field.required) asks.push(askFor(field));
+        return;
+      }
+      filled.push({ label: field.label || field.id, value });
+      return;
+    }
+    default:
+      return assertNever(field.kind);
+  }
+}
+
+/** A posting search box is not the application. Email, name, phone, or a CV field means the form is open. */
+function applicationReached(fields: readonly PageField[]): boolean {
+  return fields.some((field) => {
+    if (field.kind === "hidden" || field.kind === "password" || isSearchField(field)) return false;
+    if (field.kind === "email" || field.kind === "tel" || field.kind === "file") return true;
+    return /\b(e-?mail|full name|first name|last name|resume|curriculum|phone|mobile)\b/i.test(field.label);
+  });
+}
+
+function isSearchField(field: PageField): boolean {
+  if (field.kind !== "text") return false;
+  const label = field.label.trim().toLowerCase();
+  const name = (field.name ?? "").trim().toLowerCase();
+  if (name === "search" || name === "q" || name === "query") return true;
+  return label === "search" || label === "search jobs" || /^search\b/.test(label);
 }
 
 function valueFor(field: PageField, profile: FillProfile): string {
   const text = field.label.toLowerCase();
+  const extra = Object.entries(profile.extras)
+    .filter(([key, value]) => key.length > 1 && value.trim() && text.includes(key.toLowerCase()))
+    .sort((left, right) => right[0].length - left[0].length)[0];
+  const saved = extra?.[1]?.trim() ?? "";
+  if (field.kind === "url" || isProfileUrlLabel(text)) return firstUrl(saved) || firstUrl(profile.links);
+  if (field.kind === "number") return numberValue(saved) || numberValue(profileNumber(text, profile));
+  if (field.kind === "date") return dateValue(saved) || dateValue(/graduat/.test(text) ? profile.graduationYear : "");
+  if (saved) return saved;
   if (field.kind === "email" || /\be-?mail\b/.test(text)) return profile.email;
   if (field.kind === "tel" || /\b(phone|mobile)\b/.test(text)) return profile.phone;
   if (/\bfirst name\b/.test(text)) return profile.name.split(/\s+/)[0] ?? "";
   if (/\b(last name|surname)\b/.test(text)) return profile.name.split(/\s+/).slice(1).join(" ");
   if (/\b(full name|your name)\b/.test(text) || text === "name") return profile.name;
-  if (/\b(school|university|college)\b/.test(text)) return profile.school;
-  if (/\b(course|major|field of study|programme|program)\b/.test(text)) return profile.field;
-  if (/\bgraduat/.test(text)) return profile.graduationYear;
-  if (/\b(city|location)\b/.test(text)) return profile.city;
-  if (/\bskills?\b/.test(text)) return profile.skills;
-  if (/\b(linkedin|portfolio|website|url)\b/.test(text)) return profile.links;
-  if (/\b(education|degree|level|qualification)\b/.test(text)) return profile.level;
-  const extra = Object.entries(profile.extras).find(([key]) => key.length > 1 && text.includes(key.toLowerCase()));
-  return extra?.[1]?.trim() ?? "";
+  if (/^(school|university|college)\b/.test(text)) return profile.school;
+  if (/^(course|major|field of study|programme|program)\b/.test(text)) return profile.field;
+  if (/^graduat/.test(text) || /\bgraduation year\b/.test(text)) return profile.graduationYear;
+  if (/^(city|location)\b/.test(text) || /\blocation \(city\)/.test(text)) return profile.city;
+  if (/\bskills?\b/.test(text) && !/\b(rate|proficiency|level of skill|coding)\b/.test(text)) return profile.skills;
+  if (/^(education|degree|level|qualification)\b/.test(text)) return degreeChoice(profile.level);
+  return "";
 }
 
-function blockerFrom(text: string, url: string, fields: readonly PageField[]): string | null {
-  const password = fields.some((field) => field.kind === "password");
-  const loginUrl = /\/(?:login|signin|sign-in|log-in)(?:\/|$|\?)/i.test(url);
-  if (!password && !loginUrl) return null;
-  if (/\b(create an account|sign up|register an account)\b/i.test(text)) return "The site asked to create an account.";
-  return "The site asked for a login.";
+/** A URL, number, or date control only receives a value of that type. "Yes" is not one of those. */
+function writableValue(field: PageField, raw: string): string {
+  switch (field.kind) {
+    case "number":
+      return numberValue(raw);
+    case "date":
+      return dateValue(raw);
+    case "url":
+      return firstUrl(raw);
+    case "text":
+    case "email":
+    case "tel":
+      return raw.trim();
+    case "file":
+    case "select":
+    case "radio":
+    case "checkbox":
+    case "password":
+    case "hidden":
+      return raw.trim();
+    default:
+      return assertNever(field.kind);
+  }
 }
 
-function looksLikeCaptcha(text: string): boolean {
-  return /\b(captcha|recaptcha|hcaptcha|turnstile|not a robot|verify you are human)\b/i.test(text);
+function isProfileUrlLabel(text: string): boolean {
+  if (/\b(how did you hear|where did you|hear about|referral)\b/.test(text)) return false;
+  return /\b(linkedin|github|portfolio|website|profile url)\b/.test(text) || /\burl\b/.test(text);
+}
+
+function profileNumber(text: string, profile: FillProfile): string {
+  if (/graduat/.test(text)) return profile.graduationYear;
+  return "";
+}
+
+function numberValue(raw: string): string {
+  const text = raw.trim().replace(/,/g, "");
+  if (/^-?\d+(\.\d+)?$/.test(text)) return text;
+  const years = text.match(/^(\d+)\s*years?$/i);
+  return years?.[1] ?? "";
+}
+
+function dateValue(raw: string): string {
+  const text = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  if (/^(19|20)\d{2}$/.test(text)) return `${text}-01-01`;
+  return "";
+}
+
+function firstUrl(raw: string): string {
+  const match = raw.match(/https?:\/\/\S+/i) ?? raw.match(/\b(?:www\.)?(?:linkedin|github)\.com\/\S+/i);
+  if (!match?.[0]) return "";
+  const url = match[0].replace(/[),.;]+$/, "");
+  return /^https?:\/\//i.test(url) ? url : `https://${url}`;
+}
+
+/** A select value that is one of the visible choices. A long list can still take a value the page has further down. */
+function selectValue(field: PageField, value: string): string | null {
+  const options = field.options ?? [];
+  if (!value) return null;
+  if (options.length === 0) return value;
+  let best = "";
+  let bestRank = 99;
+  for (const option of options) {
+    const rank = optionScore(option, value);
+    if (rank < bestRank) {
+      bestRank = rank;
+      best = option;
+    }
+  }
+  if (best && bestRank <= 2) return best;
+  if (options.length >= 8) return value;
+  return null;
+}
+
+function optionScore(option: string, value: string): number {
+  const left = option.trim().toLowerCase();
+  const right = value.trim().toLowerCase();
+  if (!left || !right) return 99;
+  if (left === right) return 0;
+  if (left.startsWith(`${right},`) || left.startsWith(`${right} `)) return 1;
+  const escaped = right.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`\\b${escaped}\\b`, "i").test(option)) return 2;
+  return 99;
+}
+
+function askFor(field: PageField): FieldAsk {
+  return {
+    label: field.label || field.id,
+    options: [...(field.options ?? [])].filter((option) => option.trim()).slice(0, 12),
+    kind: field.kind,
+  };
+}
+
+async function selectField(page: SteelPage, id: string, value: string): Promise<boolean> {
+  await page.select(id, value);
+  return true;
+}
+
+function degreeChoice(level: string): string {
+  const text = level.toLowerCase();
+  if (/\b(bsc|b\.sc|ba|bachelor|undergraduate)\b/.test(text)) return "Bachelor's Degree";
+  if (/\b(msc|m\.sc|ma|mba|master)\b/.test(text)) return "Master's Degree";
+  if (/\b(phd|ph\.d|dphil|doctorate)\b/.test(text)) return "Doctor of Philosophy";
+  return level;
+}
+
+function blockerFrom(
+  text: string,
+  url: string,
+  fields: readonly PageField[],
+): { step: string; notes: string; wall: FillResult["wall"] } | null {
+  const wall = pageWall(text, url, fields);
+  if (wall === "login" || wall === "account") {
+    if (skipsSignIn(url)) return null;
+  }
+  switch (wall) {
+    case null:
+    case "captcha":
+      return null;
+    case "account":
+      return { step: "sign_in", notes: "The site asked to create an account.", wall };
+    case "login":
+      return { step: "sign_in", notes: "The site asked for a login.", wall };
+    default:
+      return assertNever(wall);
+  }
+}
+
+/** A challenge the student or Steel must solve. A footer badge is not one of these. */
+function captchaChallenge(text: string): boolean {
+  return /\b(not a robot|verify you are human|please (?:solve|complete) the captcha|i'?m not a robot|select all (?:images|squares))\b/i.test(text);
+}
+
+/** A captcha is mentioned. On a page that already has fields, this is not a reason to stop. */
+function captchaMention(text: string): boolean {
+  return /\b(captcha|recaptcha|hcaptcha|turnstile)\b/i.test(text);
 }
 
 function confirmed(text: string): boolean {

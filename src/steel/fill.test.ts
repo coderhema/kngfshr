@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { fillConfirmedApplication, profileFromTask, type PageField, type SteelPage } from "./fill.js";
+import { fillConfirmedApplication, pageWall, profileFromTask, submitFilledPage, type PageField, type SteelPage } from "./fill.js";
+import { screeningAnswer } from "./screening.js";
 
 const PROFILE = profileFromTask(
   [
@@ -67,7 +68,7 @@ describe("Steel form fill", () => {
       captchaWaitMs: 0,
     });
     expect(held.notes).toContain("captcha");
-    expect(held.image).toBeNull();
+    expect(held.image?.[0]).toBe(0xff);
 
     const extra = scripted({
       fields: [{ id: "visa", kind: "text", label: "Visa sponsorship", required: true }],
@@ -80,13 +81,17 @@ describe("Steel form fill", () => {
       captchaWaitMs: 0,
     });
     expect(missing.submitted).toBe(false);
+    expect(missing.step).toBe("screening");
+    expect(missing.asks).toEqual([{ label: "Visa sponsorship", options: [], kind: "text" }]);
     expect(extra.clicked).toEqual([]);
   });
 
   it("continues after Steel clears a captcha", async () => {
     const page = scripted({
-      fields: [{ id: "email", kind: "email", label: "Email", required: true }],
-      text: "captcha",
+      fields: [],
+      fieldsAfterWait: [{ id: "email", kind: "email", label: "Email", required: true }],
+      revealAfterMs: 10,
+      text: "Please verify you are human",
       afterWait: "Application form",
       after: "Thank you for applying. Your application has been received.",
     });
@@ -99,10 +104,492 @@ describe("Steel form fill", () => {
     expect(page.waits).toContain(10);
     expect(result.submitted).toBe(true);
   });
+
+  it("stops before submit when asked, and a later submit does not rewrite the fields", async () => {
+    const page = scripted({
+      fields: [
+        { id: "email", kind: "email", label: "Email", required: true },
+        { id: "pw", kind: "password", label: "Password", required: false },
+      ],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const held = await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.example/nurse",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(held.readyToSubmit).toBe(false);
+    expect(page.filled).toEqual([]);
+    expect(page.clicked).toEqual([]);
+
+    const open = scripted({
+      fields: [{ id: "email", kind: "email", label: "Email", required: true }],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const ready = await fillConfirmedApplication(open, {
+      startUrl: "https://jobs.example/nurse",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(ready.readyToSubmit).toBe(true);
+    expect(open.filled).toEqual([["email", "ada@university.edu"]]);
+    expect(open.clicked).toEqual([]);
+    open.filled.length = 0;
+    const submitted = await submitFilledPage(open);
+    expect(submitted.submitted).toBe(true);
+    expect(open.filled).toEqual([]);
+    expect(open.clicked).toEqual(["Submit"]);
+  });
+
+  it("treats a password field or a login URL as a wall and does not read a value", () => {
+    expect(pageWall("Sign in", "https://wd5.myworkday.com/wday/authgwy/login", [])).toBe("login");
+    expect(
+      pageWall("Create an account", "https://jobs.example/apply", [{ id: "pw", kind: "password", label: "Password", required: true }]),
+    ).toBe("account");
+    expect(pageWall("Please solve the captcha", "https://jobs.example/login", [])).toBe("captcha");
+    expect(
+      pageWall("This site is protected by reCAPTCHA.", "https://jobs.ashbyhq.com/roadrunner/1", [
+        { id: "email", kind: "email", label: "Email", required: true },
+      ]),
+    ).toBeNull();
+    expect(pageWall("Application form", "https://jobs.example/apply", [{ id: "email", kind: "email", label: "Email", required: true }])).toBeNull();
+  });
+
+  it("treats a Workday sign-in page with no form as a login wall and does not submit", async () => {
+    const page = scripted({
+      fields: [],
+      text: "Sign in to apply",
+      after: "Thank you for applying. Your application has been received.",
+    });
+    page.url = () => "https://company.wd5.myworkdayjobs.com/en-US/External/login";
+    const blocked = await fillConfirmedApplication(page, {
+      startUrl: "https://company.wd5.myworkdayjobs.com/en-US/External/job/Engineer",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+    });
+    expect(blocked.wall).toBe("login");
+    expect(blocked.step).toBe("sign_in");
+    expect(blocked.submitted).toBe(false);
+    expect(page.clicked).not.toContain("Submit");
+  });
+
+  it("opens Apply Manually and treats the sign-in modal as a Steel handoff", async () => {
+    const page = workdayPage();
+    const blocked = await fillConfirmedApplication(page, {
+      startUrl: "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/Engineer/JR2022645",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+    });
+    expect(page.clicked).toEqual(["Apply", "Apply Manually"]);
+    expect(blocked.wall).toBe("login");
+    expect(blocked.step).toBe("sign_in");
+    expect(blocked.submitted).toBe(false);
+
+    const ready = await fillConfirmedApplication(greenhousePage(), {
+      startUrl: "https://job-boards.greenhouse.io/gitlab/jobs/8843512002",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+    });
+    expect(ready.readyToSubmit).toBe(true);
+    expect(ready.submitted).toBe(false);
+    expect(ready.step).toBe("confirm");
+    expect(screeningAnswer("Will you require visa sponsorship?")).toBe("No");
+    expect(screeningAnswer("Are you legally authorized to work in the United Kingdom?")).toBe("Yes");
+  });
+
+  it("answers GitLab Greenhouse screening questions until the form is ready", async () => {
+    const page = gitlabScreen();
+    let profile = PROFILE;
+    let result = await fillConfirmedApplication(page, {
+      startUrl: "https://job-boards.greenhouse.io/gitlab/jobs/8688078002",
+      profile,
+      cvPath: "/files/Ada.pdf",
+      captchaWaitMs: 0,
+      submit: false,
+    });
+    for (let step = 0; step < 8 && result.step === "screening"; step += 1) {
+      const ask = result.asks[0];
+      if (!ask) break;
+      const value = screeningAnswer(ask.label, ask.options);
+      profile = { ...profile, extras: { ...profile.extras, [ask.label]: value } };
+      result = await fillConfirmedApplication(page, {
+        startUrl: "https://job-boards.greenhouse.io/gitlab/jobs/8688078002",
+        profile,
+        cvPath: "/files/Ada.pdf",
+        captchaWaitMs: 0,
+        submit: false,
+        stay: true,
+      });
+    }
+    expect(page.selected.get("manager")).toBe("No");
+    expect(screeningAnswer("Have you been notified by a hiring manager to apply for this role?", ["Yes", "No"])).toBe("No");
+    expect(screeningAnswer("Name of your current manager")).toBe("Not applicable");
+    expect(page.selected.get("skill")).toBe("0 (no experience)");
+    expect(page.selected.get("visa")).toBe("No");
+    expect(page.selected.get("country")).toBe("United Kingdom");
+    expect(result.readyToSubmit).toBe(true);
+    expect(result.step).toBe("confirm");
+    expect(result.submitted).toBe(false);
+    expect(page.clicked).not.toContain("Submit");
+  });
+
+  it("asks for a number instead of typing Yes, and keeps filling after one field throws", async () => {
+    const page = scripted({
+      fields: [
+        { id: "years", kind: "number", label: "Years of experience", required: true },
+        { id: "grad", kind: "date", label: "Graduation date", required: true },
+        { id: "name", kind: "text", label: "Full name", required: true },
+        { id: "email", kind: "email", label: "Email", required: true },
+      ],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const original = page.fill.bind(page);
+    page.fill = async (id, value) => {
+      if (id === "name") throw new Error("input detached");
+      return original(id, value);
+    };
+    const result = await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.ashbyhq.com/netic/d9bcb6a2",
+      profile: { ...PROFILE, extras: { "years of experience": "Yes", "graduation date": "Yes" } },
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(page.filled).toEqual([
+      ["grad", "2026-01-01"],
+      ["email", "ada@university.edu"],
+    ]);
+    expect(page.filled.some((entry) => entry[1] === "Yes")).toBe(false);
+    expect(result.asks.map((ask) => ask.label)).toEqual(["Years of experience", "Full name"]);
+    expect(result.readyToSubmit).toBe(false);
+    expect(result.submitted).toBe(false);
+  });
+
+  it("asks a radio set once, with its options, instead of separate yes and no questions", async () => {
+    const page = scripted({
+      fields: [
+        { id: "email", kind: "email", label: "Email", required: true },
+        {
+          id: "eligible-yes",
+          kind: "radio",
+          label: "Are you eligible to work in Nigeria?",
+          required: true,
+          name: "eligible",
+          options: ["YES", "NO"],
+          optionIds: { YES: "eligible-yes", NO: "eligible-no" },
+        },
+      ],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const result = await fillConfirmedApplication(page, {
+      startUrl: "https://apply.workable.com/kuda/j/1",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(result.asks).toEqual([{ label: "Are you eligible to work in Nigeria?", options: ["YES", "NO"], kind: "radio" }]);
+    expect(result.readyToSubmit).toBe(false);
+    expect(page.filled).toEqual([["email", "ada@university.edu"]]);
+  });
+
+  it("does not confirm a Bloomberg posting until Apply Now opens a form that gets filled", async () => {
+    const closed = scripted({
+      fields: [{ id: "search", kind: "text", label: "Search", required: false, name: "q" }],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    closed.url = () => "https://bloomberg.avature.net/careers/JobDetail/Software-Engineer/12345";
+    const missed = await fillConfirmedApplication(closed, {
+      startUrl: "https://bloomberg.avature.net/careers/JobDetail/Software-Engineer/12345",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+    });
+    expect(missed.readyToSubmit).toBe(false);
+    expect(missed.filled).toEqual([]);
+    expect(missed.submitted).toBe(false);
+    expect(closed.filled).toEqual([]);
+    expect(closed.clicked).toEqual([]);
+
+    const clicked: string[] = [];
+    const filled: Array<[string, string]> = [];
+    let opened = false;
+    const page: SteelPage = {
+      async goto() {},
+      url: () => "https://bloomberg.avature.net/careers/JobDetail/Software-Engineer/12345",
+      async text() {
+        return "Software Engineer";
+      },
+      async fields() {
+        if (!opened) return [{ id: "search", kind: "text", label: "Search", required: false, name: "q" }];
+        return [{ id: "email", kind: "email", label: "Email", required: true }];
+      },
+      async fill(id, value) {
+        filled.push([id, value]);
+      },
+      async select() {},
+      async upload() {},
+      async check() {},
+      async click(pattern) {
+        if (pattern.test("Accept all")) {
+          clicked.push("Accept all");
+          return true;
+        }
+        if (pattern.test("Apply Now")) {
+          clicked.push("Apply Now");
+          opened = true;
+          return true;
+        }
+        return false;
+      },
+      async screenshot() {
+        return Uint8Array.from([0xff, 0xd8, 0xff]);
+      },
+      async wait() {},
+    };
+    const ready = await fillConfirmedApplication(page, {
+      startUrl: "https://bloomberg.avature.net/careers/JobDetail/Software-Engineer/12345",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+    });
+    expect(clicked).toEqual(["Accept all", "Apply Now"]);
+    expect(filled).toEqual([["email", "ada@university.edu"]]);
+    expect(ready.readyToSubmit).toBe(true);
+    expect(ready.filled).toEqual([{ label: "Email", value: "ada@university.edu" }]);
+    expect(ready.submitted).toBe(false);
+  });
+
+  it("fills a LinkedIn URL from the profile and leaves Yes unanswered", async () => {
+    expect(screeningAnswer("LinkedIn URL")).toBe("");
+    expect(screeningAnswer("Portfolio URL")).toBe("");
+    expect(screeningAnswer("How did you hear about this role?", ["LinkedIn", "Other"])).toBe("LinkedIn");
+
+    const page = scripted({
+      fields: [
+        { id: "email", kind: "email", label: "Email", required: true },
+        { id: "li", kind: "url", label: "LinkedIn URL", required: true },
+      ],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const linked = await fillConfirmedApplication(page, {
+      startUrl: "https://apply.workable.com/kuda/j/1",
+      profile: { ...PROFILE, links: "https://www.linkedin.com/in/ada-tester", extras: { "linkedin url": "Yes" } },
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(page.filled).toEqual([
+      ["email", "ada@university.edu"],
+      ["li", "https://www.linkedin.com/in/ada-tester"],
+    ]);
+    expect(linked.readyToSubmit).toBe(true);
+    expect(linked.asks).toEqual([]);
+
+    const empty = scripted({
+      fields: [
+        { id: "email", kind: "email", label: "Email", required: true },
+        { id: "li", kind: "text", label: "LinkedIn URL", required: true },
+      ],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const unanswered = await fillConfirmedApplication(empty, {
+      startUrl: "https://apply.workable.com/kuda/j/1",
+      profile: { ...PROFILE, extras: { "linkedin url": "Yes" } },
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(empty.filled).toEqual([["email", "ada@university.edu"]]);
+    expect(unanswered.asks).toEqual([{ label: "LinkedIn URL", options: [], kind: "text" }]);
+    expect(unanswered.readyToSubmit).toBe(false);
+  });
 });
+
+function workdayPage(): SteelPage & { clicked: string[] } {
+  const clicked: string[] = [];
+  let body = "Apply";
+  return {
+    clicked,
+    async goto() {},
+    url: () => "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/Engineer/JR2022645",
+    async text() {
+      return body;
+    },
+    async fields() {
+      return [];
+    },
+    async fill() {},
+    async select() {},
+    async upload() {},
+    async check() {},
+    async click(pattern) {
+      if (clicked.length === 0 && pattern.test("Apply")) {
+        clicked.push("Apply");
+        body = "Apply Manually";
+        return true;
+      }
+      if (pattern.test("Apply Manually")) {
+        clicked.push("Apply Manually");
+        body = "Sign in to apply";
+        return true;
+      }
+      return false;
+    },
+    async screenshot() {
+      return Uint8Array.from([0xff, 0xd8, 0xff]);
+    },
+    async wait() {},
+  };
+}
+
+function gitlabScreen(): SteelPage & { selected: Map<string, string>; clicked: string[] } {
+  const selected = new Map<string, string>();
+  const clicked: string[] = [];
+  const questions: PageField[] = [
+    { id: "first", kind: "text", label: "First Name", required: true },
+    { id: "last", kind: "text", label: "Last Name", required: true },
+    { id: "email", kind: "email", label: "Email", required: true },
+    {
+      id: "country",
+      kind: "select",
+      label: "What is your current country of residence?",
+      required: true,
+      options: ["Afghanistan", "Albania", "Algeria", "Andorra", "Angola", "Antigua and Barbuda", "Argentina", "Armenia"],
+    },
+    {
+      id: "visa",
+      kind: "select",
+      label: "Will you now or in the future require sponsorship for a visa to remain in your current location?",
+      required: true,
+      options: ["No", "Yes, Netherlands Highly Skilled Migrant Visa"],
+    },
+    {
+      id: "agreements",
+      kind: "select",
+      label: "Are you subject to any employment agreements and/or post-employment restrictions with your current employer or a past employer?",
+      required: true,
+      options: ["Yes", "No"],
+    },
+    {
+      id: "lived",
+      kind: "select",
+      label: "Have you previously worked at or consulted for GitLab?",
+      required: true,
+      options: ["Yes", "No"],
+    },
+    {
+      id: "place",
+      kind: "select",
+      label: "This role is open to candidates in Canada, the UK, and Israel. Do you currently live in one of these locations?",
+      required: true,
+      options: ["Yes", "No"],
+    },
+    {
+      id: "manager",
+      kind: "select",
+      label: "Have you been notified by a hiring manager to apply for this role?",
+      required: true,
+      options: ["Yes", "No"],
+    },
+    {
+      id: "skill",
+      kind: "select",
+      label: "Please rate your level of skill coding in Ruby on Rails.",
+      required: true,
+      options: ["0 (no experience)", "1", "2", "3", "4 (expert)"],
+    },
+  ];
+  const accepts = (id: string, value: string): boolean => {
+    const field = questions.find((item) => item.id === id);
+    if (!field) return false;
+    if (!field.options || field.options.length === 0) return value.trim().length > 0;
+    if (field.options.includes(value)) return true;
+    return id === "country" && value === "United Kingdom";
+  };
+  return {
+    selected,
+    clicked,
+    async goto() {},
+    url: () => "https://job-boards.greenhouse.io/gitlab/jobs/8688078002",
+    async text() {
+      return "Application";
+    },
+    async fields() {
+      return questions.filter((field) => !selected.has(field.id));
+    },
+    async fill(id, value) {
+      if (accepts(id, value)) selected.set(id, value);
+      return accepts(id, value);
+    },
+    async select(id, value) {
+      if (accepts(id, value)) selected.set(id, value);
+    },
+    async upload() {},
+    async check() {},
+    async click(pattern) {
+      if (pattern.test("Submit")) {
+        clicked.push("Submit");
+        return true;
+      }
+      return false;
+    },
+    async screenshot() {
+      return Uint8Array.from([0xff, 0xd8, 0xff]);
+    },
+    async wait() {},
+  };
+}
+
+function greenhousePage(): SteelPage {
+  return {
+    async goto() {},
+    url: () => "https://job-boards.greenhouse.io/gitlab/jobs/8843512002",
+    async text() {
+      return "Application";
+    },
+    async fields() {
+      return [
+        { id: "email", kind: "email", label: "Email", required: true },
+        { id: "name", kind: "text", label: "Full name", required: true },
+      ];
+    },
+    async fill() {},
+    async select() {},
+    async upload() {},
+    async check() {},
+    async click() {
+      return false;
+    },
+    async screenshot() {
+      return Uint8Array.from([0xff, 0xd8, 0xff]);
+    },
+    async wait() {},
+  };
+}
 
 function scripted(input: {
   fields: PageField[];
+  fieldsAfterWait?: PageField[];
+  /** Only this wait reveals the form. A navigation wait must not clear the captcha. */
+  revealAfterMs?: number;
   text?: string;
   afterWait?: string;
   after: string;
@@ -113,6 +600,7 @@ function scripted(input: {
   const uploaded: Array<[string, string]> = [];
   const clicked: string[] = [];
   let cleared = false;
+  let fields = input.fields;
   const page: SteelPage & { filled: Array<[string, string]>; uploaded: Array<[string, string]>; clicked: string[]; waits: number[] } = {
     filled,
     uploaded,
@@ -124,7 +612,7 @@ function scripted(input: {
       return body;
     },
     async fields() {
-      return input.fields;
+      return fields;
     },
     async fill(id, value) {
       filled.push([id, value]);
@@ -138,7 +626,7 @@ function scripted(input: {
       const name = pattern.source.includes("submit") ? "Submit" : "Apply";
       if (!pattern.test(name)) return false;
       clicked.push(name);
-      body = input.after;
+      if (name === "Submit") body = input.after;
       return true;
     },
     async screenshot() {
@@ -146,9 +634,10 @@ function scripted(input: {
     },
     async wait(ms) {
       waits.push(ms);
-      if (input.afterWait && !cleared) {
+      if (input.afterWait && !cleared && (input.revealAfterMs === undefined || ms === input.revealAfterMs)) {
         cleared = true;
         body = input.afterWait;
+        if (input.fieldsAfterWait) fields = input.fieldsAfterWait;
       }
     },
   };

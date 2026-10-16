@@ -518,9 +518,7 @@ function toolCtx(store: Store, extra: Partial<StudentToolContext> = {}): Student
     allowDelete: false,
     privateNotes: [],
     language: "en",
-    fetchImpl: async () => {
-      throw new Error("no network in tests");
-    },
+    fetchImpl: async () => new Response("", { status: 200, headers: { "content-type": "text/html" } }),
     ...extra,
   };
 }

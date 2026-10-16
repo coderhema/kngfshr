@@ -1,0 +1,21 @@
+{
+  "set": "tuning",
+  "rows": [
+    {
+      "query": "Bloomberg jobs",
+      "kept": 3,
+      "recent": 80,
+      "valid": 100,
+      "relevant": 90,
+      "drops": { "company": 0, "location": 0, "stage": 0, "relevance": 0, "recency": 0, "link": 0 }
+    },
+    {
+      "query": "Stripe software engineer",
+      "kept": 2,
+      "recent": 50,
+      "valid": 60,
+      "relevant": 80,
+      "drops": { "company": 0, "location": 0, "stage": 0, "relevance": 0, "recency": 0, "link": 0 }
+    }
+  ]
+}

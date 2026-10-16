@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { decideInbound, parseCommand, parseProfileFields, type JobsCommand } from "./parse.js";
+import { commandFingerprint, decideInbound, parseCommand, parseProfileFields, type JobsCommand } from "./parse.js";
 
 function jobs(overrides: Partial<JobsCommand> = {}): JobsCommand {
   return {
@@ -13,6 +13,8 @@ function jobs(overrides: Partial<JobsCommand> = {}): JobsCommand {
     remoteOnly: false,
     company: "",
     programme: null,
+    roleWaived: false,
+    locationWaived: false,
     ...overrides,
   };
 }
@@ -64,12 +66,38 @@ describe("parseCommand", () => {
       cvUrl: "https://example.com/cv",
       skills: "python, sql",
     });
+    expect(parseProfileFields("name: Tolulope Olugbemi email: olugbemiopedepo@gmail.com")).toEqual({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+    });
+    expect(parseProfileFields("name: Tolulope Olugbemi\nemail: olugbemiopedepo@gmail.com")).toEqual({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+    });
+    expect(parseProfileFields("name: Tolulope Olugbemi\\nemail: olugbemiopedepo@gmail.com")).toEqual({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+    });
+    expect(parseProfileFields("name: Tolulope Olugbemi | email: olugbemiopedepo@gmail.com")).toEqual({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+    });
+    expect(parseProfileFields("Tolulope Olugbemi email: olugbemiopedepo@gmail.com")).toEqual({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+    });
+    expect(parseProfileFields("Tolulope Olugbemi email：olugbemiopedepo@gmail.com phone: +2348012345678")).toEqual({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+      phone: "+2348012345678",
+    });
     expect(parseCommand("profile")).toEqual({ type: "profile_show" });
     expect(parseCommand("profile show")).toEqual({ type: "profile_show" });
   });
 
   it("parses apply, confirm, cancel, status, and join", () => {
     expect(parseCommand("apply #2")).toEqual({ type: "apply", rank: 2 });
+    expect(parseCommand("apply to 1")).toEqual({ type: "apply", rank: 1 });
     expect(parseCommand("apply 0")).toEqual({ type: "unknown", raw: "apply 0" });
     expect(parseCommand("yes")).toEqual({ type: "confirm" });
     expect(parseCommand("confirm later")).toEqual({ type: "unknown", raw: "confirm later" });
@@ -119,6 +147,19 @@ describe("commands", () => {
     expect(parseCommand("CANCEL")).toEqual({ type: "cancel" });
     expect(parseCommand("DELETE")).toEqual({ type: "delete", confirm: false });
     expect(parseCommand("JOIN https://chat.whatsapp.com/AbCdEfGh12")).toMatchObject({ type: "join" });
+    expect(parseCommand("polls off")).toEqual({ type: "polls", enabled: false });
+    expect(parseCommand("POLLS on")).toEqual({ type: "polls", enabled: true });
+    expect(parseCommand("polls")).toEqual({ type: "unknown", raw: "polls" });
+    expect(commandFingerprint({ type: "polls", enabled: false })).toBe("polls:off");
+    expect(parseCommand("reminders")).toEqual({ type: "reminders", action: "list" });
+    expect(parseCommand("reminders off")).toEqual({ type: "reminders", action: "off" });
+    expect(parseCommand("reminder done")).toEqual({ type: "reminders", action: "done" });
+    expect(parseCommand("remind me later")).toEqual({ type: "reminders", action: "later" });
+    expect(parseCommand("done")).toEqual({ type: "done" });
+    expect(commandFingerprint({ type: "reminders", action: "later" })).toBe("reminders:later");
+    expect(parseCommand("apply 2")).toEqual({ type: "apply", rank: 2 });
+    expect(parseCommand("yes")).toEqual({ type: "confirm" });
+    expect(parseCommand("cancel")).toEqual({ type: "cancel" });
     for (const head of heads) {
       expect(parseCommand(head).type).not.toBe("unknown");
       expect(parseCommand(head.toUpperCase()).type).not.toBe("unknown");

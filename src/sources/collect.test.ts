@@ -443,7 +443,8 @@ describe("source adapters", () => {
     expect(result.complete).toBe(true);
     expect(result.postings).toHaveLength(24);
     expect(result.postings.some((item) => item.url.includes("facebook") || item.url.endsWith("/jobs"))).toBe(false);
-    expect(result.postings[0]?.description).toContain("Open to international applicants");
+    expect(result.postings[0]?.description).toBe("London internship");
+    expect(result.postings[0]?.description).not.toContain("Open to international applicants");
   });
 
   it("loads the same boards from sources.json as the built-in list", () => {

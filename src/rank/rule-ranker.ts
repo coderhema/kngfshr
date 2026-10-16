@@ -1,11 +1,16 @@
+import { assertNever } from "../assert-never.js";
 import {
   companyMatches,
   programmeMatches,
   roleRelevance,
   specificRolePhrase,
+  unaskedTitleIssue,
+  type TitleIssue,
 } from "../jobs/constraints.js";
 import { fresherFirst } from "../sources/posted.js";
-import { EMEA_COUNTRIES, countryName, countryQueryCode, isRemoteWord } from "../opportunities/places.js";
+import { countryCodeFor, countryName, countryQueryCode, isRemoteWord, placeNamesForCountry } from "../opportunities/places.js";
+import { isRecentOpening } from "../jobs/freshness.js";
+import { isJobPosting } from "../jobs/search.js";
 import type {
   CatalogListing,
   EducationLevel,
@@ -79,10 +84,7 @@ function scoreOne(
     fit += 4;
   }
   if (deadlineSoon(listing.deadlineAt, now)) fit += 4;
-  if (student.basedCountry === "NG" && (listing.country === "NG" || listing.sourceId.startsWith("board:"))) {
-    fit += 4;
-  }
-  const score = relevance * 40 + Math.min(35, fit);
+  const score = relevance * 40 + Math.min(35, fit) - titlePenalty(unaskedTitleIssue(listing.title, query.role));
   return {
     listing,
     score,
@@ -105,14 +107,30 @@ function eligible(
     return false;
   }
   if (query.country && !countryMatches(listing, query.country)) return false;
-  if (query.remoteOnly && listing.remote !== "remote" && listing.remote !== "hybrid") return false;
+  if (query.remoteOnly && listing.remote !== "remote") return false;
   if (blockedByYear(listing, student)) return false;
   if (blockedBySponsorship(listing, student)) return false;
-  if (!companyMatches(listing.organisation, listing.title, query.company)) return false;
+  if (!companyMatches(listing.organisation, listing.title, query.company, listing.url)) return false;
+  if (!isRecentOpening(listing, now)) return false;
+  if (!isJobPosting({ url: listing.url, title: listing.title, snippet: listing.snippet })) return false;
   if (!programmeMatches(`${listing.title} ${listing.snippet}`, query.programme)) return false;
+  if (specificRolePhrase(query.role) && unaskedTitleIssue(listing.title, query.role)) return false;
   if (specificRolePhrase(query.role) && roleRelevance(listing.title, roleBody(listing), query.role) === 0) return false;
   if (!placeMatches(listing, query.location)) return false;
   return true;
+}
+
+function titlePenalty(issue: TitleIssue | null): number {
+  switch (issue) {
+    case null:
+      return 0;
+    case "language":
+      return 60;
+    case "support":
+      return 50;
+    default:
+      return assertNever(issue);
+  }
 }
 
 function roleBody(listing: CatalogListing): string {
@@ -139,18 +157,26 @@ function cityMatches(city: string, place: string): boolean {
 }
 
 function countryMatches(listing: CatalogListing, country: string): boolean {
+  if (!country) return true;
   if (listing.country === country) return true;
-  if (listing.remote === "remote" && (listing.country === "" || listing.country === country)) return true;
-  return false;
+  if (countryCodeFor(listing.city) === country) return true;
+  const city = listing.city.trim().toLowerCase();
+  if (!city) return false;
+  return placeNamesForCountry(country).some((name) => name.length >= 3 && (city === name || city.includes(name)));
 }
 
 function blockedByYear(listing: CatalogListing, student: StudentSignals): boolean {
   if (!listing.finalYearOnly || student.studyYear === null || student.studyYear >= 3) return false;
   switch (student.education) {
+    case "high_school":
+    case "diploma":
+    case "associate":
     case "ond":
     case "hnd":
     case "bsc":
       return true;
+    case "masters":
+    case "bootcamp":
     case "fresh_grad":
       return false;
     default: {
@@ -168,11 +194,11 @@ function blockedBySponsorship(listing: CatalogListing, student: StudentSignals):
 }
 
 function placeScore(listing: CatalogListing, student: StudentSignals): number {
-  if (listing.country && listing.country === student.basedCountry) return 15;
+  if (listing.country && student.basedCountry && listing.country === student.basedCountry) return 15;
   if (listing.remote === "remote" || listing.remote === "hybrid") {
     return student.wantsRemote === false ? 4 : 12;
   }
-  if (listing.country && EMEA_COUNTRIES.has(listing.country)) return 6;
+  if (listing.visa === "yes" || listing.international === "yes") return 8;
   return 0;
 }
 
@@ -208,7 +234,8 @@ function reasonsFor(listing: CatalogListing, now: number): string[] {
   if (deadlineSoon(listing.deadlineAt, now) && listing.deadlineAt !== null) {
     reasons.push(`Deadline ${new Date(listing.deadlineAt).toISOString().slice(0, 10)}`);
   }
-  if (listing.educationLevels.length > 0) reasons.push(listing.educationLevels.join("/"));
+  if (listing.educationLevels.length > 3) reasons.push("Students");
+  else if (listing.educationLevels.length > 0) reasons.push(listing.educationLevels.join("/"));
   return reasons.slice(0, 3);
 }
 

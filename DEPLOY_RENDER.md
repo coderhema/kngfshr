@@ -8,7 +8,8 @@ WhatsApp allows one linked session. The blueprint sets `numInstances: 1` and att
 
 `render.yaml` builds with `npm ci && npm run build` and starts with `npm start` on Node 22. Render sets `PORT`. The process binds `0.0.0.0` on that port and serves:
 
-- `GET /` is the public landing page. It is one HTML document, with no cookies and no tracking. `/fischer.webp` is Fischer, the mascot. `/fischer-mark.webp` is the header logo. `/favicon.png` is a crop of Fischer's head, `/favicon.svg` is a fallback, and `/og.png` is the WhatsApp preview image.
+- `GET /` is the public landing page. It loads Inter and JetBrains Mono from Google Fonts and Phosphor duotone icons from jsDelivr. It sets no cookies and runs no analytics. `/fischer.webp` is Fischer. `/fischer-mark.webp` is the header logo. `/stickers/` serves the pack used as character marks. `/favicon.ico` and `/favicon.png` are Fischer's head, `/apple-touch-icon.png` and the manifest icons are the same crop, `/favicon.svg` is a fallback, and `/og.png` is the WhatsApp preview image. The page reads `GET /stats.json` for totals only.
+- `GET /stats.json` returns users, messages, direct messages, group messages, and community messages. It has no names, phone numbers, JIDs, or hashes, and caches for about 60 seconds. It does not replace `/dashboard`.
 - `GET /healthz` returns `ok`. Render uses this as the health check. It does not wait for WhatsApp.
 - `GET /cv/<token>` serves a saved CV when the token belongs to a profile.
 - `GET /pair?token=...` shows the current pairing code. It stays hidden until `PAIR_TOKEN` is set, and a wrong token gets `401` with no code in the body.
@@ -71,7 +72,7 @@ In Render: New → Web Service → Existing Image, then enter that image URL. At
 
 Do not also set `CV_HOST`, `CV_PORT`, `AUTH_DIR`, `DATABASE_PATH`, or `CV_DIR` on the service. `CV_HOST=127.0.0.1` would make Render's health check fail. Those three paths, when set, replace the files under `DATA_DIR`.
 
-`INTERACTIVE_MESSAGES` is false in the blueprint. Help, filters, and confirm stay as bullets with the index inside (`- *1. …*`). Students still reply `1`, `2`, and so on. Buttons and lists from this linked-device login render as "This message couldn't load" on WhatsApp Web and on the phone. Set the variable to `true` only if you want those controls anyway.
+`INTERACTIVE_MESSAGES` is false in the blueprint. Help, filters, and confirm stay as bullets with the index inside (`- *1. …*`). Students still reply `1`, `2`, and so on. Buttons and lists from this linked-device login render as "This message couldn't load" on WhatsApp Web and on the phone. Set the variable to `true` only if you want those controls anyway. `POLLS` defaults to on, so results, confirm, and short menus also send a one-choice poll beside that numbered text. Set `POLLS=off` for numbers only. A group poll vote is visible to everyone in the group.
 
 Region defaults to your account. Frankfurt is closer to Nigeria than Oregon if you want to set `region` later. Changing region means a new disk; copy the data across before you delete the old one.
 

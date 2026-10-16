@@ -49,6 +49,65 @@ export function botJidsFromUser(user: { id?: string; lid?: string; phoneNumber?:
   return ids;
 }
 
+/**
+ * Phone and LID jids seen together share one id. A later message from either
+ * side uses every linked jid, so the 8s text dedupe treats them as one sender.
+ */
+export class SenderKeys {
+  private readonly parent = new Map<string, string>();
+  private readonly members = new Map<string, Set<string>>();
+
+  cluster(primary: string, alternate: string | null): string[] {
+    const seen = [primary, alternate ?? ""].filter((jid) => jid.includes("@"));
+    if (seen.length === 0) return primary ? [primary] : [];
+    this.link(seen);
+    const root = this.find(seen[0] ?? primary);
+    return [...(this.members.get(root) ?? new Set(seen))];
+  }
+
+  private link(jids: readonly string[]): void {
+    const phone = jids.find((jid) => jid.endsWith("@s.whatsapp.net"));
+    let root = this.find(phone ?? jids[0] ?? "");
+    if (phone && root !== phone) {
+      this.reparent(root, phone);
+      root = phone;
+    }
+    for (const jid of jids) {
+      const current = this.find(jid);
+      if (current !== root) this.reparent(current, root);
+      this.addMember(root, jid);
+    }
+  }
+
+  private reparent(from: string, to: string): void {
+    if (from === to) return;
+    const moving = this.members.get(from);
+    this.parent.set(from, to);
+    this.addMember(to, from);
+    if (!moving) return;
+    for (const jid of moving) this.addMember(to, jid);
+    this.members.delete(from);
+  }
+
+  private addMember(root: string, jid: string): void {
+    const group = this.members.get(root) ?? new Set<string>();
+    group.add(jid);
+    this.members.set(root, group);
+  }
+
+  private find(jid: string): string {
+    let current = jid;
+    const seen = new Set<string>();
+    while (this.parent.has(current) && !seen.has(current)) {
+      seen.add(current);
+      const next = this.parent.get(current);
+      if (!next || next === current) break;
+      current = next;
+    }
+    return current;
+  }
+}
+
 export function isBotMentioned(
   text: string,
   mentionedJids: readonly string[],

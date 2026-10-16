@@ -3,7 +3,7 @@ import type { SearchHit } from "../types.js";
 import type { SourceClient } from "./types.js";
 
 const PURPOSE =
-  "Find student jobs, internships, graduate programmes, and fellowships that a student based in Nigeria or elsewhere in EMEA can apply to.";
+  "Find student jobs, internships, graduate programmes, and fellowships worldwide. A named country is required. Do not assume Nigeria or EMEA.";
 
 export class HttpSourceClient implements SourceClient {
   private readonly fetchImpl: typeof fetch;

@@ -5,11 +5,14 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { OutboundGate } from "../rate-limit.js";
+import { Store } from "../store.js";
 import type { TrafficHit } from "../stats/traffic.js";
 import type { InboundMessage, Reply, ReplyPrompt, ReplyQuote } from "../types.js";
+import { reminderPrompt } from "../prompts.js";
 import { runConnection, type ConnectionDeps, type WaSocket } from "./connection.js";
 import { RenderBook } from "./interactive.js";
 import type { RawInbound } from "./normalize.js";
+import { encryptPollVote } from "./poll.js";
 
 interface SentMessage {
   jid: string;
@@ -18,7 +21,12 @@ interface SentMessage {
   linkPreview?: { title?: string } | null;
   image?: Uint8Array;
   caption?: string;
+  document?: Uint8Array;
+  fileName?: string;
+  mimetype?: string;
   poll?: string[];
+  event?: { name: string; startMs: number; endMs?: number };
+  location?: { latitude: number; longitude: number; name?: string; address?: string };
   quoted?: {
     key: { remoteJid: string; id: string; fromMe: boolean; participant?: string };
     message: { conversation: string };
@@ -31,6 +39,8 @@ class FakeSocket implements WaSocket {
   readonly reads: Array<{ remoteJid: string; id: string; fromMe: false; participant?: string }> = [];
   readonly presenceUpdates: Array<{ presence: string; jid: string }> = [];
   failRelay = false;
+  failPoll = false;
+  failEvent = false;
   readonly invites: string[] = [];
   readonly pairing: string[] = [];
   private readonly listeners = new Map<string, Array<(payload: never) => void>>();
@@ -71,6 +81,11 @@ class FakeSocket implements WaSocket {
       sticker?: Uint8Array;
       image?: Uint8Array;
       caption?: string;
+      document?: Uint8Array;
+      mimetype?: string;
+      fileName?: string;
+      event?: { name: string; description?: string; startDate: Date; endDate?: Date };
+      location?: { degreesLatitude: number; degreesLongitude: number; name?: string; address?: string };
     },
     options?: { quoted?: SentMessage["quoted"] },
   ): Promise<{ key: { id: string } } | void> {
@@ -82,7 +97,44 @@ class FakeSocket implements WaSocket {
       this.sent.push({ jid, text: "", image: content.image, caption: content.caption });
       return { key: { id: "img1" } };
     }
+    if (content.document) {
+      this.sent.push({
+        jid,
+        text: "",
+        document: content.document,
+        fileName: content.fileName,
+        mimetype: content.mimetype,
+      });
+      return { key: { id: "doc1" } };
+    }
+    if (content.event) {
+      if (this.failEvent) throw new Error("event rejected");
+      this.sent.push({
+        jid,
+        text: "",
+        event: {
+          name: content.event.name,
+          startMs: content.event.startDate.getTime(),
+          endMs: content.event.endDate?.getTime(),
+        },
+      });
+      return { key: { id: "event1" } };
+    }
+    if (content.location) {
+      this.sent.push({
+        jid,
+        text: "",
+        location: {
+          latitude: content.location.degreesLatitude,
+          longitude: content.location.degreesLongitude,
+          name: content.location.name,
+          address: content.location.address,
+        },
+      });
+      return { key: { id: "loc1" } };
+    }
     if (content.poll) {
+      if (this.failPoll) throw new Error("poll rejected");
       const record: SentMessage = { jid, text: content.poll.name, poll: content.poll.values };
       if (content.mentions && content.mentions.length > 0) record.mentions = content.mentions;
       if (options?.quoted) record.quoted = options.quoted;
@@ -94,6 +146,7 @@ class FakeSocket implements WaSocket {
     if (content.mentions && content.mentions.length > 0) record.mentions = content.mentions;
     if (options?.quoted) record.quoted = options.quoted;
     this.sent.push(record);
+    return { key: { id: `text${this.sent.length}` } };
   }
 
   async readMessages(keys: Array<{ remoteJid: string; id: string; fromMe: false; participant?: string }>): Promise<void> {
@@ -229,6 +282,33 @@ describe("runConnection", () => {
     ]);
     expect(sent).toEqual(["mine"]);
     expect(seen).toEqual(["m1"]);
+    sock.authState.creds.registered = true;
+    sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+    await pending;
+  });
+
+  it("stores the WhatsApp id of a sent results list", async () => {
+    const sock = new FakeSocket();
+    const bound: Array<{ id: string; chatJid: string; searchId: string }> = [];
+    const pending = runConnection(
+      deps({
+        createSocket: async () => sock,
+        noteBound: (id, chatJid, bind) => {
+          bound.push({ id, chatJid, searchId: bind.searchId });
+        },
+        handleMessage: async (message) => [
+          {
+            jid: message.chatJid,
+            text: "• *1. Ward nurse*",
+            bind: { kind: "results", searchId: "search-1", applicationId: "" },
+          },
+        ],
+      }),
+    );
+    await waitFor(() => sock.hasListener("messages.upsert"));
+    sock.emit("messages.upsert", { type: "notify", messages: [rawHelp] });
+    await waitFor(() => bound.length === 1);
+    expect(bound).toEqual([{ id: "text1", chatJid: "15550002222@s.whatsapp.net", searchId: "search-1" }]);
     sock.authState.creds.registered = true;
     sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
     await pending;
@@ -496,7 +576,7 @@ describe("runConnection", () => {
     const menu: ReplyPrompt = {
       kind: "list",
       allowPoll: true,
-      title: "Filter the catalog",
+      title: "Filter the list",
       buttonText: "Filters",
       sections: [{ title: "Type", choices: [{ id: "jobs type:internship", label: "Internships" }] }],
     };
@@ -506,7 +586,7 @@ describe("runConnection", () => {
         interactiveMode: "auto",
         interactive: new RenderBook(),
         pollCipher: {
-          decrypt: () => [createHash("sha256").update(Buffer.from("1 Internships")).digest()],
+          decrypt: () => [createHash("sha256").update(Buffer.from("Internships")).digest()],
         },
         handleMessage: async (message) => {
           seen.push(message);
@@ -514,7 +594,7 @@ describe("runConnection", () => {
           return [
             {
               jid: "120363999@g.us",
-              text: "@15550002222 Filter the catalog",
+              text: "@15550002222 Filter the list",
               mentions: ["15550002222@s.whatsapp.net"],
               prompt: menu,
             },
@@ -533,11 +613,16 @@ describe("runConnection", () => {
         },
       ],
     });
-    await waitFor(() => sock.sent.length === 1);
+    await waitFor(() => sock.sent.length === 2);
     expect(sock.sent[0]).toMatchObject({
       jid: "120363999@g.us",
-      text: "@15550002222 Filter the catalog",
-      poll: ["1 Internships"],
+      text: "@15550002222 Filter the list\n\nVotes on this poll are visible to everyone in this chat.",
+      mentions: ["15550002222@s.whatsapp.net"],
+    });
+    expect(sock.sent[0]?.poll).toBeUndefined();
+    expect(sock.sent[1]).toMatchObject({
+      jid: "120363999@g.us",
+      poll: ["Internships"],
       mentions: ["15550002222@s.whatsapp.net"],
     });
     sock.emit("messages.upsert", {
@@ -562,6 +647,148 @@ describe("runConnection", () => {
       isGroup: true,
       replyTo: { id: "poll1", senderJid: "15550001111:1@s.whatsapp.net" },
     });
+    sock.authState.creds.registered = true;
+    sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+    await pending;
+  });
+
+  it("keeps a poll vote across restart, acts once, and acts again after an untap", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kngfshr-poll-"));
+    const store = Store.open(join(dir, "polls.sqlite"));
+    const menu: ReplyPrompt = {
+      kind: "list",
+      allowPoll: true,
+      title: "Results",
+      buttonText: "Results",
+      sections: [{ title: "Apply", choices: [{ id: "apply 2", label: "Apply 2" }] }],
+    };
+    const seen: string[] = [];
+    const first = new FakeSocket();
+    const opened = runConnection(
+      deps({
+        createSocket: async () => first,
+        interactiveMode: "off",
+        pollStore: store,
+        handleMessage: async (message) => {
+          seen.push(message.text);
+          if (message.text !== "!jobs") return [];
+          return [{ jid: "120363999@g.us", text: "Reply with a number to apply", prompt: menu }];
+        },
+      }),
+    );
+    await waitFor(() => first.hasListener("messages.upsert"));
+    first.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        {
+          key: { id: "ask", remoteJid: "120363999@g.us", participant: "15550002222@s.whatsapp.net", fromMe: false },
+          message: { conversation: "!jobs" },
+          messageTimestamp: 1,
+        },
+      ],
+    });
+    await waitFor(() => first.sent.some((item) => item.poll));
+    first.authState.creds.registered = true;
+    first.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+    await opened;
+
+    const saved = store.getPoll("poll1");
+    expect(saved?.secret).toHaveLength(32);
+    expect(saved?.options.map((option) => option.name)).toEqual(["Apply 2"]);
+    const creator = saved?.creatorJid ?? "";
+    const secret = saved?.secret ?? new Uint8Array(32);
+    const vote = (voterJid: string, names: readonly string[]) =>
+      encryptPollVote({
+        optionNames: names,
+        pollCreatorJid: creator,
+        pollMsgId: "poll1",
+        pollEncKey: secret,
+        voterJid,
+      });
+    const second = new FakeSocket();
+    const restarted = runConnection(
+      deps({
+        createSocket: async () => second,
+        interactiveMode: "off",
+        pollStore: store,
+        handleMessage: async (message) => {
+          seen.push(message.text);
+          return [];
+        },
+      }),
+    );
+    await waitFor(() => second.hasListener("messages.upsert"));
+    const deliver = (id: string, names: readonly string[], voterJid = "15550002222@lid") => {
+      const encrypted = vote(voterJid, names);
+      second.emit("messages.upsert", {
+        type: "notify",
+        messages: [
+          {
+            key: {
+              id,
+              remoteJid: "120363999@g.us",
+              participant: "15550002222@s.whatsapp.net",
+              participantAlt: "15550002222@lid",
+              fromMe: false,
+            },
+            message: {
+              pollUpdateMessage: {
+                pollCreationMessageKey: { id: "poll1" },
+                vote: { encPayload: encrypted.encPayload, encIv: encrypted.encIv },
+              },
+            },
+            messageTimestamp: 2,
+          },
+        ],
+      });
+    };
+    deliver("vote-1", ["Apply 2"]);
+    await waitFor(() => seen.includes("apply 2"));
+    deliver("vote-2", ["Apply 2"]);
+    deliver("vote-3", []);
+    deliver("vote-4", ["Apply 2"]);
+    await waitFor(() => seen.filter((text) => text === "apply 2").length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(seen.filter((text) => text === "apply 2")).toEqual(["apply 2", "apply 2"]);
+    second.authState.creds.registered = true;
+    second.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+    await restarted;
+    store.close();
+  });
+
+  it("does not send the numbered text twice when the poll send fails", async () => {
+    const sock = new FakeSocket();
+    sock.failPoll = true;
+    const logs: string[] = [];
+    const holder: { deliver: ((replies: Reply[]) => Promise<void>) | null } = { deliver: null };
+    const pending = runConnection(
+      deps({
+        createSocket: async () => sock,
+        interactiveMode: "off",
+        onLog: (_level, message) => logs.push(message),
+        bindDeliver: (fn) => {
+          holder.deliver = fn;
+        },
+      }),
+    );
+    await waitFor(() => holder.deliver !== null);
+    await holder.deliver?.([
+      {
+        jid: "120363999@g.us",
+        text: "Reply with a number to apply",
+        prompt: {
+          kind: "list",
+          allowPoll: true,
+          title: "Results",
+          buttonText: "Results",
+          sections: [{ title: "Apply", choices: [{ id: "apply 1", label: "Apply 1" }] }],
+        },
+      },
+    ]);
+    expect(sock.sent).toHaveLength(1);
+    expect(sock.sent[0]?.text).toContain("Reply with a number to apply");
+    expect(sock.sent[0]?.poll).toBeUndefined();
+    expect(logs.join(" ")).toContain("numbered reply was already sent");
     sock.authState.creds.registered = true;
     sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
     await pending;
@@ -820,6 +1047,142 @@ it("sends a confirmation image before the text, and still sends the text if the 
   ]);
   expect(sock.sent.map((item) => item.text)).toEqual(["Submitted anyway"]);
   expect(logs.join(" ")).toContain("Confirmation image failed");
+  const cvPath = join(dir, "Ada.pdf");
+  const pdf = Uint8Array.from([0x25, 0x50, 0x44, 0x46]);
+  writeFileSync(cvPath, pdf);
+  sock.sent.length = 0;
+  await holder.deliver?.([
+    {
+      jid: "15550002222@s.whatsapp.net",
+      text: "Copy these answers:\nName: Ada Lovelace",
+      documentPath: cvPath,
+      documentName: "Ada.pdf",
+      documentMime: "application/pdf",
+    },
+  ]);
+  expect(Buffer.from(sock.sent[0]?.document ?? [])).toEqual(Buffer.from(pdf));
+  expect(sock.sent[0]?.fileName).toBe("Ada.pdf");
+  expect(sock.sent[0]?.mimetype).toBe("application/pdf");
+  expect(sock.sent[1]?.text).toContain("Ada Lovelace");
+  sock.sent.length = 0;
+  await holder.deliver?.([
+    { jid: "15550002222@s.whatsapp.net", text: "Apply here", documentPath: join(dir, "missing.pdf") },
+  ]);
+  expect(sock.sent.map((item) => item.text)).toEqual(["Apply here"]);
+  expect(logs.join(" ")).toContain("CV file failed");
+  sock.authState.creds.registered = true;
+  sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+  await pending;
+});
+
+it("sends a calendar card after the text, and still sends the text if the card fails", async () => {
+  const sock = new FakeSocket();
+  const logs: string[] = [];
+  const holder: { deliver: ((replies: Reply[]) => Promise<void>) | null } = { deliver: null };
+  const pending = runConnection(
+    deps({
+      createSocket: async () => sock,
+      onLog: (_level, message) => logs.push(message),
+      bindDeliver: (deliver) => {
+        holder.deliver = deliver;
+      },
+    }),
+  );
+  await waitFor(() => holder.deliver !== null);
+  await holder.deliver?.([
+    {
+      jid: "15550002222@s.whatsapp.net",
+      text: "Calendar card for Ward nurse.",
+      event: {
+        name: "Deadline: Ward nurse at Kuda",
+        description: "Lagos\nhttps://jobs.example/ward",
+        startMs: 1_000,
+        endMs: 3_600_000 + 1_000,
+      },
+    },
+  ]);
+  expect(sock.sent[0]?.text).toContain("Calendar card for Ward nurse");
+  expect(sock.sent[1]?.event).toEqual({
+    name: "Deadline: Ward nurse at Kuda",
+    startMs: 1_000,
+    endMs: 3_600_000 + 1_000,
+  });
+  sock.sent.length = 0;
+  sock.failEvent = true;
+  await holder.deliver?.([
+    {
+      jid: "15550002222@s.whatsapp.net",
+      text: "Calendar card for Ward nurse.",
+      event: { name: "Deadline: Ward nurse", description: "", startMs: 1_000, endMs: 2_000 },
+    },
+  ]);
+  expect(sock.sent.map((item) => item.text)).toEqual(["Calendar card for Ward nurse."]);
+  expect(logs.join(" ")).toContain("Calendar card failed");
+  sock.authState.creds.registered = true;
+  sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+  await pending;
+});
+
+it("sends one office pin and keeps reminder numbers when polls are off", async () => {
+  const sock = new FakeSocket();
+  const holder: { deliver: ((replies: Reply[]) => Promise<void>) | null } = { deliver: null };
+  const pending = runConnection(
+    deps({
+      createSocket: async () => sock,
+      pollsEnabled: false,
+      bindDeliver: (deliver) => {
+        holder.deliver = deliver;
+      },
+    }),
+  );
+  await waitFor(() => holder.deliver !== null);
+  await holder.deliver?.([
+    {
+      jid: "15550002222@s.whatsapp.net",
+      text: "",
+      location: { latitude: 6.45, longitude: 3.4, name: "Kuda", address: "Lagos, Nigeria" },
+    },
+  ]);
+  expect(sock.sent).toEqual([
+    {
+      jid: "15550002222@s.whatsapp.net",
+      text: "",
+      location: { latitude: 6.45, longitude: 3.4, name: "Kuda", address: "Lagos, Nigeria" },
+    },
+  ]);
+  sock.sent.length = 0;
+  await holder.deliver?.([
+    {
+      jid: "15550002222@s.whatsapp.net",
+      text: "Reminder: Ward nurse closes tomorrow.\n\n• *1. Done*\n• *2. Remind me later*\n• *3. Stop reminders*\nReply with a number or a keyword.",
+      prompt: reminderPrompt(),
+    },
+  ]);
+  expect(sock.sent.some((item) => item.poll)).toBe(false);
+  expect(sock.sent.map((item) => item.text).join("\n")).toContain("1. Done");
+  expect(sock.sent.map((item) => item.text).join("\n")).toContain("Stop reminders");
+  sock.authState.creds.registered = true;
+  sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
+  await pending;
+});
+
+it("refreshes pending work as soon as WhatsApp connects", async () => {
+  const sock = new FakeSocket();
+  let refreshes = 0;
+  const pending = runConnection(
+    deps({
+      createSocket: async () => sock,
+      pollMs: 60_000,
+      refresh: async () => {
+        refreshes += 1;
+        return [{ jid: "15550002222@s.whatsapp.net", text: "due reminder" }];
+      },
+    }),
+  );
+  await waitFor(() => sock.hasListener("connection.update"));
+  sock.emit("connection.update", { connection: "open" });
+  await waitFor(() => sock.sent.some((item) => item.text === "due reminder"));
+  expect(refreshes).toBe(1);
   sock.authState.creds.registered = true;
   sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
   await pending;

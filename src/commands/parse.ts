@@ -15,6 +15,8 @@ export interface JobsCommand {
   remoteOnly: boolean;
   company: string;
   programme: TrainingProgramme | null;
+  roleWaived: boolean;
+  locationWaived: boolean;
 }
 
 export type Command =
@@ -23,8 +25,10 @@ export type Command =
   | { type: "results" }
   | { type: "profile_show" }
   | { type: "profile_set"; fields: ProfileDraft }
-  | { type: "apply"; rank: number }
-  | { type: "confirm" }
+  | { type: "apply"; rank: number; searchId?: string }
+  | { type: "details"; rank: number; searchId: string }
+  | { type: "confirm"; applicationId?: string }
+  | { type: "done" }
   | { type: "cancel" }
   | { type: "status"; applicationId?: string }
   | { type: "join"; invite: string }
@@ -33,6 +37,10 @@ export type Command =
   | { type: "check"; text: string }
   | { type: "announce"; send: boolean }
   | { type: "updates"; enabled: boolean }
+  | { type: "polls"; enabled: boolean }
+  | { type: "reminders"; action: "list" | "off" | "done" | "later" }
+  | { type: "founder"; rank: number }
+  | { type: "outreach"; action: "summary" | "send" | "edit" | "shorter" | "cancel" }
   | {
       type: "filters";
       show: boolean;
@@ -100,6 +108,8 @@ export function parseCommand(text: string): Command {
     case "yes":
     case "submit":
       return body ? { type: "unknown", raw: trimmed } : { type: "confirm" };
+    case "done":
+      return body ? { type: "unknown", raw: trimmed } : { type: "done" };
     case "cancel":
     case "no":
       return body ? { type: "unknown", raw: trimmed } : { type: "cancel" };
@@ -109,6 +119,32 @@ export function parseCommand(text: string): Command {
     case "updates":
       if (body.toLowerCase() === "off") return { type: "updates", enabled: false };
       if (body.toLowerCase() === "on") return { type: "updates", enabled: true };
+      return { type: "unknown", raw: trimmed };
+    case "polls":
+      if (body.toLowerCase() === "off") return { type: "polls", enabled: false };
+      if (body.toLowerCase() === "on") return { type: "polls", enabled: true };
+      return { type: "unknown", raw: trimmed };
+    case "founder": {
+      const rank = Number(body);
+      return Number.isInteger(rank) && rank > 0 ? { type: "founder", rank } : { type: "unknown", raw: trimmed };
+    }
+    case "outreach": {
+      const action = body.toLowerCase();
+      if (!action || action === "summary") return { type: "outreach", action: "summary" };
+      if (action === "send" || action === "edit" || action === "shorter" || action === "cancel") {
+        return { type: "outreach", action };
+      }
+      return { type: "unknown", raw: trimmed };
+    }
+    case "reminders":
+      if (!body || body.toLowerCase() === "list") return { type: "reminders", action: "list" };
+      if (body.toLowerCase() === "off") return { type: "reminders", action: "off" };
+      return { type: "unknown", raw: trimmed };
+    case "reminder":
+      if (body.toLowerCase() === "done") return { type: "reminders", action: "done" };
+      return { type: "unknown", raw: trimmed };
+    case "remind":
+      if (body.toLowerCase() === "me later") return { type: "reminders", action: "later" };
       return { type: "unknown", raw: trimmed };
     case "announce":
       if (!body) return { type: "announce", send: false };
@@ -143,7 +179,7 @@ export function commandFingerprint(command: Command): string {
     case "help":
       return "help";
     case "jobs":
-      return `jobs:${command.role}:${command.location}:${command.opportunityType ?? ""}:${command.country ?? ""}:${command.level ?? ""}:${command.remoteOnly ? "remote" : ""}:${command.company}:${command.programme ?? ""}`;
+      return `jobs:${command.role}:${command.location}:${command.opportunityType ?? ""}:${command.country ?? ""}:${command.level ?? ""}:${command.remoteOnly ? "remote" : ""}:${command.company}:${command.programme ?? ""}:${command.roleWaived ? "any-role" : ""}:${command.locationWaived ? "any-place" : ""}`;
     case "results":
       return "results";
     case "filters":
@@ -153,9 +189,13 @@ export function commandFingerprint(command: Command): string {
     case "profile_set":
       return `profile_set:${command.fields.email ?? ""}:${command.fields.name ?? ""}`;
     case "apply":
-      return `apply:${command.rank}`;
+      return `apply:${command.rank}:${command.searchId ?? ""}`;
+    case "details":
+      return `details:${command.searchId}:${command.rank}`;
     case "confirm":
-      return "confirm";
+      return `confirm:${command.applicationId ?? ""}`;
+    case "done":
+      return "done";
     case "cancel":
       return "cancel";
     case "status":
@@ -172,6 +212,14 @@ export function commandFingerprint(command: Command): string {
       return command.send ? "announce:send" : "announce";
     case "updates":
       return command.enabled ? "updates:on" : "updates:off";
+    case "polls":
+      return command.enabled ? "polls:on" : "polls:off";
+    case "reminders":
+      return `reminders:${command.action}`;
+    case "founder":
+      return `founder:${command.rank}`;
+    case "outreach":
+      return `outreach:${command.action}`;
     case "unknown":
       return `unknown:${command.raw}`;
     default:
@@ -209,6 +257,8 @@ function parseJobs(body: string): Command {
     remoteOnly: parsed.remoteOnly,
     company: parsed.company,
     programme: parsed.programme,
+    roleWaived: parsed.roleWaived,
+    locationWaived: parsed.locationWaived,
   };
 }
 
@@ -243,18 +293,27 @@ function parseProfile(body: string): Command {
   return { type: "profile_set", fields: parseProfileFields(trimmed) };
 }
 
+/** Labels a profile answer may start with. Longer labels come first so "full name" is not split at "name". */
+const PROFILE_LABEL =
+  "full\\s*name|e-?mail|graduation(?:\\s*year)?|grad(?:\\s*year)?|based(?:\\s*country)?|work\\s*auth|whatsapp|university|qualification|education|nationality|location|college|school|course|skills?|resume|mobile|email|phone|field|major|where|level|name|mail|city|year|yr|visa|auth|remote|cv|uni";
+
+const PROFILE_LABEL_RE = new RegExp(`(?<![\\p{L}\\p{N}])(?:${PROFILE_LABEL})\\s*[:：]`, "giu");
+
 export function parseProfileFields(body: string): ProfileDraft {
-  const parts = body
-    .replace(/\n+/g, " | ")
-    .split("|")
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const text = body.replace(/\\n/g, "\n").replace(/\r\n?/g, "\n").replace(/[\u2028\u2029]/g, "\n");
+  const found = [...text.matchAll(PROFILE_LABEL_RE)];
   const fields: ProfileDraft = {};
-  for (const part of parts) {
-    const sep = part.indexOf(":");
-    if (sep === -1) continue;
-    const key = part.slice(0, sep).trim().toLowerCase().replace(/\s+/g, "");
-    const value = part.slice(sep + 1).trim();
+  for (let index = 0; index < found.length; index += 1) {
+    const match = found[index];
+    if (!match || match.index === undefined) continue;
+    const key = match[0].replace(/[:：]\s*$/, "").trim().toLowerCase().replace(/\s+/g, "");
+    const start = match.index + match[0].length;
+    const end = found[index + 1]?.index ?? text.length;
+    const value = text
+      .slice(start, end)
+      .replace(/[\n|]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
     if (!value) continue;
     if (key === "year" || key === "yr") {
       fields[/^\d{4}$/.test(value) ? "graduationYear" : "studyYear"] = value;
@@ -264,11 +323,19 @@ export function parseProfileFields(body: string): ProfileDraft {
     if (!mapped) continue;
     fields[mapped] = value;
   }
+  const first = found[0];
+  if (first && first.index !== undefined && first.index > 0 && !fields.name) {
+    const lead = text.slice(0, first.index).replace(/[\n|]+/g, " ").replace(/\s+/g, " ").trim();
+    if (lead.length >= 2 && lead.length <= 80 && !lead.includes("@") && !/[:：]/.test(lead)) fields.name = lead;
+  }
   return fields;
 }
 
 function parseApply(body: string): Command {
-  const rankText = body.trim().replace(/^#/, "");
+  const rankText = body
+    .trim()
+    .replace(/^#/, "")
+    .replace(/^(?:to|for|number)\s+/i, "");
   if (!/^[1-9]\d*$/.test(rankText)) return { type: "unknown", raw: `apply ${body}`.trim() };
   return { type: "apply", rank: Number(rankText) };
 }

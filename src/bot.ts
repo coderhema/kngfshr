@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
+import { isSkipAnswer, type AnswerReader } from "./jobs/missing-answers.js";
 
 import { assertNever } from "./assert-never.js";
 import { announcementAudience, announcementBody, announceGapMs, latestAnnouncement } from "./announce/changelog.js";
 import { draftIsEmpty, mergeProfile, rememberFields } from "./commands/profile.js";
 import { activatedText, commandFingerprint, decideInbound, parseCommand, parseProfileFields, type Command, type JobsCommand } from "./commands/parse.js";
 import type { ChatReply, ChatTurn } from "./chat/converse.js";
-import { hasSearchIntent, isGreeting, isSensitiveIntent, isVagueOpportunityAsk, routeWithRules, type IntentRoute } from "./chat/intent.js";
-import { detectLanguage } from "./chat/language.js";
+import { explicitSubmit, hasSearchIntent, isGreeting, isSensitiveIntent, isVagueOpportunityAsk, routeWithRules, type IntentRoute } from "./chat/intent.js";
+import { announcesSearch, asksForSlot, planTurn, planUnderstood, type TurnFacts } from "./chat/turn.js";
+import { ChatError, isQuotaChatError, redactChatError } from "./chat/client.js";
+import { detectLanguage, type StudentLanguage } from "./chat/language.js";
+import { shouldPin, type GeoHit } from "./geo/nominatim.js";
 import { cvDelivery, publicCvUrl, type CvKind, type CvVault } from "./cv/files.js";
 import {
   cleanCvText,
@@ -21,46 +25,89 @@ import {
   type CvFields,
 } from "./cv/extract.js";
 import { buildProfileFromCv } from "./cv/profile.js";
-import type { BrowserApplyClient } from "./steel/client.js";
+import type { BrowserApplyClient } from "./jobs/apply-browsers.js";
+import { steelSignInBlocked } from "./steel/client.js";
 import type { AppConfig } from "./config.js";
 import { GroupQueue } from "./group-queue.js";
-import { isBotMentioned, isBroadcastJid, jidUser, phoneDigits, redactJid, sameUser } from "./jid.js";
+import { isBotMentioned, isBroadcastJid, jidUser, phoneDigits, redactJid, sameUser, SenderKeys } from "./jid.js";
 import { classificationReply, type SubmissionLabel } from "./decision/classify.js";
 import { isDecisionAuthError } from "./decision/parse.js";
 import type { SteerDecision } from "./decision/steer.js";
-import { applicationGoal, applyBlocker, blockerSentence, formatRunOutcome, interpretRun, readApplicationResult, type RunOutcome } from "./jobs/apply.js";
-import { proofCaption, startOfLagosDay, triesLeftLine, unconfirmedText } from "./jobs/apply-queue.js";
+import { applicationGoal, applyBlocker, blockerSentence, formatRunOutcome, interpretRun, readApplicationResult, skipsSignIn, stepFailureText, type RunOutcome } from "./jobs/apply.js";
+import { proofCaption, startOfZonedDay, triesLeftLine, unconfirmedText } from "./jobs/apply-queue.js";
 import { beginQueuedApplication, pumpApplyQueue, switchApplyProvider, type ApplySessionSettings } from "./jobs/apply-session.js";
 import { imageFromSource, isImage, saveProof } from "./jobs/proof.js";
-import { browserFallbackMessage, browserRunId, isBrowserRun } from "./jobs/browser-apply.js";
-import { findRankedListings } from "./jobs/find.js";
-import { isApplyUrl } from "./jobs/search.js";
+import {
+  browserFallbackMessage,
+  browserRunId,
+  heldSessionId,
+  isBrowserRun,
+  isHeldFill,
+  isHeldQuestion,
+  isNeedAnswers,
+  isSignInReady,
+  isSignInWait,
+  signInSessionId,
+  storedBrowserRun,
+  storedHeldFill,
+  storedHeldQuestion,
+  storedNeedAnswers,
+  storedSignInReady,
+  storedSignInWait,
+} from "./jobs/browser-apply.js";
+import { runStudentSearch, takeProfileTip, type SettledSearch } from "./jobs/student-search.js";
+import { linkedInHandoffReason, resolveLinkedInApply } from "./jobs/linkedin-apply.js";
+import { canonicalApplyUrl, isApplyUrl, isLinkedInJobUrl, linkPreference } from "./jobs/search.js";
+import {
+  FUNCTION_OPTIONS,
+  advanceSearch,
+  emptyDraft,
+  applyJobsCommand,
+  commandFromDraft,
+  draftIsSpecific,
+  pickOffer,
+  applyOffer,
+  type SearchDraft,
+} from "./jobs/search-draft.js";
+import { mergeSearchQuery } from "./jobs/constraints.js";
+import { worthReading, type SlotReader } from "./jobs/slot-model.js";
+import { SpecBook } from "./jev/book.js";
+import { jevOwnsPlan, resultLead, runJevTurn, type JevClient, type JevTurnResult } from "./jev/turn.js";
+import { classifyJobUrl, postingLinksFromHtml } from "./pipeline/classify.js";
+import { urlsInText } from "./pipeline/x.js";
 import {
   acceptsCvReview,
   askForFields,
+  answeredField,
   answersFrom,
+  applyAnswer,
   applyPreview,
   blockerText,
   declinesCv,
   enteredLines,
+  fieldLabel,
   missingFields,
   remainingFields,
   wantsToApply,
+  type NeededField,
 } from "./jobs/form.js";
 import { checkJobLink, jobLinkNextStep, jobLinkRequest, needLinkReport, pageCatalog, saveJobPage, stillReadingText, verdictFor } from "./jobs/link.js";
 import { applicationFromFast, applicationFromPage, jobPageFromContent, pageFromPartial, readJobPageFast } from "./jobs/page.js";
+import { readPostingWithFetch } from "./jobs/read-posting.js";
 import {
   APPLY_COOLDOWN,
-  CATALOG_EMPTY,
   CATALOG_MISS,
   RANKING_HINT,
+  avoidRepeat,
+  noMatchMessage,
   SEARCH_COOLDOWN,
+  SEARCH_SLOW,
+  STILL_SEARCHING,
   SLOW_DOWN,
   clip,
   APPLY_BY_NUMBER,
+  formatJobDetails,
   formatListingMessages,
-  previewCards,
-  listingFacts,
   formatStatus,
   filtersText,
   helpText,
@@ -75,6 +122,8 @@ import {
   chatUnavailable,
   clarifyOpportunity,
   greetingText,
+  filterEcho,
+  welcomeBack,
   hiredNote,
   interviewNote,
   checkNeedsText,
@@ -85,23 +134,48 @@ import {
   cvSavedMessage,
   cvUnreadable,
   deleteWarning,
+  formatPreview,
+  askMissingFields,
+  filledProofText,
+  guidedApplyMessage,
+  type GuidedReason,
   handoffMessage,
+  profileFilledLines,
+  screeningQuestion,
+  signInMessage,
+  signInReminder,
   retryMessage,
   profileInstructions,
   profileSaved,
   profileSummary,
 } from "./messages.js";
-import { signalsFromProfile } from "./opportunities/student.js";
+import {
+  REMINDER_GRACE_MS,
+  calendarCard,
+  eventIntro,
+  fireText,
+  formatReminderWhen,
+  planReminders,
+  reminderJobKey,
+  reminderList,
+} from "./reminders/schedule.js";
+import { quotaZoneFor } from "./time/zone.js";
 import type { OpportunityRanker } from "./opportunities/types.js";
-import { confirmPrompt, deletePrompt, filterPrompt, helpPrompt, resultsPrompt } from "./prompts.js";
+import { isStartupResult } from "./jobs/yc.js";
+import { actOnOutreach, prepareFounderDraft, replaceDraftBody, type OutreachMailer } from "./outreach/flow.js";
+import { gmailMailer } from "./outreach/mailer.js";
+import type { OutreachRepo } from "./outreach/repo.js";
+import { tickOutreach } from "./outreach/tick.js";
+import { confirmPrompt, deletePrompt, filterPrompt, helpPrompt, offerPrompt, questionPrompt, reminderPrompt, resultsPrompt } from "./prompts.js";
 import { PresenceController } from "./presence.js";
 import { profileSecrets, textIfSafe } from "./privacy.js";
 import { DuplicateFilter, RateLimiter } from "./rate-limit.js";
 import type { ApplyIntake, Store } from "./store.js";
 import { TinyFishError, explainTinyFish, type ApplicationForm, type TinyFish } from "./tinyfish/client.js";
-import type { Clock, InboundMessage, Logger, Profile, ProfileDraft, Reply, ReplyPrompt, RunSnapshot } from "./types.js";
+import type { Clock, InboundMessage, Listing, Logger, Profile, ProfileDraft, Reply, ReplyBind, ReplyPrompt, RunSnapshot } from "./types.js";
 import { toWhatsAppMarkdown } from "./whatsapp/format.js";
 import { ChoiceBook, flattenChoices, isUnsupportedNotice, withNumbers, type RenderBook } from "./whatsapp/interactive.js";
+import { quotedRank, wantsQuotedApply, wantsQuotedDetails } from "./whatsapp/quote.js";
 import { reactionFor } from "./whatsapp/react.js";
 import { momentMood } from "./stickers/moments.js";
 import { pickSticker, stickerDue, type Sticker, type StickerMood } from "./stickers/pack.js";
@@ -118,7 +192,7 @@ export interface BotDeps {
   log: Logger;
   acceptInvite: (code: string) => Promise<void>;
   downloadDocument: (messageId: string) => Promise<Uint8Array>;
-  /** Steel cloud browser. Absent when STEEL_API_KEY is empty. */
+  /** TinyFish browser sessions fill and read pages. Steel only opens the live sign-in page. */
   browser?: BrowserApplyClient | null;
   /** Deepgram. Absent when DEEPGRAM_API_KEY is empty. The bytes stay on this process. */
   transcribeVoice?: ((bytes: Uint8Array, mime: string) => Promise<Transcript | null>) | null;
@@ -140,9 +214,19 @@ export interface BotDeps {
     reply(userJid: string, text: string, turn: ChatTurn): Promise<ChatReply>;
   };
   deliverNow?: (replies: Reply[]) => void | Promise<void>;
+  /** Structured slot read for a message the parser could not place. Off without a chat model. */
+  readSlots?: SlotReader;
+  /** Chat-model read of missing-field answers the list parser could not line up. Off without a chat model. */
+  readAnswers?: AnswerReader;
   /** Plain HTTP for job pages. Defaults to global fetch. Tests pass a stub so they never touch the network. */
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  /** Office geocoder. Absent in tests, so a job pin never touches the network. */
+  geocode?: (query: string) => Promise<GeoHit | null>;
+  /** Founder email. Absent in tests, so a refresh never opens the outreach database. */
+  outreach?: { repo: OutreachRepo; contactsPath: string; mailer?: OutreachMailer };
+  /** Chat model. Absent in tests, so free text keeps the local planner. */
+  jev?: JevClient;
   /** Chats that could not render a button, list, or poll. Shared with the sender. */
   interactive?: RenderBook;
   presence?: PresenceController;
@@ -152,16 +236,25 @@ interface RunHold {
   release: () => void;
 }
 
+const JEV_COOLDOWN_MS = 10 * 60_000;
+
 export class KngfshrBot {
   private readonly duplicates = new DuplicateFilter();
+  private readonly senders = new SenderKeys();
+  /** After HTTP 402 or 429, Jev and the slot reader stay off until this time. */
+  private jevPausedUntil = 0;
   private readonly groups: GroupQueue;
   private readonly choices = new ChoiceBook();
   private botJids: readonly string[] = [];
   private readonly sentIds = new Set<string>();
   private readonly sentOrder: string[] = [];
   private readonly runHolds = new Map<string, RunHold>();
+  private readonly signInNudged = new Set<string>();
   private pendingVoice: Reply[] = [];
   private readonly stickerAt = new Map<string, number>();
+  /** Searches still running per student, so "still waiting?" gets an answer. */
+  private readonly searching = new Map<string, number>();
+  private readonly specs = new SpecBook();
   private deployAnnounced = false;
 
   constructor(private readonly deps: BotDeps) {
@@ -183,10 +276,14 @@ export class KngfshrBot {
       const replies = this.guard(message, [...this.pendingVoice, ...body]);
       this.pendingVoice = [];
       this.notePrompts(message.senderJid, replies);
-      return this.withReaction(message, replies);
+      return this.withReaction(message, this.quoteUser(message, replies));
     } catch (error) {
-      this.deps.log.error(`Handler error for ${redactJid(message.senderJid)}: ${error instanceof Error ? error.name : "error"}`);
-      return this.guard(message, [{ jid: message.chatJid, text: "I hit an error handling that. Try again in a moment." }]);
+      const detail = error instanceof Error ? redactChatError(`${error.name}: ${error.message}`) : "error";
+      this.deps.log.error(`Handler error for ${redactJid(message.senderJid)}: ${detail}`);
+      return this.withReaction(
+        message,
+        this.quoteUser(message, this.guard(message, [{ jid: message.chatJid, text: "I hit an error handling that. Try again in a moment." }])),
+      );
     }
   }
 
@@ -200,6 +297,19 @@ export class KngfshrBot {
       const oldest = this.sentOrder.shift();
       if (oldest) this.sentIds.delete(oldest);
     }
+  }
+
+  /** Remembers a sent results list or confirmation so a later quote can find it. */
+  rememberBound(id: string, chatJid: string, bind: ReplyBind): void {
+    this.rememberSent(id);
+    this.deps.store.rememberOutbound({
+      messageId: id,
+      chatJid,
+      kind: bind.kind,
+      searchId: bind.searchId,
+      applicationId: bind.applicationId,
+      now: this.now(),
+    });
   }
 
   async refreshApplications(): Promise<Reply[]> {
@@ -239,12 +349,22 @@ export class KngfshrBot {
         });
         continue;
       }
-      const update = isBrowserRun(application.runId)
-        ? await this.pollBrowser(application, now, sessionMs)
-        : await this.pollTinyFish(application, now, sessionMs);
+      const update =
+        isNeedAnswers(application.runId)
+          ? null
+          : isHeldFill(application.runId) || isHeldQuestion(application.runId)
+          ? await this.pollHeld(application, now, sessionMs)
+          : isSignInWait(application.runId) || isSignInReady(application.runId)
+            ? await this.pollSignIn(application, now, sessionMs)
+            : isBrowserRun(application.runId)
+              ? await this.pollBrowser(application, now, sessionMs)
+              : await this.pollTinyFish(application, now, sessionMs);
       if (update) replies.push(update);
     }
+    replies.push(...(await this.outreachTick()));
     replies.push(...(await this.maybeAnnounceOnDeploy()));
+    replies.push(...this.reminderCardReplies());
+    replies.push(...this.dueReminderReplies());
     return replies.map((reply) => ({ ...reply, text: clip(toWhatsAppMarkdown(reply.text)), stickerPath: reply.stickerPath }));
   }
 
@@ -254,6 +374,7 @@ export class KngfshrBot {
       this.deps.interactive?.block(message.chatJid);
       return [];
     }
+    if (message.editedFromId && !this.duplicates.rememberId(message.editedFromId, this.now())) return [];
     if (!this.duplicates.rememberId(message.id, this.now())) return [];
     if (message.timestamp > 0 && this.now() - message.timestamp > this.deps.config.maxMessageAgeMs) return [];
     this.noteSeen(message);
@@ -279,20 +400,32 @@ export class KngfshrBot {
       message = heard.message;
     }
 
-    const choice = this.choiceFor(message, botJids);
-    const decision = decideInbound({
-      text: choice ?? message.text,
-      isGroup: message.isGroup,
-      mentioned: isBotMentioned(message.text, message.mentionedJids, botJids),
-      replyToBot: this.repliesToBot(message, botJids),
-      choiceHit: Boolean(choice),
-      prefix: this.prefix,
-      botDigits: botJids.map(jidUser),
-    });
+    const quoted = this.quoteCommand(message);
+    const choice = quoted ? null : this.choiceFor(message, botJids);
+    if (!message.isGroup && !quoted) {
+      const screening = this.screeningTurn(message, (choice ?? message.text).trim());
+      if (screening) {
+        const replies = await screening;
+        if (replies) return replies;
+      }
+    }
+    const decision = quoted
+      ? { action: "run" as const, command: quoted }
+      : decideInbound({
+          text: choice ?? message.text,
+          isGroup: message.isGroup,
+          mentioned: isBotMentioned(message.text, message.mentionedJids, botJids),
+          replyToBot: this.repliesToBot(message, botJids),
+          choiceHit: Boolean(choice),
+          prefix: this.prefix,
+          botDigits: botJids.map(jidUser),
+        });
     if (decision.action === "ignore") return [];
 
-    const fingerprint = `${message.senderJid}|${commandFingerprint(decision.command)}`;
-    if (!this.duplicates.rememberText(fingerprint, this.now(), this.deps.config.duplicateWindowMs)) return [];
+    const fingerprints = this.textFingerprints(message, decision.command);
+    const windowMs = this.deps.config.duplicateWindowMs;
+    if (fingerprints.some((key) => this.duplicates.seenText(key, this.now(), windowMs))) return [];
+    for (const key of fingerprints) this.duplicates.rememberText(key, this.now(), windowMs);
 
     const limit = this.deps.limiter.check(
       `cmd:${message.senderJid}`,
@@ -311,7 +444,7 @@ export class KngfshrBot {
     if (!message.isGroup) return work();
     return this.groups.enqueue({
       groupJid: message.chatJid,
-      dedupeKey: fingerprint,
+      dedupeKey: fingerprints.join("\n"),
       message,
       run: work,
     });
@@ -332,9 +465,20 @@ export class KngfshrBot {
       case "profile_set":
         return this.setProfile(message, command.fields);
       case "apply":
-        return this.apply(message, command.rank);
-      case "confirm":
-        return this.confirm(message);
+        return command.searchId
+          ? this.applyFromSearch(message, command.searchId, command.rank)
+          : this.apply(message, command.rank);
+      case "details":
+        return this.jobDetails(message, command.searchId, command.rank);
+      case "confirm": {
+        if (!command.applicationId) {
+          const widened = this.searchOffer(message);
+          if (widened) return this.searchDraft(message, widened);
+        }
+        return this.confirm(message, command.applicationId);
+      }
+      case "done":
+        return this.doneSignIn(message);
       case "cancel":
         return this.cancel(message);
       case "status":
@@ -354,41 +498,266 @@ export class KngfshrBot {
         return this.announce(message, command.send);
       case "updates":
         return this.updates(message, command.enabled);
+      case "polls":
+        return this.setPolls(message, command.enabled);
+      case "reminders":
+        return this.reminders(message, command.action);
+      case "founder":
+        return this.founder(message, command.rank);
+      case "outreach":
+        return this.outreach(message, command.action);
       case "unknown":
-        if (command.raw.toLowerCase() === "keep") return this.say(message.chatJid, "Nothing was deleted.");
-        if (this.collecting(message) && !this.bareJobLink(command.raw)) return this.acceptIntake(message, command.raw);
-        if (this.opensJobLink(message, command.raw)) return this.openJobLink(message, command.raw);
-        if (!message.isGroup && message.forwarded && command.raw.length >= 40) return this.checkPost(message, command.raw);
-        if (!command.raw.trim()) return this.say(message.chatJid, `I didn't catch that. Send ${this.prefix}help.`);
-        return this.converse(message, command.raw);
+        return this.freeText(message, command.raw);
       default:
         return assertNever(command);
     }
   }
 
-  private async converse(message: InboundMessage, text: string): Promise<Reply[]> {
-    if (this.opensJobLink(message, text)) return this.openJobLink(message, text);
-    if (isGreeting(text)) return this.greet(message, text);
-    if (!this.collecting(message)) {
-      const moment = momentMood(text);
-      if (moment === "celebration" || (moment === "interview" && !hasSearchIntent(text))) {
-        return this.momentReply(message, text, moment);
+  /** "yes" takes the first offered next step. A named option takes that one. */
+  private searchOffer(message: InboundMessage): SearchDraft | null {
+    if (this.deps.store.peekPending(message.senderJid, this.now()).kind !== "none") return null;
+    if (this.deps.store.latestByStatus(message.senderJid, "running")) return null;
+    const prior = this.deps.store.getSearchDraft(message.senderJid, this.now());
+    const choice = pickOffer(prior, message.text);
+    if (!choice) return null;
+    return applyOffer(prior, choice, this.now());
+  }
+
+  /** Every free-text turn: gather the facts, take the one plan, and give one reply. */
+  private async freeText(message: InboundMessage, raw: string): Promise<Reply[]> {
+    const edited = this.outreachEdit(message, raw);
+    if (edited) return edited;
+    const collecting = this.collecting(message);
+    const mood = collecting ? null : momentMood(raw);
+    const prior = this.deps.store.getSearchDraft(message.senderJid, this.now());
+    const language = detectLanguage(raw);
+    const facts: TurnFacts = {
+      keep: raw.toLowerCase() === "keep",
+      collecting,
+      bareJobLink: this.bareJobLink(raw),
+      jobLink: this.opensJobLink(message, raw),
+      forwardedPost: !message.isGroup && message.forwarded && raw.length >= 40,
+      blank: !raw.trim(),
+      offer: this.searchOffer(message),
+      greeting: isGreeting(raw),
+      moment: mood === "celebration" || (mood === "interview" && !hasSearchIntent(raw)) ? mood : null,
+      slots: advanceSearch(raw, prior, this.now(), language),
+      searching: (this.searching.get(message.senderJid) ?? 0) > 0,
+    };
+    let plan = planTurn(facts);
+    if (this.deps.jev && !this.chatCooling() && jevOwnsPlan(plan.kind, Boolean(facts.offer))) {
+      return this.answerWithJev(message, raw);
+    }
+    if (plan.kind === "understand" && this.deps.readSlots && !this.chatCooling() && worthReading(raw)) {
+      // The parser placed nothing. The model reads this one message, and only validated slots count.
+      try {
+        const read = await this.deps.readSlots(raw);
+        if (read) plan = planTurn({ ...facts, slots: advanceSearch(raw, prior, this.now(), language, read) });
+      } catch (error) {
+        if (!(error instanceof ChatError)) throw error;
+        this.noteChatFailure(error);
       }
     }
-    if (isVagueOpportunityAsk(text)) return this.clarify(message, text);
+    switch (plan.kind) {
+      case "keep":
+        return this.say(message.chatJid, "Nothing was deleted.");
+      case "intake":
+        return this.acceptIntake(message, raw);
+      case "job_link":
+        return this.openJobLink(message, raw);
+      case "check_post":
+        return this.checkPost(message, raw);
+      case "blank":
+        return this.say(message.chatJid, `I didn't catch that. Send ${this.prefix}help.`);
+      case "greet":
+        return this.greet(message, raw);
+      case "still_searching":
+        return this.say(message.chatJid, STILL_SEARCHING);
+      case "moment":
+        return this.momentReply(message, raw, plan.mood);
+      case "search":
+        return this.searchDraft(message, plan.draft, true);
+      case "ask":
+        this.deps.store.saveSearchDraft(message.senderJid, plan.draft, this.now());
+        return this.spoken(message, raw, plan.text);
+      case "menu":
+        this.deps.store.saveSearchDraft(message.senderJid, plan.draft, this.now());
+        return this.say(message.chatJid, plan.text, this.functionPrompt());
+      case "understand":
+        return this.understand(message, raw);
+      default:
+        return assertNever(plan);
+    }
+  }
+
+  private async answerWithJev(message: InboundMessage, raw: string): Promise<Reply[]> {
+    const jev = this.deps.jev;
+    if (!jev || this.chatCooling()) return this.understand(message, raw);
+    const profile = this.deps.store.getProfile(message.senderJid);
+    const saved = this.deps.store.latestSearch(message.senderJid, this.now());
+    try {
+      const result = await runJevTurn({
+        text: raw,
+        userJid: message.senderJid,
+        now: this.now(),
+        country: profile?.basedCountry || profile?.city || "",
+        hasResults: Boolean(saved && saved.listings.length > 0),
+        jev,
+        book: this.specs,
+        search: (request) => this.deps.tinyfish.search(request),
+        fetchImpl: this.pageFetch(),
+        fetchPage: (url) => this.deps.tinyfish.fetchPage(url),
+        expandBoard: (url) => this.expandBoard(url),
+        ...(this.deps.config.xBearerToken ? { xBearerToken: this.deps.config.xBearerToken } : {}),
+        log: (line) => this.deps.log.info(line),
+        allowSearch: () =>
+          this.deps.limiter.check(
+            `search:${message.senderJid}`,
+            this.deps.config.searchesPerWindow,
+            this.deps.config.searchWindowMs,
+            this.now(),
+          ),
+      });
+      return this.renderJev(message, raw, result);
+    } catch (error) {
+      if (!(error instanceof ChatError)) throw error;
+      this.noteChatFailure(error);
+      return this.understand(message, raw);
+    }
+  }
+
+  private chatCooling(): boolean {
+    return this.now() < this.jevPausedUntil;
+  }
+
+  private noteChatFailure(error: ChatError): void {
+    const detail = redactChatError(error.message);
+    if (isQuotaChatError(error)) {
+      this.jevPausedUntil = this.now() + JEV_COOLDOWN_MS;
+      this.deps.log.warn(`Chat quota (${detail}). Skipping the model for 10 minutes.`);
+      return;
+    }
+    this.deps.log.warn(`Chat failed (${detail}). Using the local planner.`);
+  }
+
+  private textFingerprints(message: InboundMessage, command: Command): string[] {
+    const finger = commandFingerprint(command);
+    const ids = this.senders.cluster(message.senderJid, message.aliasJid ?? null);
+    const keys = ids.length > 0 ? ids : [message.senderJid];
+    return keys.map((id) => `${id}|${finger}`);
+  }
+
+  private async renderJev(message: InboundMessage, raw: string, result: JevTurnResult): Promise<Reply[]> {
+    switch (result.kind) {
+      case "ask":
+        return this.say(message.chatJid, result.text, result.prompt);
+      case "chat":
+        return this.chat(message, raw, this.chatRoute(raw), true);
+      case "apply":
+        if (!result.rank) {
+          return this.say(message.chatJid, `Which result? Example: ${this.prefix}apply 1. Nothing is submitted until you reply confirm.`);
+        }
+        return this.apply(message, result.rank);
+      case "confirm":
+        return this.confirm(message);
+      case "cancel":
+        return this.cancel(message);
+      case "reminders":
+        return this.reminders(message, "list");
+      case "page":
+        return this.showSavedPage(message, result.start, result.count);
+      case "results":
+        return this.savePipeline(message, result);
+      case "limited":
+        return result.warn ? this.say(message.chatJid, SEARCH_COOLDOWN) : [];
+      default:
+        return assertNever(result);
+    }
+  }
+
+  private savePipeline(message: InboundMessage, result: Extract<JevTurnResult, { kind: "results" }>): Reply[] {
+    const spec = result.spec;
+    const draft = emptyDraft(this.now());
+    draft.role = spec.titles[0] ?? "";
+    draft.company = spec.company ?? "";
+    draft.location = spec.locations[0] ?? "";
+    draft.remote = spec.workMode === "remote";
+    draft.asked = true;
+    this.deps.store.saveSearchDraft(message.senderJid, draft, this.now());
+    const search = this.deps.store.saveSearch({
+      userJid: message.senderJid,
+      role: draft.role,
+      location: draft.location,
+      query: [draft.role, draft.company, draft.location].filter(Boolean).join(" "),
+      createdAt: this.now(),
+      listings: result.pipeline.listings.map((item) => ({
+        title: item.posting.title,
+        siteName: item.posting.company,
+        url: item.posting.applyUrl,
+        snippet: item.posting.evidence,
+        place: item.posting.location,
+        workplace: item.posting.workMode,
+        commitment: item.posting.employmentType,
+        summary: item.why,
+        postedAt: item.posting.postedAt,
+      })),
+    });
+    const page = search.listings.slice(0, this.specs.shownCount(message.senderJid) || search.listings.length);
+    if (page.length === 0) return this.say(message.chatJid, CATALOG_MISS);
+    const pages = formatListingMessages(page);
+    const lead = resultLead(result.pipeline);
+    const first = pages[0];
+    if (lead && first) pages[0] = `${lead}\n\n${first}`;
+    return this.listingPages(message, pages, false, page);
+  }
+
+  private showSavedPage(message: InboundMessage, start: number, count: number): Reply[] {
+    const search = this.deps.store.latestSearch(message.senderJid, this.now());
+    const page = search?.listings.slice(start, start + count) ?? [];
+    if (page.length === 0) return this.say(message.chatJid, "That's everything I saved from the last search.");
+    return this.listingPages(message, formatListingMessages(page), false, page);
+  }
+
+  private async expandBoard(url: string): Promise<string[]> {
+    const html = await this.deps.tinyfish.fetchPage(url).catch(() => "");
+    const fromHtml = postingLinksFromHtml(html, url);
+    if (fromHtml.length > 0) return fromHtml;
+    const markdown = await this.deps.tinyfish.scrapeListings(url).catch(() => "");
+    return urlsInText(markdown).filter((item) => classifyJobUrl(item) === "posting").slice(0, 8);
+  }
+
+  private chatRoute(text: string): IntentRoute {
+    return {
+      intent: "chat",
+      confidence: 1,
+      source: "rules",
+      needsLlm: true,
+      deleteConfirmed: false,
+      submitConfirmed: false,
+      applyRank: null,
+      language: detectLanguage(text),
+    };
+  }
+
+  private async understand(message: InboundMessage, text: string): Promise<Reply[]> {
     const route = await this.route(text);
-    if (message.isGroup && isSensitiveIntent(route.intent)) return this.runIntent(message, text, route);
-    // Local rules leave a greeting as "chat". A decision label such as help or search
-    // must not skip the model for that unmatched text.
-    const unmatched = routeWithRules(text, this.deps.config.decision.recommendAt).intent === "chat";
-    if (this.deps.chat && (route.needsLlm || route.intent === "chat" || unmatched)) {
-      const spoken = unmatched ? { ...route, intent: "chat" as const, needsLlm: true } : route;
-      return this.chat(message, text, spoken);
+    const understood = planUnderstood(route, {
+      isGroup: message.isGroup,
+      hasChat: Boolean(this.deps.chat),
+      rulesSaidChat: routeWithRules(text, this.deps.config.decision.recommendAt).intent === "chat",
+      askAt: this.deps.config.decision.askAt,
+    });
+    switch (understood.kind) {
+      case "private_intent":
+      case "intent":
+        return this.runIntent(message, text, route);
+      case "chat":
+        return this.chat(message, text, understood.route);
+      case "unknown":
+        return this.say(message.chatJid, `I didn't catch that. Send ${this.prefix}help.`);
+      default:
+        return assertNever(understood);
     }
-    if (route.intent !== "chat" && (route.confidence >= this.deps.config.decision.askAt || !route.needsLlm)) {
-      return this.runIntent(message, text, route);
-    }
-    return this.say(message.chatJid, `I didn't catch that. Send ${this.prefix}help.`);
   }
 
   private momentReply(message: InboundMessage, text: string, mood: "interview" | "celebration"): Reply[] {
@@ -407,15 +776,21 @@ export class KngfshrBot {
     return this.withSticker(message.chatJid, mood, this.spoken(message, text, note));
   }
 
+  /** A greeting keeps the remembered search and says so, instead of asking for every slot again. */
   private greet(message: InboundMessage, text: string): Reply[] {
-    return this.withSticker(
-      message.chatJid,
-      "greeting",
-      this.spoken(message, text, greetingText(detectLanguage(text), this.firstMeeting(message.senderJid))),
-    );
+    const language = detectLanguage(text);
+    const draft = this.deps.store.getSearchDraft(message.senderJid, this.now());
+    const reply = draft && draftIsSpecific(draft)
+      ? welcomeBack(language, filterEcho(mergeSearchQuery(commandFromDraft(draft), null)))
+      : greetingText(language, this.firstMeeting(message.senderJid));
+    return this.withSticker(message.chatJid, "greeting", this.spoken(message, text, reply));
   }
 
-  private clarify(message: InboundMessage, text: string): Reply[] {
+  /** The one clarifying question. Once it was asked, the next vague turn searches what is known. */
+  private clarify(message: InboundMessage, text: string): Promise<Reply[]> | Reply[] {
+    const draft = this.deps.store.getSearchDraft(message.senderJid, this.now()) ?? emptyDraft(this.now());
+    if (draft.asked) return this.searchDraft(message, { ...draft, pending: null, offer: null }, true);
+    this.deps.store.saveSearchDraft(message.senderJid, { ...draft, asked: true, pending: "role" }, this.now());
     return this.spoken(message, text, clarifyOpportunity(detectLanguage(text)));
   }
 
@@ -483,7 +858,7 @@ export class KngfshrBot {
     }
   }
 
-  private async chat(message: InboundMessage, text: string, route: IntentRoute): Promise<Reply[]> {
+  private async chat(message: InboundMessage, text: string, route: IntentRoute, blockSearch = false): Promise<Reply[]> {
     const guide = this.deps.chat;
     if (!guide) return this.say(message.chatJid, `I didn't catch that. Send ${this.prefix}help.`);
     const turn: ChatTurn = {
@@ -496,14 +871,25 @@ export class KngfshrBot {
       allowLinkCheck: this.linkAllowed(message),
       linkReport: await this.prepareLink(message, text),
       utterance: text,
+      quotedText: message.replyTo?.text ?? "",
+      quotedFromBot: message.replyTo ? this.repliesToBot(message, this.botJids) : false,
+      onLateSearch: (late) => this.followLateSearch(message, late),
+      blockSearch,
     };
+    const done = route.intent === "search" ? this.startSearching(message.senderJid) : () => {};
     try {
-      const result = await this.withTyping(message.chatJid, () => guide.reply(message.senderJid, text, turn));
+      const result = await this.withTyping(message.chatJid, () => guide.reply(message.senderJid, text, turn)).finally(done);
       if (result.messages && result.messages.length > 0) {
-        return this.withSticker(message.chatJid, "search", this.listingPages(message, result.messages));
+        return this.withSticker(
+          message.chatJid,
+          "search",
+          this.listingPages(message, result.messages, this.consumeProfileTip(message.senderJid)),
+        );
       }
       if (route.intent === "search" && !result.searched) return this.runIntent(message, text, route);
       if (result.searched) return this.say(message.chatJid, result.text.trim() || CATALOG_MISS);
+      const gated = this.slotGate(message, text, result.text);
+      if (gated) return gated;
       return this.chatReplies(message, result, route);
     } catch (error) {
       const name = error instanceof Error ? error.name : "error";
@@ -514,19 +900,35 @@ export class KngfshrBot {
     }
   }
 
+  /**
+   * Model text cannot ask for search slots or announce a search on its own. With a usable remembered
+   * search, the search runs. Otherwise the one clarifying question is asked, at most once.
+   */
+  private slotGate(message: InboundMessage, text: string, spoken: string): Promise<Reply[]> | Reply[] | null {
+    const announced = announcesSearch(spoken);
+    if (!announced && !asksForSlot(spoken)) return null;
+    const draft = this.deps.store.getSearchDraft(message.senderJid, this.now());
+    if (draft && draftIsSpecific(draft)) return this.searchDraft(message, { ...draft, pending: null, offer: null }, true);
+    return this.clarify(message, text);
+  }
+
   private chatReplies(message: InboundMessage, result: ChatReply, route: IntentRoute): Reply[] {
     const notes = result.privateNotes.filter((note) => note.trim());
     const spoken = result.text.trim();
     const awaiting = this.deps.store.latestByStatus(message.senderJid, "awaiting_confirm");
+    const summary = awaiting ? summaryBind(awaiting.id) : undefined;
     if (message.isGroup && (notes.length > 0 || isSensitiveIntent(route.intent))) {
       const dm = [...notes, spoken].filter(Boolean).join("\n\n");
       if (!dm) return this.say(message.chatJid, "Send me that in a private chat.");
       const prompt = awaiting && notes.some((note) => note.includes("Reply confirm")) ? confirmPrompt() : undefined;
-      return this.privateRoute(message, dm, prompt);
+      return this.bindWhere(this.privateRoute(message, dm, prompt), message.senderJid, prompt ? summary : undefined);
     }
     const replies: Reply[] = notes.map((note) => {
       const reply = { jid: message.senderJid, text: note };
-      if (awaiting && note.includes("Reply confirm")) return this.withPrompt(reply, confirmPrompt());
+      if (awaiting && note.includes("Reply confirm")) {
+        const prompted = this.withPrompt(reply, confirmPrompt());
+        return summary ? { ...prompted, bind: summary } : prompted;
+      }
       return reply;
     });
     if (spoken) replies.push({ jid: message.chatJid, text: spoken });
@@ -573,19 +975,24 @@ export class KngfshrBot {
     );
     if (limited === "silent") return [];
     if (limited === "warn") return this.say(message.chatJid, APPLY_COOLDOWN);
+    const applyUrl = await this.employerApplyUrl(url, hint.company);
+    if (isLinkedInJobUrl(applyUrl)) {
+      this.deps.log.info("Employer apply URL unresolved; LinkedIn login required.");
+      return this.linkedInHandoff(message, applyUrl, listingId, hint);
+    }
     const profile = this.deps.store.getProfile(message.senderJid);
     const prior = this.deps.store.getIntake(message.senderJid);
     if (hasCvOnFile(profile)) {
-      return this.openForm(message, url, listingId || prior?.listingId || "", false);
+      return this.openForm(message, applyUrl, listingId || prior?.listingId || "", false);
     }
     const prompt = this.deps.store.cvPrompt(message.senderJid);
     if (prompt.declined || prompt.prompted) {
-      return this.openForm(message, url, listingId || prior?.listingId || "", true);
+      return this.openForm(message, applyUrl, listingId || prior?.listingId || "", true);
     }
     this.deps.store.markCvPrompt(message.senderJid, { prompted: true });
     this.deps.store.saveIntake({
       userJid: message.senderJid,
-      url,
+      url: applyUrl,
       title: hint.title,
       company: hint.company,
       location: "",
@@ -600,6 +1007,57 @@ export class KngfshrBot {
     return this.deliverApply(message, askForCv({ title: hint.title, company: hint.company }));
   }
 
+  /**
+   * Fetch a LinkedIn or aggregator posting for the employer's own apply URL.
+   * An ATS link is already the employer board, so it is not opened again.
+   */
+  private async employerApplyUrl(url: string, company: string): Promise<string> {
+    if (isLinkedInJobUrl(url)) {
+      const capture = this.deps.browser?.captureApplyUrl?.bind(this.deps.browser);
+      const resolved = await resolveLinkedInApply({
+        url,
+        fetchImpl: this.pageFetch(),
+        ...(capture ? { openOffsite: capture, browser: "any" as const } : {}),
+      });
+      if (!isLinkedInJobUrl(resolved.url) && isApplyUrl(resolved.url)) return resolved.url;
+      return url;
+    }
+    if (linkPreference(url, company) <= 1) return url;
+    const fetched = await readPostingWithFetch(this.deps.tinyfish, url);
+    const next = fetched ? canonicalApplyUrl(fetched.applyUrl) : "";
+    if (!next || !isApplyUrl(next)) return url;
+    if (linkPreference(next, fetched?.company || company) < linkPreference(url, company)) return next;
+    return url;
+  }
+
+  /** Name, email, and phone, then the guided handoff. Steel never opens a LinkedIn login wall. */
+  private async linkedInHandoff(
+    message: InboundMessage,
+    url: string,
+    listingId: string,
+    hint: { title: string; company: string },
+  ): Promise<Reply[]> {
+    const intake: ApplyIntake = {
+      userJid: message.senderJid,
+      url,
+      title: hint.title,
+      company: hint.company,
+      location: "",
+      fields: [
+        { key: "name", label: "name" },
+        { key: "email", label: "email" },
+        { key: "phone", label: "phone" },
+      ],
+      extras: {},
+      eligibilityNote: "",
+      createdAt: this.now(),
+      stage: "fields",
+      cvDeclined: true,
+      listingId,
+    };
+    return this.advanceIntake(message, intake, listingId);
+  }
+
   private async openForm(message: InboundMessage, url: string, listingId: string, cvDeclined: boolean): Promise<Reply[]> {
     return this.withTyping(message.chatJid, () => this.readAndOpenForm(message, url, listingId, cvDeclined));
   }
@@ -611,7 +1069,13 @@ export class KngfshrBot {
     cvDeclined: boolean,
   ): Promise<Reply[]> {
     const fast = await readJobPageFast(url, this.pageFetch());
-    if (fast) return this.finishOpenedForm(message, applicationFromFast(fast), listingId, cvDeclined, url);
+    if (fast && (fast.fields.length > 0 || !boardNeedsFields(url))) {
+      return this.finishOpenedForm(message, applicationFromFast(fast), listingId, cvDeclined, url);
+    }
+    const fetched = await readPostingWithFetch(this.deps.tinyfish, url);
+    if (fetched && !boardNeedsFields(url)) {
+      return this.finishOpenedForm(message, applicationFromPage(fetched), listingId, cvDeclined, url);
+    }
     this.deps.log.info(`Job link fast path missed host=${hostOf(url)}`);
     let form: ApplicationForm;
     try {
@@ -620,8 +1084,10 @@ export class KngfshrBot {
       });
     } catch (error) {
       this.logTinyFish("TinyFish inspect failed", error);
-      const backup = await this.readWithSteel(url);
+      const backup = await this.readWithBrowser(url);
       if (backup) return this.finishOpenedForm(message, backup, listingId, cvDeclined, url);
+      if (fetched) return this.finishOpenedForm(message, applicationFromPage(fetched), listingId, cvDeclined, url);
+      if (fast) return this.finishOpenedForm(message, applicationFromFast(fast), listingId, cvDeclined, url);
       if (error instanceof TinyFishError && error.code === "TIMEOUT") {
         const partial = pageFromPartial(error.partial, url);
         if (partial) saveJobPage(this.deps.store, message.senderJid, partial, this.now());
@@ -632,15 +1098,15 @@ export class KngfshrBot {
     return this.finishOpenedForm(message, form, listingId, cvDeclined, url);
   }
 
-  /** Steel is the backup when a posting is too slow for the fast read and for TinyFish. */
-  private async readWithSteel(url: string): Promise<ApplicationForm | null> {
+  /** A TinyFish browser session is the backup when a posting is too slow for the fast read and the agent. */
+  private async readWithBrowser(url: string): Promise<ApplicationForm | null> {
     try {
       const html = await this.deps.browser?.readPage?.(url);
       if (!html) return null;
       const page = jobPageFromContent(html, url);
       return page ? applicationFromPage(page) : null;
     } catch {
-      this.deps.log.warn("Steel page read failed.");
+      this.deps.log.warn("Browser page read failed.");
       return null;
     }
   }
@@ -651,13 +1117,13 @@ export class KngfshrBot {
     await this.deps.deliverNow?.(this.deliverApply(message, stillReadingText(url, page)));
   }
 
-  private finishOpenedForm(
+  private async finishOpenedForm(
     message: InboundMessage,
     form: ApplicationForm,
     listingId: string,
     cvDeclined: boolean,
     url: string,
-  ): Reply[] {
+  ): Promise<Reply[]> {
     const catalog = pageCatalog(form, this.now());
     const savedId = listingId || saveJobPage(this.deps.store, message.senderJid, form, this.now()).listingId;
     const profile = this.deps.store.getProfile(message.senderJid);
@@ -763,14 +1229,14 @@ export class KngfshrBot {
     return this.advanceIntake(message, nextIntake, listingId);
   }
 
-  private continueIntake(message: InboundMessage): Reply[] | null {
+  private async continueIntake(message: InboundMessage): Promise<Reply[] | null> {
     const intake = this.deps.store.getIntake(message.senderJid);
     if (!intake || intake.stage !== "fields") return null;
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     return this.advanceIntake(message, intake, intake.listingId || search?.listings[0]?.id || "");
   }
 
-  private advanceIntake(message: InboundMessage, intake: ApplyIntake, listingId: string): Reply[] {
+  private async advanceIntake(message: InboundMessage, intake: ApplyIntake, listingId: string): Promise<Reply[]> {
     const profile = this.deps.store.getProfile(message.senderJid);
     const asked = fieldsForIntake(intake);
     const missing = missingFields(profile, asked, intake.extras);
@@ -785,6 +1251,7 @@ export class KngfshrBot {
         ),
       );
     }
+    if (isLinkedInJobUrl(intake.url)) return this.linkedInGuide(message, intake, profile);
     if (!listingId) return this.deliverApply(message, "I couldn't save that job. Send the link again.");
     this.deps.store.saveIntake(intake);
     const application = this.deps.store.createPendingApplication({
@@ -800,11 +1267,77 @@ export class KngfshrBot {
       eligibilityNote: intake.eligibilityNote,
       lines: enteredLines(profile, asked, intake.extras),
     });
-    return this.deliverApply(message, `${preview}\n\nReference: ${application.id.slice(0, 8)}`, confirmPrompt());
+    const brief = this.deps.store.listingBrief(listingId);
+    this.scheduleSavedJob(message.senderJid, {
+      title: brief?.title || intake.title || application.title,
+      company: brief?.siteName || intake.company || application.siteName,
+      url: brief?.url || intake.url || application.url,
+      place: brief?.place || intake.location,
+      deadlineText: brief?.deadline || "",
+      appliedAt: null,
+    });
+    const replies = this.deliverApply(
+      message,
+      `${preview}\n\nReference: ${application.id.slice(0, 8)}`,
+      confirmPrompt(),
+      summaryBind(application.id),
+    );
+    const pinTarget = message.isGroup ? message.senderJid : message.chatJid;
+    const pin = await this.locationReply(pinTarget, message.senderJid, {
+      title: brief?.title || intake.title || application.title,
+      siteName: brief?.siteName || intake.company || application.siteName,
+      url: brief?.url || intake.url || application.url,
+      place: brief?.place || intake.location,
+      workplace: brief?.workplace || "",
+    });
+    return [...replies, ...(pin ? [pin] : []), ...this.reminderCardReplies(message.senderJid)];
   }
 
-  private deliverApply(message: InboundMessage, text: string, prompt?: ReplyPrompt): Reply[] {
-    return this.privateRoute(message, text, prompt);
+  /** Easy Apply opens a live sign-in page. The student signs in. The password is never stored. */
+  private async linkedInGuide(message: InboundMessage, intake: ApplyIntake, profile: Profile): Promise<Reply[]> {
+    const opened = await this.openLiveSignIn(intake.url);
+    if (opened) {
+      const savedId = intake.listingId || this.deps.store.latestSearch(message.senderJid, this.now())?.listings[0]?.id || "";
+      if (savedId) {
+        const application = this.deps.store.createPendingApplication({
+          userJid: message.senderJid,
+          listingId: savedId,
+          now: this.now(),
+          expiresAt: this.now() + this.deps.config.confirmTtlMs,
+        });
+        this.deps.store.enqueueApply(application.id, message.senderJid, this.now(), intake.extras, false);
+        this.deps.store.markApplyStarted(application.id, "browser", this.now(), true);
+        this.deps.store.markApplication(application.id, "running", "Waiting for you to sign in.", this.now(), storedSignInWait(opened.sessionId));
+        this.holdRun(application);
+        this.deps.store.clearIntake(message.senderJid);
+        return this.deliverApply(message, signInMessage(intake.title || application.title, opened.liveUrl));
+      }
+    }
+    this.deps.store.clearIntake(message.senderJid);
+    const file = profile.cvToken ? this.deps.vault.fileFor(profile.cvToken) : null;
+    const reason = await linkedInHandoffReason(intake.url, this.pageFetch());
+    const text = this.withTries(
+      message.senderJid,
+      guidedApplyMessage(intake.title || "this job", intake.url, profile, intake.extras, Boolean(file), reason),
+    );
+    const replies = this.deliverApply(message, text);
+    const first = replies[0];
+    if (!file || !first || first.jid.endsWith("@g.us")) return replies;
+    return [
+      {
+        ...first,
+        documentPath: file.path,
+        documentName: profile.cvFileName || "cv.pdf",
+        documentMime: file.mime,
+      },
+      ...replies.slice(1),
+    ];
+  }
+
+  private deliverApply(message: InboundMessage, text: string, prompt?: ReplyPrompt, bind?: ReplyBind): Reply[] {
+    const replies = this.privateRoute(message, text, prompt);
+    const target = message.isGroup ? message.senderJid : message.chatJid;
+    return this.bindWhere(replies, target, bind);
   }
 
   private async prepareLink(message: InboundMessage, text: string): Promise<string | undefined> {
@@ -849,67 +1382,131 @@ export class KngfshrBot {
     return this.say(message.chatJid, helpText(audience, this.prefix), helpPrompt(audience));
   }
 
-  private async jobs(message: InboundMessage, command: JobsCommand): Promise<Reply[]> {
-    const savedFilters = this.deps.store.getChatFilters(message.senderJid, this.now());
-    const query = {
-      role: command.role,
-      location: command.location || savedFilters?.location || "",
-      type: command.opportunityType ?? savedFilters?.type ?? null,
-      country: command.country ?? (savedFilters?.country || null),
-      level: command.level ?? savedFilters?.level ?? null,
-      remoteOnly: command.remoteOnly || (!command.location && Boolean(savedFilters?.remote)),
-      company: command.company,
-      programme: command.programme,
-    };
-    if (!query.role && !query.location && !query.type && !query.country && !query.level && !query.remoteOnly && !query.company && !query.programme) {
-      return this.say(message.chatJid, jobsUsage(this.prefix), filterPrompt());
+  private reminders(message: InboundMessage, action: "list" | "off" | "done" | "later"): Reply[] {
+    switch (action) {
+      case "list":
+        return this.privateRoute(message, reminderList(this.deps.store.listReminders(message.senderJid), this.prefix));
+      case "off": {
+        const count = this.deps.store.cancelReminders(message.senderJid);
+        const text = count > 0 ? `Cancelled ${count} reminder${count === 1 ? "" : "s"}.` : "No reminders were waiting.";
+        return this.privateRoute(message, text);
+      }
+      case "done":
+        return this.privateRoute(message, "Marked done.");
+      case "later": {
+        const snoozed = this.deps.store.snoozeLatest(message.senderJid, this.now(), this.zoneFor(message.senderJid));
+        if (!snoozed) return this.privateRoute(message, "Nothing to snooze.");
+        const when = formatReminderWhen(snoozed.fireAt, snoozed.timeZone);
+        return [...this.privateRoute(message, `I'll remind you again ${when}.`), ...this.reminderCardReplies(message.senderJid)];
+      }
+      default:
+        return assertNever(action);
     }
-    if (query.role.length > 120 || query.location.length > 80) {
-      return this.say(message.chatJid, "Keep the role under 120 characters and the location under 80.");
-    }
-    const limited = this.deps.limiter.check(
-      `search:${message.senderJid}`,
-      this.deps.config.searchesPerWindow,
-      this.deps.config.searchWindowMs,
-      this.now(),
-    );
-    if (limited === "silent") return [];
-    if (limited === "warn") return this.say(message.chatJid, SEARCH_COOLDOWN);
+  }
 
-    const profile = this.deps.store.getProfile(message.senderJid);
-    const found = await this.withTyping(message.chatJid, () =>
-      findRankedListings({
+  private setPolls(message: InboundMessage, enabled: boolean): Reply[] {
+    this.deps.store.setChatPolls(message.chatJid, enabled, this.now());
+    if (!enabled) return this.say(message.chatJid, "Polls are off in this chat. Reply with a number.");
+    if (!this.deps.config.polls) {
+      return this.say(message.chatJid, "Polls stay off while POLLS is off. Reply with a number.");
+    }
+    return this.say(message.chatJid, "Polls are on in this chat. You can still reply with a number.");
+  }
+
+  private functionPrompt(): ReplyPrompt {
+    return {
+      kind: "list",
+      allowPoll: true,
+      title: "Function",
+      buttonText: "Functions",
+      footer: "Reply with a number.",
+      sections: [
+        {
+          title: "Functions",
+          choices: FUNCTION_OPTIONS.map((option) => ({ id: option.role, label: option.label })),
+        },
+      ],
+    };
+  }
+
+  private async jobs(message: InboundMessage, command: JobsCommand): Promise<Reply[]> {
+    const draft = applyJobsCommand(this.deps.store.getSearchDraft(message.senderJid, this.now()), command, this.now());
+    return this.searchDraft(message, draft, true);
+  }
+
+  private async searchDraft(message: InboundMessage, draft: SearchDraft, offerFilters = false): Promise<Reply[]> {
+    const done = this.startSearching(message.senderJid);
+    const outcome = await this.withTyping(message.chatJid, () =>
+      runStudentSearch({
         store: this.deps.store,
         ranker: this.deps.ranker,
         tinyfish: this.deps.tinyfish,
-        query,
-        student: signalsFromProfile(profile),
+        limiter: this.deps.limiter,
+        config: this.deps.config,
+        userJid: message.senderJid,
+        draft,
         now: this.now(),
+        log: this.deps.log,
+        fetchImpl: this.pageFetch(),
+        openOffsite: (url) => this.deps.browser?.captureApplyUrl?.(url) ?? Promise.resolve(null),
       }),
-    );
-    if (found.ranked.length === 0) return this.say(message.chatJid, found.miss ?? (found.catalogEmpty ? CATALOG_EMPTY : CATALOG_MISS));
-    const ranked = found.ranked;
-    const saved = this.deps.store.saveSearch({
-      userJid: message.senderJid,
-      role: command.role,
-      location: command.location,
-      query: [command.role, command.location, command.opportunityType ?? "", command.country ?? "", command.level ?? ""]
-        .filter(Boolean)
-        .join(" "),
-      createdAt: this.now(),
-      listings: ranked.map((hit) => ({
-        title: hit.listing.title,
-        siteName: hit.listing.organisation,
-        url: hit.listing.url,
-        ...listingFacts(hit.listing),
-        snippet: [hit.listing.snippet, hit.reasons.join(" · ")].filter(Boolean).join(" — ").slice(0, 240),
-      })),
+    ).catch((error: unknown) => {
+      done();
+      throw error;
     });
-    return this.withSticker(
-      message.chatJid,
-      "search",
-      this.listingPages(message, formatListingMessages(saved.listings), !profile?.field),
-    );
+    if (outcome.kind === "slow") {
+      this.followLateSearch(message, outcome.late, done);
+      return this.say(message.chatJid, SEARCH_SLOW);
+    }
+    done();
+    switch (outcome.kind) {
+      case "blank":
+        return offerFilters
+          ? this.say(message.chatJid, jobsUsage(this.prefix), filterPrompt())
+          : this.say(message.chatJid, noMatchMessage(outcome.query));
+      case "too_long":
+        return this.say(message.chatJid, "Keep the role under 120 characters and the location under 80.");
+      case "limited":
+        return this.say(message.chatJid, SEARCH_COOLDOWN);
+      case "miss":
+        return this.say(message.chatJid, outcome.text, offerPrompt(outcome.options));
+      case "found":
+        return this.withSticker(message.chatJid, "search", this.listingPages(message, outcome.pages, this.consumeProfileTip(message.senderJid)));
+      default:
+        return assertNever(outcome);
+    }
+  }
+
+  /** Marks a search as running. The returned function ends it, once. */
+  private startSearching(userJid: string): () => void {
+    this.searching.set(userJid, (this.searching.get(userJid) ?? 0) + 1);
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      const left = (this.searching.get(userJid) ?? 1) - 1;
+      if (left > 0) this.searching.set(userJid, left);
+      else this.searching.delete(userJid);
+    };
+  }
+
+  private followLateSearch(message: InboundMessage, late: Promise<SettledSearch>, done: () => void = this.startSearching(message.senderJid)): void {
+    void late
+      .finally(done)
+      .then(async (outcome) => {
+        switch (outcome.kind) {
+          case "miss":
+            return this.deps.deliverNow?.(this.say(message.chatJid, outcome.text, offerPrompt(outcome.options)));
+          case "found":
+            return this.deps.deliverNow?.(this.listingPages(message, outcome.pages, false));
+          default:
+            return assertNever(outcome);
+        }
+      })
+      .catch((error: unknown) => {
+        const detail = error instanceof Error ? error.message : "failed";
+        this.deps.log.error(`Late search delivery failed: ${detail.slice(0, 200)}`);
+      });
   }
 
   private results(message: InboundMessage): Reply[] {
@@ -918,29 +1515,34 @@ export class KngfshrBot {
     return this.listingPages(message, formatListingMessages(search.listings), false);
   }
 
+  private consumeProfileTip(userJid: string): boolean {
+    return takeProfileTip(this.deps.store, userJid, this.now());
+  }
+
   /** Sends the code-rendered list. The last page carries every apply number. */
-  private listingPages(message: InboundMessage, pages: readonly string[], hint = false): Reply[] {
+  private listingPages(message: InboundMessage, pages: readonly string[], hint = false, promptListings?: readonly Listing[]): Reply[] {
     const ready = pages.map((page) => page);
     if (ready.length === 0) return this.say(message.chatJid, CATALOG_MISS);
     if (hint) {
       const last = ready.length - 1;
       const page = ready[last];
-      if (page?.endsWith(APPLY_BY_NUMBER)) {
+      if (page?.endsWith(APPLY_BY_NUMBER) && !page.includes(RANKING_HINT)) {
         ready[last] = `${page.slice(0, -APPLY_BY_NUMBER.length).trimEnd()}\n\n${RANKING_HINT}\n\n${APPLY_BY_NUMBER}`;
+        this.deps.store.appendChat(message.senderJid, message.text.trim().slice(0, 200), RANKING_HINT, this.now());
       }
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
-    const prompt = search && search.listings.length > 0 ? resultsPrompt(search.listings) : undefined;
+    const promptRows = promptListings ?? search?.listings ?? [];
+    const founders = promptRows.filter((listing) => isStartupResult(listing)).slice(0, 3);
+    const prompt = promptRows.length > 0 ? resultsPrompt(promptRows, founders) : undefined;
     const listed = ready.map((text, index) => {
       if (index === ready.length - 1 && prompt) return this.say(message.chatJid, text, prompt)[0] ?? { jid: message.chatJid, text };
       return { jid: message.chatJid, text };
     });
-    const cards = previewCards(search?.listings ?? []).map((card) => ({
-      jid: message.chatJid,
-      text: card.text,
-      previewUrl: card.url,
-    }));
-    return [...listed, ...cards];
+    const preview = firstHttpUrl(listed[0]?.text ?? "");
+    if (preview && listed[0]) listed[0] = { ...listed[0], previewUrl: preview };
+    const bind: ReplyBind | undefined = search ? { kind: "results", searchId: search.id, applicationId: "" } : undefined;
+    return this.bindWhere(listed, message.chatJid, bind);
   }
 
   private showProfile(message: InboundMessage): Reply[] {
@@ -954,7 +1556,7 @@ export class KngfshrBot {
     return this.privateRoute(message, profileSummary(profile));
   }
 
-  private setProfile(message: InboundMessage, fields: ProfileDraft): Reply[] {
+  private async setProfile(message: InboundMessage, fields: ProfileDraft): Promise<Reply[]> {
     if (message.isGroup) {
       return this.privateRoute(
         message,
@@ -980,7 +1582,7 @@ export class KngfshrBot {
     if (intake?.stage === "cv_review") {
       return this.say(message.chatJid, `${profileSaved(profile, this.prefix)}\n\nReply ok to continue this application.`);
     }
-    const next = this.continueIntake(message);
+    const next = await this.continueIntake(message);
     if (next) return next;
     const saved = this.say(message.chatJid, profileSaved(profile, this.prefix));
     return existing ? saved : this.withSticker(message.chatJid, "greeting", saved);
@@ -999,6 +1601,48 @@ export class KngfshrBot {
     return this.beginApplication(message, listing.url, listing.id, { title: listing.title, company: listing.siteName });
   }
 
+  private async applyFromSearch(message: InboundMessage, searchId: string, rank: number): Promise<Reply[]> {
+    const search = this.deps.store.searchById(searchId, this.now());
+    if (!search || search.listings.length === 0) {
+      return this.say(message.chatJid, `That list expired. Send ${this.prefix}jobs again.`);
+    }
+    if (!rank) {
+      return this.say(
+        message.chatJid,
+        "Which number on that list? Reply with the number, like 2. Nothing is submitted until you confirm.",
+      );
+    }
+    const listing = search.listings.find((item) => item.rank === rank);
+    if (!listing) return this.say(message.chatJid, `I don't have a result numbered ${rank} on that list.`);
+    return this.beginApplication(message, listing.url, listing.id, { title: listing.title, company: listing.siteName });
+  }
+
+  private async jobDetails(message: InboundMessage, searchId: string, rank: number): Promise<Reply[]> {
+    const search = this.deps.store.searchById(searchId, this.now());
+    if (!search || search.listings.length === 0) {
+      return this.say(message.chatJid, `That list expired. Send ${this.prefix}jobs again.`);
+    }
+    if (!rank) {
+      return this.say(message.chatJid, "Which job on that list? Reply more details and the number, like more details 2.");
+    }
+    const listing = search.listings.find((item) => item.rank === rank);
+    if (!listing) return this.say(message.chatJid, `I don't have a result numbered ${rank} on that list.`);
+    this.scheduleSavedJob(message.senderJid, {
+      title: listing.title,
+      company: listing.siteName,
+      url: listing.url,
+      place: listing.place,
+      deadlineText: listing.deadline,
+      appliedAt: null,
+    });
+    const cards = this.reminderCardReplies(message.senderJid);
+    let text = formatJobDetails(listing);
+    if (message.isGroup && cards.length > 0) text = `${text}\nI sent a calendar card in our private chat.`;
+    const replies = this.say(message.chatJid, text);
+    const pin = await this.locationReply(message.chatJid, message.senderJid, listing);
+    return [...replies, ...(pin ? [pin] : []), ...cards];
+  }
+
   private filters(message: InboundMessage, command: Extract<Command, { type: "filters" }>): Reply[] {
     const current = this.deps.store.getChatFilters(message.senderJid, this.now());
     if (command.show) return this.say(message.chatJid, filtersText(current, this.prefix));
@@ -1013,22 +1657,47 @@ export class KngfshrBot {
     return this.say(message.chatJid, filtersText(next, this.prefix));
   }
 
-  private async confirm(message: InboundMessage): Promise<Reply[]> {
+  private async confirm(message: InboundMessage, applicationId?: string): Promise<Reply[]> {
     if (message.isGroup) {
       return this.privateRoute(message, "Reply confirm in this private chat. I won't submit from the group, and nothing was sent.");
     }
-    const pending = this.deps.store.takePending(message.senderJid, this.now());
+    let pendingUser = message.senderJid;
+    if (applicationId) {
+      const held = await this.quotedConfirm(message, applicationId);
+      if (held !== "ready") return held;
+      pendingUser = this.deps.store.getApplication(applicationId)?.userJid || message.senderJid;
+    } else {
+      const signing = this.deps.store.latestByStatus(message.senderJid, "running");
+      if (signing?.runId && isSignInWait(signing.runId)) {
+        return this.say(message.chatJid, "Sign in on that link first, then reply done. Nothing was submitted.");
+      }
+      if (signing && isSignInReady(signing.runId)) return this.submitSignIn(message, signing);
+      if (signing?.runId && isHeldFill(signing.runId)) return this.submitHeldFill(message, signing);
+      if (signing?.runId && isHeldQuestion(signing.runId)) {
+        return this.say(message.chatJid, "Answer the question I just asked first. Nothing was submitted.");
+      }
+    }
+    const pending = this.deps.store.takePending(pendingUser, this.now());
     if (pending.kind === "none") {
       return this.say(message.chatJid, `Nothing is waiting for confirm. Use ${this.prefix}apply <number> first.`);
     }
     if (pending.kind === "expired") return this.say(message.chatJid, "That preview expired. Nothing was submitted.");
-    const profile = this.deps.store.getProfile(message.senderJid);
+    const profile = this.deps.store.getProfile(pending.application.userJid);
     if (!profile) {
       this.deps.store.markApplication(pending.application.id, "failed", "Profile was missing.", this.now());
       return this.say(message.chatJid, profileInstructions(this.prefix));
     }
     const application = pending.application;
     const intake = this.deps.store.getIntake(message.senderJid);
+    const asked = intake ? fieldsForIntake(intake) : [];
+    const missing = intake ? missingFields(profile, asked, intake.extras) : [];
+    if (intake && missing.length > 0) {
+      this.deps.store.saveIntake(intake);
+      return this.deliverApply(
+        message,
+        askForFields({ title: intake?.title || application.title, company: intake?.company || application.siteName }, missing, intake?.eligibilityNote ?? ""),
+      );
+    }
     this.deps.store.setApplicationSource(application.id, message.id, message.chatJid);
     const result = await beginQueuedApplication({
       store: this.deps.store,
@@ -1071,6 +1740,19 @@ export class KngfshrBot {
     }
     if (pending.kind === "expired") return this.say(message.chatJid, "That preview expired. Nothing was submitted.");
     const running = this.deps.store.latestByStatus(message.senderJid, "running");
+    if (running?.runId && (isHeldFill(running.runId) || isHeldQuestion(running.runId))) {
+      const sessionId = heldSessionId(running.runId);
+      return this.finishCancelled(message, running, "Cancelled. Nothing was submitted.", async () => {
+        await this.deps.browser?.cancelApplication(sessionId);
+        await this.deps.browser?.closeSignIn?.(sessionId);
+      });
+    }
+    if (running?.runId && (isSignInWait(running.runId) || isSignInReady(running.runId))) {
+      const sessionId = signInSessionId(running.runId);
+      return this.finishCancelled(message, running, "Cancelled. Nothing was submitted.", async () => {
+        await this.deps.browser?.closeSignIn?.(sessionId);
+      });
+    }
     const ticket = running ? this.deps.store.applyTicket(running.id) : null;
     if (running && ticket && ticket.startedAt === null) {
       this.deps.store.finishApply(running.id);
@@ -1081,38 +1763,110 @@ export class KngfshrBot {
     }
     if (running?.runId) {
       if (isBrowserRun(running.runId)) {
-        try {
-          await this.deps.browser?.cancelApplication(browserRunId(running.runId));
-        } catch (error) {
-          this.deps.log.warn(`Browser cancel failed (${error instanceof Error ? error.name : "error"}).`);
-        }
-        this.releaseRun(running.id);
-        this.deps.store.finishApply(running.id);
-        this.deps.store.markApplication(running.id, "cancelled", "Cancelled while submitting.", this.now());
-        const text = this.withTries(message.senderJid, "I stopped that submission.");
-        return message.isGroup ? this.privateRoute(message, text) : this.say(message.chatJid, text);
+        const sessionId = browserRunId(running.runId);
+        return this.finishCancelled(message, running, "I stopped that submission.", async () => {
+          await this.deps.browser?.cancelApplication(sessionId);
+        });
       }
-      try {
-        await this.deps.tinyfish.cancelRun(running.runId);
-      } catch (error) {
-        const code = error instanceof TinyFishError ? error.code : "error";
-        this.deps.log.warn(`Cancel failed (${code}).`);
-        return this.say(message.chatJid, "I couldn't reach TinyFish to stop that submission. I'll message you when it finishes.");
+      if (isNeedAnswers(running.runId)) {
+        return this.finishCancelled(message, running, "Cancelled. Nothing was submitted.", async () => {});
       }
-      this.releaseRun(running.id);
-      this.deps.store.finishApply(running.id);
-      this.deps.store.markApplication(running.id, "cancelled", "Cancelled while submitting.", this.now());
-      const text = this.withTries(message.senderJid, "I asked TinyFish to stop that submission.");
-      return message.isGroup
-        ? this.privateRoute(message, text)
-        : this.say(message.chatJid, text);
+      const runId = running.runId;
+      return this.finishCancelled(message, running, "I asked TinyFish to stop that submission.", async () => {
+        await this.deps.tinyfish.cancelRun(runId);
+      });
     }
     const intake = this.deps.store.getIntake(message.senderJid);
     if (intake && (intake.stage === "need_cv" || intake.stage === "cv_review")) {
       this.deps.store.clearIntake(message.senderJid);
       return this.say(message.chatJid, "Cancelled. Nothing was submitted.");
     }
+    const dropped = this.dropOutreach(message.senderJid);
+    if (dropped) return this.privateRoute(message, dropped);
     return this.say(message.chatJid, "Nothing is waiting to be cancelled.");
+  }
+
+  private async founder(message: InboundMessage, rank: number): Promise<Reply[]> {
+    const outreach = this.deps.outreach;
+    if (!outreach) return this.privateRoute(message, "Founder email isn't available on this server.");
+    const search = this.deps.store.latestSearch(message.senderJid, this.now());
+    const listing = search?.listings.find((item) => item.rank === rank);
+    if (!listing) return this.say(message.chatJid, "I don't have that result. Send !results and try again.");
+    if (!isStartupResult(listing)) return this.say(message.chatJid, "That result isn't a startup I can email a founder for.");
+    const shown = prepareFounderDraft({
+      repo: outreach.repo,
+      contactsPath: outreach.contactsPath,
+      userJid: message.senderJid,
+      now: this.now(),
+      profile: this.deps.store.getProfile(message.senderJid),
+      listing,
+    });
+    return this.privateRoute(message, shown.text, shown.prompt);
+  }
+
+  private async outreach(message: InboundMessage, action: "summary" | "send" | "edit" | "shorter" | "cancel"): Promise<Reply[]> {
+    const outreach = this.deps.outreach;
+    if (!outreach) return this.say(message.chatJid, "Founder email isn't available on this server.");
+    const result = await actOnOutreach({
+      repo: outreach.repo,
+      mailer: this.outreachMailer(),
+      userJid: message.senderJid,
+      now: this.now(),
+      action,
+    });
+    return action === "summary" ? this.say(message.chatJid, result.text) : this.privateRoute(message, result.text, result.prompt);
+  }
+
+  private outreachEdit(message: InboundMessage, raw: string): Reply[] | null {
+    const outreach = this.deps.outreach;
+    if (!outreach) return null;
+    const replaced = replaceDraftBody({ repo: outreach.repo, userJid: message.senderJid, now: this.now(), body: raw });
+    if (!replaced) return null;
+    return this.privateRoute(message, replaced.text, replaced.prompt);
+  }
+
+  private dropOutreach(userJid: string): string | null {
+    const outreach = this.deps.outreach;
+    if (!outreach) return null;
+    const draft = outreach.repo.getDraft(userJid);
+    const stopped = outreach.repo.cancelOpen(userJid, this.now());
+    if (!draft && stopped === 0) return null;
+    outreach.repo.clearDraft(userJid);
+    return "Cancelled. Nothing was sent, and I won't follow up.";
+  }
+
+  private async outreachTick(): Promise<Reply[]> {
+    const outreach = this.deps.outreach;
+    if (!outreach) return [];
+    try {
+      const notes = await tickOutreach({ repo: outreach.repo, mailer: this.outreachMailer(), now: this.now() });
+      return notes.map((note) => ({ jid: note.jid, text: note.text }));
+    } catch (error) {
+      this.deps.log.warn(`Founder follow-up check failed (${error instanceof Error ? error.name : "error"}).`);
+      return [];
+    }
+  }
+
+  private outreachMailer(): OutreachMailer {
+    const outreach = this.deps.outreach;
+    if (!outreach) {
+      return {
+        connected: () => false,
+        connectUrl: () => "",
+        ownEmail: () => "",
+        send: () => Promise.resolve(null),
+        threadMessages: () => Promise.resolve([]),
+      };
+    }
+    return (
+      outreach.mailer ??
+      gmailMailer({
+        config: this.deps.config,
+        repo: outreach.repo,
+        fetchImpl: this.deps.fetchImpl ?? fetch,
+        now: () => this.now(),
+      })
+    );
   }
 
   private status(message: InboundMessage, applicationId?: string): Reply[] {
@@ -1224,14 +1978,14 @@ export class KngfshrBot {
     }
   }
 
-  private cvStoredReply(message: InboundMessage, profile: Profile, extracted: CvFields, readable: boolean, replaced: boolean): Reply[] {
+  private async cvStoredReply(message: InboundMessage, profile: Profile, extracted: CvFields, readable: boolean, replaced: boolean): Promise<Reply[]> {
     const intake = this.deps.store.getIntake(message.senderJid);
     const summary = readable ? cvSavedMessage(profile, this.prefix, replaced, extracted) : cvUnreadable(this.prefix, replaced);
     if (intake && (intake.stage === "need_cv" || intake.stage === "cv_review")) {
       this.deps.store.saveIntake({ ...intake, stage: "cv_review" });
       return this.say(message.chatJid, `${summary}\n\nReply ok to continue this application.`);
     }
-    const next = this.continueIntake(message);
+    const next = await this.continueIntake(message);
     if (next) return next;
     return this.say(message.chatJid, summary);
   }
@@ -1255,7 +2009,7 @@ export class KngfshrBot {
       if (!isDecisionAuthError(error)) {
         this.deps.log.warn(`Decision classify failed for ${redactJid(message.senderJid)}.`);
       }
-      return this.say(message.chatJid, `I couldn't classify that post. Search the catalog with ${this.prefix}jobs.`);
+      return this.say(message.chatJid, `I couldn't classify that post. Search openings with ${this.prefix}jobs.`);
     }
   }
 
@@ -1330,11 +2084,18 @@ export class KngfshrBot {
       this.holdRun(application);
       return null;
     }
+    if (outcome.kind === "ready") return this.pauseForConfirm(application, snapshot, now, provider);
+    if (outcome.kind === "ask") return this.pauseForQuestion(application, outcome, snapshot, now);
+    if (outcome.kind === "needs") return this.pauseForMissing(application, outcome.labels, snapshot, now);
     this.releaseRun(application.id);
-    const blocked = this.blockerReply(application, snapshot, now);
-    if (blocked) {
+    const wall = await this.loginWall(application, snapshot, now);
+    if (wall?.kind === "signin") {
+      this.holdRun(application);
+      return wall.reply;
+    }
+    if (wall?.kind === "handoff") {
       this.deps.store.finishApply(application.id);
-      return blocked;
+      return wall.reply;
     }
     if (outcome.status === "failed") {
       const ticket = this.deps.store.applyTicket(application.id);
@@ -1352,9 +2113,259 @@ export class KngfshrBot {
     }
     if (outcome.status === "submitted") return this.finishConfirmed(application, snapshot, now, provider);
     this.deps.store.finishApply(application.id);
-    if (outcome.status === "failed") this.deps.store.recordApplyOutcome(provider, false, now);
+    if (outcome.status === "failed") {
+      this.deps.store.recordApplyOutcome(provider, false, now);
+      this.deps.store.noteApplyUse(application.userJid, application.id, now);
+      const reply = this.recordOutcome(application, outcome, now);
+      return this.stopReply(application, reply.text, snapshot, now);
+    }
     const reply = this.recordOutcome(application, outcome, now);
     return { ...reply, text: this.withTries(application.userJid, reply.text, now) };
+  }
+
+  private async pauseForConfirm(
+    application: { id: string; userJid: string; title: string; url: string; siteName?: string; runId: string | null },
+    snapshot: RunSnapshot,
+    now: number,
+    provider: "tinyfish" | "browser",
+  ): Promise<Reply> {
+    const stored = application.runId ?? snapshot.runId;
+    const sessionId = provider === "browser" && isBrowserRun(stored) ? browserRunId(stored) : stored;
+    this.deps.store.markApplication(application.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
+    this.holdRun(application);
+    const profile = this.deps.store.getProfile(application.userJid);
+    const text = profile
+      ? this.signInPreview(
+          { title: application.title, url: application.url, siteName: application.siteName ?? "" },
+          profile,
+        )
+      : `I've filled ${application.title}. Reply confirm to submit, or cancel. Nothing is submitted until you do.`;
+    return this.confirmShot(application, text, now, sessionId);
+  }
+
+  /** One message for every missing answer. The same application continues after the reply. */
+  private async pauseForMissing(
+    application: { id: string; userJid: string; title: string; url: string },
+    labels: readonly string[],
+    snapshot: RunSnapshot,
+    now: number,
+  ): Promise<Reply> {
+    const profile = this.deps.store.getProfile(application.userJid);
+    const needed = labels.filter((label) => labelStillMissing(label, profile));
+    if (needed.length === 0) {
+      const summary = "The form still needs answers I don't have.";
+      this.deps.store.finishApply(application.id);
+      this.deps.store.noteApplyUse(application.userJid, application.id, now);
+      this.deps.store.markApplication(application.id, "failed", summary, now);
+      return this.stopReply(application, summary, snapshot, now);
+    }
+    this.deps.store.noteApplyUse(application.userJid, application.id, now);
+    this.deps.store.markApplication(application.id, "running", `need:${needed.join("|")}`, now, storedNeedAnswers());
+    this.holdRun(application);
+    const text = askMissingFields(application.title, needed);
+    return this.stopReply(application, text, snapshot, now);
+  }
+
+  private pauseForQuestion(
+    application: { id: string; userJid: string; title: string; runId: string | null },
+    outcome: Extract<RunOutcome, { kind: "ask" }>,
+    snapshot: RunSnapshot,
+    now: number,
+  ): Reply {
+    const stored = application.runId ?? snapshot.runId;
+    const sessionId = isBrowserRun(stored) ? browserRunId(stored) : heldSessionId(stored) || stored;
+    this.deps.store.markApplication(application.id, "running", `ask:${outcome.label}`, now, storedHeldQuestion(sessionId));
+    this.holdRun(application);
+    return this.questionReply(application, outcome.label, outcome.options, now);
+  }
+
+  private askHeld(
+    application: { id: string; userJid: string; title: string },
+    sessionId: string,
+    now: number,
+  ): Reply {
+    const ask = this.deps.browser?.pendingAsk?.(sessionId);
+    if (!ask) {
+      return {
+        jid: application.userJid,
+        text: this.withTries(application.userJid, stepFailureText("screening", "I lost the question on that form."), now),
+      };
+    }
+    this.deps.store.markApplication(application.id, "running", `ask:${ask.label}`, now, storedHeldQuestion(sessionId));
+    this.holdRun(application);
+    return this.questionReply(application, ask.label, ask.options, now);
+  }
+
+  private questionReply(
+    application: { userJid: string; title: string },
+    label: string,
+    options: readonly string[],
+    now: number,
+  ): Reply {
+    const prompt = options.length > 0 ? questionPrompt(label, options) : undefined;
+    return {
+      jid: application.userJid,
+      text: this.withTries(application.userJid, screeningQuestion(application.title, label), now),
+      ...(prompt ? { prompt } : {}),
+    };
+  }
+
+  private async confirmShot(
+    application: { id: string; userJid: string; title: string },
+    text: string,
+    now: number,
+    sessionId: string,
+  ): Promise<Reply> {
+    let imagePath = "";
+    try {
+      const bytes = await this.deps.browser?.confirmationImage?.(sessionId);
+      if (bytes && isImage(bytes)) imagePath = saveProof(this.deps.config.proofDir, `${application.id}-preview`, bytes) ?? "";
+    } catch {
+      this.deps.log.warn("Preview screenshot failed.");
+    }
+    const profile = this.deps.store.getProfile(application.userJid);
+    const proof = filledProofText(profile ? profileFilledLines(profile) : [], Boolean(imagePath));
+    return {
+      jid: application.userJid,
+      text: this.withTries(application.userJid, `${text}\n\n${proof}`, now),
+      prompt: confirmPrompt(),
+      bind: summaryBind(application.id),
+      ...(imagePath ? { imagePath, imageCaption: `Filled, not submitted\n${application.title}` } : {}),
+    };
+  }
+
+  private async submitHeldFill(
+    message: InboundMessage,
+    application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceMessageId: string; sourceChatJid: string },
+  ): Promise<Reply[]> {
+    if (application.userJid !== message.senderJid) {
+      return this.say(message.chatJid, "That confirmation isn't yours. Nothing was submitted.");
+    }
+    const now = this.now();
+    const sessionId = heldSessionId(application.runId ?? "");
+    const snapshot = sessionId ? await this.deps.browser?.submitFilled?.(sessionId) : null;
+    const parsed = snapshot ? readApplicationResult(snapshot.result) : null;
+    if (!snapshot || parsed?.submitted !== true) {
+      const detail = snapshot?.errorMessage || parsed?.notes || "The site did not accept the application.";
+      const text = stepFailureText(parsed?.step || "submit", detail);
+      this.releaseRun(application.id);
+      this.deps.store.finishApply(application.id);
+      this.deps.store.markApplication(application.id, "failed", text, now);
+      return this.say(message.chatJid, this.withTries(message.senderJid, text, now));
+    }
+    this.deps.store.markApplication(application.id, "running", "Submitting.", now, storedBrowserRun(sessionId));
+    const finished = await this.finishConfirmed(
+      application,
+      { ...snapshot, runId: storedBrowserRun(sessionId) },
+      now,
+      "browser",
+    );
+    return [finished, ...this.reminderCardReplies(application.userJid)];
+  }
+
+  private async pollHeld(
+    application: { id: string; userJid: string; title: string; runId: string | null },
+    now: number,
+    sessionMs: number,
+  ): Promise<Reply | null> {
+    const startedAt = this.deps.store.applyTicket(application.id)?.startedAt ?? 0;
+    if (startedAt > 0 && now - startedAt >= sessionMs) {
+      const sessionId = heldSessionId(application.runId ?? "");
+      const captured = await this.captureStop(sessionId);
+      try {
+        if (sessionId) {
+          await this.deps.browser?.cancelApplication(sessionId);
+          await this.deps.browser?.closeSignIn?.(sessionId);
+        }
+      } catch {
+        this.deps.log.warn("Held application close failed.");
+      }
+      this.releaseRun(application.id);
+      this.deps.store.finishApply(application.id);
+      const step = isHeldQuestion(application.runId) ? "screening" : "confirm";
+      const text = stepFailureText(step, "This took too long, so I closed the page. Nothing was submitted.");
+      this.deps.store.markApplication(application.id, "failed", text, now);
+      return this.stopReply(application, text, captured.snapshot, now, captured.image);
+    }
+    this.holdRun(application);
+    return null;
+  }
+
+  /** Null when this message is not a screening answer or a retry, so the normal turn is not delayed. */
+  private screeningTurn(message: InboundMessage, text: string): Promise<Reply[]> | null {
+    if (!text || /^(cancel|stop)$/i.test(text)) return null;
+    if (/^retry$/i.test(text)) return this.retryFailed(message);
+    const running = this.deps.store.latestByStatus(message.senderJid, "running");
+    if (!running?.runId || running.userJid !== message.senderJid) return null;
+    // Missing-field answers always go to the form, never to Jev, and use the raw text so a
+    // numbered list is not read as a pick from search results.
+    if (isNeedAnswers(running.runId)) return this.answerMissing(message, message.text.trim() || text, running);
+    if (!isHeldQuestion(running.runId)) return null;
+    return this.answerScreening(message, text, running);
+  }
+
+  private async answerScreening(
+    message: InboundMessage,
+    text: string,
+    running: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; summary: string | null },
+  ): Promise<Reply[]> {
+    const sessionId = heldSessionId(running.runId ?? "");
+    const stored = running.summary ?? "";
+    const label = stored.startsWith("ask:") ? stored.slice(4) : (this.deps.browser?.pendingAsk?.(sessionId)?.label ?? "");
+    if (!sessionId || !label) {
+      return this.say(message.chatJid, stepFailureText("screening", "I lost the question on that form."));
+    }
+    const answered = await this.deps.browser?.answerHeld?.({ sessionId, label, value: text });
+    const now = this.now();
+    switch (answered) {
+      case "filled": {
+        this.deps.store.markApplication(running.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
+        const profile = this.deps.store.getProfile(running.userJid);
+        const preview = profile ? this.signInPreview(running, profile) : `I've filled ${running.title}. Reply confirm to submit.`;
+        return [await this.confirmShot(running, preview, now, sessionId)];
+      }
+      case "ask":
+        return [this.askHeld(running, sessionId, now)];
+      case "blocked":
+        return this.say(message.chatJid, this.withTries(message.senderJid, stepFailureText("sign_in", "The page asked for a sign-in while I was filling."), now));
+      case "captcha":
+        return this.say(message.chatJid, this.withTries(message.senderJid, "The site asked for a captcha. Finish it on the live page, then reply done.", now));
+      case "closed":
+      case "failed":
+      case undefined:
+        return this.say(message.chatJid, this.withTries(message.senderJid, stepFailureText("screening", "I couldn't write that answer."), now));
+      default:
+        return assertNever(answered);
+    }
+  }
+
+  private async retryFailed(message: InboundMessage): Promise<Reply[]> {
+    const failed = this.deps.store.listApplications(message.senderJid, 8).find((item) => item.status === "failed");
+    if (!failed) return this.say(message.chatJid, "Nothing failed recently. Nothing was submitted.");
+    const profile = this.deps.store.getProfile(failed.userJid);
+    if (!profile) return this.say(message.chatJid, profileInstructions(this.prefix));
+    const result = await beginQueuedApplication({
+      store: this.deps.store,
+      now: this.now(),
+      settings: this.applySettings(),
+      application: failed,
+      profile,
+      extras: {},
+      uploadField: false,
+      vault: this.deps.vault,
+      tinyfish: this.deps.tinyfish,
+      browser: this.deps.browser ?? null,
+    });
+    switch (result.kind) {
+      case "started":
+      case "queued":
+      case "failed":
+      case "busy":
+      case "quota":
+        return this.say(message.chatJid, result.text);
+      default:
+        return assertNever(result);
+    }
   }
 
   private async finishConfirmed(
@@ -1383,6 +2394,16 @@ export class KngfshrBot {
     }
     this.deps.store.noteApplyUse(application.userJid, application.id, now);
     this.deps.store.recordApplyOutcome(provider, true, now);
+    const full = this.deps.store.getApplication(application.id);
+    const brief = full ? this.deps.store.listingBrief(full.listingId) : null;
+    this.scheduleSavedJob(application.userJid, {
+      title: brief?.title || application.title,
+      company: brief?.siteName || application.siteName || "",
+      url: brief?.url || full?.url || "",
+      place: brief?.place || "",
+      deadlineText: brief?.deadline || "",
+      appliedAt: now,
+    });
     const reply = this.recordOutcome(
       application,
       { kind: "done", status: "submitted", summary: parsed.confirmation.trim() || "Submitted." },
@@ -1392,7 +2413,15 @@ export class KngfshrBot {
       ...reply,
       text: this.withTries(application.userJid, reply.text, now),
       ...(proofPath
-        ? { imagePath: proofPath, imageCaption: proofCaption({ title: application.title, company: application.siteName ?? "", now }) }
+        ? {
+            imagePath: proofPath,
+            imageCaption: proofCaption({
+              title: application.title,
+              company: application.siteName ?? "",
+              now,
+              timeZone: this.zoneFor(application.userJid),
+            }),
+          }
         : {}),
     };
   }
@@ -1432,19 +2461,478 @@ export class KngfshrBot {
     return { jid: application.userJid, text: this.withTries(application.userJid, browserFallbackMessage(application.title), now) };
   }
 
-  private blockerReply(
+  private async doneSignIn(message: InboundMessage): Promise<Reply[]> {
+    if (message.isGroup) {
+      return this.privateRoute(message, "Reply done in this private chat after you sign in. Nothing was submitted.");
+    }
+    const running = this.deps.store.latestByStatus(message.senderJid, "running");
+    if (!running?.runId || !isSignInWait(running.runId)) {
+      if (running?.runId && isSignInReady(running.runId)) {
+        return this.say(message.chatJid, "You're in. Reply confirm to submit, or cancel to drop it.");
+      }
+      return this.say(message.chatJid, "Nothing is waiting for done.");
+    }
+    const reply = await this.fillAfterSignIn(running, this.now(), "done");
+    return reply ? [reply] : this.say(message.chatJid, stepFailureText("sign_in", "I still see a sign-in page. Finish on that link, then reply done."));
+  }
+
+  private async pollSignIn(
+    application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceChatJid: string },
+    now: number,
+    sessionMs: number,
+  ): Promise<Reply | null> {
+    const runId = application.runId ?? "";
+    const ticket = this.deps.store.applyTicket(application.id);
+    const startedAt = ticket?.startedAt ?? 0;
+    if (startedAt > 0 && now - startedAt >= sessionMs) return this.expireSignIn(application, now);
+    if (isSignInReady(runId)) {
+      this.holdRun(application);
+      return null;
+    }
+    const browser = this.deps.browser;
+    const sessionId = signInSessionId(runId);
+    if (!browser?.signInState || !sessionId) return this.expireSignIn(application, now);
+    const state = await browser.signInState(sessionId);
+    switch (state) {
+      case "waiting":
+        this.holdRun(application);
+        if (startedAt > 0 && now - startedAt >= sessionMs / 2 && !this.signInNudged.has(application.id)) {
+          this.signInNudged.add(application.id);
+          return { jid: application.userJid, text: this.withTries(application.userJid, signInReminder(application.title), now) };
+        }
+        return null;
+      case "ready":
+        return this.fillAfterSignIn(application, now, "detected");
+      case "closed":
+        return this.expireSignIn(application, now);
+      default:
+        return assertNever(state);
+    }
+  }
+
+  private async fillAfterSignIn(
+    application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceChatJid: string },
+    now: number,
+    _reason: "done" | "detected",
+  ): Promise<Reply | null> {
+    const browser = this.deps.browser;
+    const sessionId = signInSessionId(application.runId ?? "");
+    const profile = this.deps.store.getProfile(application.userJid);
+    if (!browser?.fillHeld || !sessionId || !profile) return this.expireSignIn(application, now);
+    const state = await browser.signInState?.(sessionId);
+    if (state === "waiting") return null;
+    if (state === "closed" || state === undefined) return this.expireSignIn(application, now);
+    const ticket = this.deps.store.applyTicket(application.id);
+    const stored = profile.cvToken ? this.deps.vault.bytesFor(profile.cvToken) : null;
+    const filled = await browser.fillHeld({
+      sessionId,
+      task: applicationGoal(profile, application, cvDelivery(profile, this.deps.config.cvPublicBase), ticket?.extras ?? {}, {
+        uploadField: ticket?.uploadField ?? false,
+      }),
+      cv: stored ? { bytes: stored.bytes, fileName: profile.cvFileName || "cv", mime: stored.mime } : null,
+    });
+    switch (filled) {
+      case "filled":
+        this.deps.store.markApplication(application.id, "running", "Waiting for confirm.", now, storedSignInReady(sessionId));
+        this.holdRun(application);
+        return this.confirmShot(application, this.signInPreview(application, profile), now, sessionId);
+      case "question":
+        return this.askHeld(application, sessionId, now);
+      case "blocked":
+        return {
+          jid: application.userJid,
+          text: this.withTries(
+            application.userJid,
+            stepFailureText("sign_in", "The page still wants a sign-in. Finish on the link, then reply done. Reply retry to start that step again."),
+            now,
+          ),
+        };
+      case "captcha":
+        this.deps.store.noteApplyUse(application.userJid, application.id, now);
+        return await this.blockerReply(application, { runId: sessionId, status: "COMPLETED", result: { submitted: false, confirmation: "Please solve the captcha", notes: "", screenshot: "" } }, now);
+      case "closed":
+      case "failed":
+        return this.expireSignIn(application, now);
+      default:
+        return assertNever(filled);
+    }
+  }
+
+  private async submitSignIn(
+    message: InboundMessage,
+    application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceMessageId: string; sourceChatJid: string },
+  ): Promise<Reply[]> {
+    const now = this.now();
+    const browser = this.deps.browser;
+    const sessionId = signInSessionId(application.runId ?? "");
+    if (!browser?.submitHeld || !sessionId) {
+      const reply = await this.expireSignIn(application, now);
+      return reply ? [reply] : this.say(message.chatJid, "That sign-in page is closed. Nothing was submitted.");
+    }
+    const snapshot = await browser.submitHeld(sessionId);
+    const parsed = snapshot ? readApplicationResult(snapshot.result) : null;
+    if (!snapshot || parsed?.submitted !== true) {
+      const reply = await this.expireSignIn(application, now);
+      return reply ? [reply] : this.say(message.chatJid, "I couldn't submit that form. Nothing was submitted.");
+    }
+    this.deps.store.markApplication(application.id, "running", "Submitting.", now, storedBrowserRun(sessionId));
+    const finished = await this.finishConfirmed(
+      application,
+      { ...snapshot, runId: storedBrowserRun(sessionId) },
+      now,
+      "browser",
+    );
+    return [finished, ...this.reminderCardReplies(application.userJid)];
+  }
+
+  private async expireSignIn(
+    application: { id: string; userJid: string; title: string; url: string; runId?: string | null },
+    now: number,
+    reason: GuidedReason = "closed",
+  ): Promise<Reply> {
+    if (reason === "blocked") this.deps.store.noteApplyUse(application.userJid, application.id, now);
+    const reply = this.guidedPacket(application, now, reason);
+    const sessionId = signInSessionId(application.runId ?? "");
+    if (sessionId) {
+      try {
+        await this.deps.browser?.closeSignIn?.(sessionId);
+      } catch {
+        this.deps.log.warn("Steel sign-in close failed.");
+      }
+    }
+    this.releaseRun(application.id);
+    this.deps.store.finishApply(application.id);
+    if (reason !== "blocked") this.deps.store.forgetApplyUse(application.id);
+    this.deps.store.markApplication(application.id, "failed", `Sign-in closed. ${application.url}`, now);
+    return reply;
+  }
+
+  /** Saved answers and the CV file, read before the queue row is deleted. */
+  private guidedPacket(
+    application: { id: string; userJid: string; title: string; url: string },
+    now: number,
+    reason: GuidedReason,
+  ): Reply {
+    const profile = this.deps.store.getProfile(application.userJid);
+    const extras = this.deps.store.applyTicket(application.id)?.extras ?? {};
+    const file = profile?.cvToken ? this.deps.vault.fileFor(profile.cvToken) : null;
+    const text = profile
+      ? guidedApplyMessage(application.title, application.url, profile, extras, Boolean(file), reason)
+      : handoffMessage(application.title, application.url, "The sign-in page closed.");
+    const proof = filledProofText(profile ? profileFilledLines(profile) : [], false);
+    return {
+      jid: application.userJid,
+      text: this.withTries(application.userJid, `${text}\n\n${proof}`, now),
+      ...(file && profile
+        ? {
+            documentPath: file.path,
+            documentName: profile.cvFileName || "cv.pdf",
+            documentMime: file.mime,
+          }
+        : {}),
+    };
+  }
+
+  private signInPreview(
+    application: { title: string; url: string; siteName: string },
+    profile: Profile,
+  ): string {
+    return formatPreview(
+      {
+        id: "",
+        searchId: "",
+        rank: 0,
+        title: application.title,
+        siteName: application.siteName,
+        url: application.url,
+        snippet: "",
+        place: "",
+        deadline: "",
+        postedAt: null,
+        commitment: "",
+        workplace: "",
+        summary: "",
+      },
+      profile,
+      cvDelivery(profile, this.deps.config.cvPublicBase),
+    );
+  }
+
+  private async openLiveSignIn(url: string): Promise<{ sessionId: string; liveUrl: string } | null> {
+    try {
+      const opened = (await this.deps.browser?.openSignIn?.({ startUrl: url })) ?? null;
+      const liveUrl = opened?.liveUrl ?? "";
+      if (!opened || !liveUrl || /api[_-]?key|password|token|secret/i.test(liveUrl)) return null;
+      return { sessionId: opened.sessionId, liveUrl };
+    } catch (error) {
+      this.deps.log.warn(steelOpenFailure(error));
+      return null;
+    }
+  }
+
+  private async loginWall(
+    application: { id: string; userJid: string; title: string; url: string; runId?: string | null },
+    snapshot: RunSnapshot,
+    now: number,
+  ): Promise<{ kind: "signin"; reply: Reply } | { kind: "handoff"; reply: Reply } | null> {
+    const kind = submissionBlocker(snapshot);
+    if (!kind) return null;
+    if (kind === "captcha") {
+      const live = skipsSignIn(application.url) ? null : await this.openCaptchaHandoff(application, now);
+      if (live) return { kind: "handoff", reply: live };
+      return { kind: "handoff", reply: (await this.blockerReply(application, snapshot, now)) ?? { jid: application.userJid, text: "" } };
+    }
+    if (skipsSignIn(application.url)) return null;
+    const opened = await this.openLiveSignIn(application.url);
+    const liveUrl = opened?.liveUrl ?? "";
+    if (opened && liveUrl) {
+      this.deps.store.markApplication(application.id, "running", "Waiting for you to sign in.", now, storedSignInWait(opened.sessionId));
+      this.deps.store.markApplyStarted(application.id, "browser", now, true);
+      return { kind: "signin", reply: { jid: application.userJid, text: signInMessage(application.title, liveUrl) } };
+    }
+    const blocked = this.deps.browser?.signInBlockReason?.() ?? "";
+    return { kind: "handoff", reply: await this.expireSignIn(application, now, steelSignInBlocked(blocked) ? "blocked" : "failed") };
+  }
+
+  private async blockerReply(
     application: { id: string; userJid: string; title: string; url: string },
     snapshot: RunSnapshot,
     now: number,
-  ): Reply | null {
+  ): Promise<Reply | null> {
     const kind = submissionBlocker(snapshot);
     if (!kind) return null;
-    const summary = `${blockerSentence(kind)} ${application.url}`;
-    this.deps.store.markApplication(application.id, "failed", summary, now);
+    const summary = blockerSentence(kind);
+    this.deps.store.noteApplyUse(application.userJid, application.id, now);
+    this.deps.store.finishApply(application.id);
+    this.deps.store.markApplication(application.id, "failed", `${summary} ${application.url}`, now);
+    const text = handoffMessage(application.title, application.url, summary);
+    return this.stopReply(application, text, snapshot, now);
+  }
+
+  private async openCaptchaHandoff(
+    application: { id: string; userJid: string; title: string; url: string },
+    now: number,
+  ): Promise<Reply | null> {
+    const browser = this.deps.browser;
+    if (!browser?.openFilledHandoff) return null;
+    const profile = this.deps.store.getProfile(application.userJid);
+    if (!profile) return null;
+    const ticket = this.deps.store.applyTicket(application.id);
+    const stored = profile.cvToken ? this.deps.vault.bytesFor(profile.cvToken) : null;
+    let handed: Awaited<ReturnType<NonNullable<BrowserApplyClient["openFilledHandoff"]>>> = null;
+    try {
+      handed = await browser.openFilledHandoff({
+        startUrl: application.url,
+        task: applicationGoal(profile, application, cvDelivery(profile, this.deps.config.cvPublicBase), ticket?.extras ?? {}, {
+          uploadField: ticket?.uploadField ?? false,
+        }),
+        cv: stored ? { bytes: stored.bytes, fileName: profile.cvFileName || "cv", mime: stored.mime } : null,
+      });
+    } catch {
+      this.deps.log.warn("Steel captcha handoff failed.");
+      return null;
+    }
+    if (!handed?.liveUrl || /api[_-]?key|password|token|secret/i.test(handed.liveUrl)) return null;
+    this.deps.store.noteApplyUse(application.userJid, application.id, now);
+    this.deps.store.markApplyStarted(application.id, "browser", now, true);
+    this.deps.store.markApplication(application.id, "running", "Waiting for you to finish the captcha.", now, storedSignInWait(handed.sessionId));
+    const proof = filledProofText(handed.fields.length > 0 ? handed.fields : profileFilledLines(profile), Boolean(handed.image && isImage(handed.image)));
+    let imagePath = "";
+    if (handed.image && isImage(handed.image)) {
+      imagePath = saveProof(this.deps.config.proofDir, `${application.id}-captcha`, handed.image) ?? "";
+    }
     return {
       jid: application.userJid,
-      text: this.withTries(application.userJid, handoffMessage(application.title, application.url, summary), now),
+      text: this.withTries(
+        application.userJid,
+        `${handoffMessage(application.title, handed.liveUrl, "The site asked for a captcha. The form is filled on this live page. Solve the captcha and tap submit. I'll keep the page up for about 10 minutes.")}\n\n${proof}`,
+        now,
+      ),
+      ...(imagePath ? { imagePath, imageCaption: `Filled, not submitted\n${application.title}` } : {}),
     };
+  }
+
+  /** Screenshot and field list for a stop. The image is taken before the session is closed. */
+  private async finishCancelled(
+    message: InboundMessage,
+    running: { id: string; userJid: string; title: string; runId: string | null },
+    sentence: string,
+    close: () => Promise<void>,
+  ): Promise<Reply[]> {
+    const now = this.now();
+    const captured = await this.captureStop(imageSessionId(running.runId ?? ""));
+    try {
+      await close();
+    } catch (error) {
+      if (error instanceof TinyFishError) {
+        this.deps.log.warn(`Cancel failed (${error.code}).`);
+        return this.say(message.chatJid, "I couldn't reach TinyFish to stop that submission. I'll message you when it finishes.");
+      }
+      throw error;
+    }
+    this.releaseRun(running.id);
+    this.deps.store.finishApply(running.id);
+    this.deps.store.forgetApplyUse(running.id);
+    this.deps.store.markApplication(running.id, "cancelled", sentence, now);
+    this.deps.store.clearIntake(message.senderJid);
+    const reply = await this.stopReply(
+      { id: running.id, userJid: running.userJid, title: running.title },
+      sentence,
+      captured.snapshot,
+      now,
+      captured.image,
+    );
+    return this.deliverStopped(message, reply);
+  }
+
+  private async captureStop(sessionId: string): Promise<{ snapshot: RunSnapshot; image: Uint8Array | null }> {
+    let snapshot: RunSnapshot = { runId: sessionId, status: "CANCELLED" };
+    try {
+      const live = sessionId ? await this.deps.browser?.applicationRun?.(sessionId) : null;
+      if (live) snapshot = { ...live, runId: sessionId };
+    } catch {
+      this.deps.log.warn("Stop state lookup failed.");
+    }
+    let image: Uint8Array | null = null;
+    try {
+      const bytes =
+        (sessionId ? await this.deps.browser?.confirmationImage?.(sessionId) : null) ??
+        (sessionId ? await this.deps.tinyfish.confirmationImage?.(sessionId) : null) ??
+        null;
+      image = bytes && isImage(bytes) ? bytes : null;
+    } catch {
+      this.deps.log.warn("Stop screenshot failed.");
+    }
+    return { snapshot, image };
+  }
+
+  private deliverStopped(message: InboundMessage, reply: Reply): Reply[] {
+    const sent = message.isGroup ? this.privateRoute(message, reply.text) : this.say(message.chatJid, reply.text);
+    if (!reply.imagePath) return sent;
+    return sent.map((item) => {
+      if (item.jid.endsWith("@g.us")) return item;
+      if (item.jid !== reply.jid && item.jid !== message.senderJid) return item;
+      return { ...item, imagePath: reply.imagePath, imageCaption: reply.imageCaption };
+    });
+  }
+
+  private async stopReply(
+    application: { id: string; userJid: string; title: string },
+    text: string,
+    snapshot: RunSnapshot,
+    now: number,
+    presetImage?: Uint8Array | null,
+  ): Promise<Reply> {
+    const parsed = readApplicationResult(snapshot.result);
+    const profile = this.deps.store.getProfile(application.userJid);
+    const fields = parsed.fields && parsed.fields.length > 0 ? parsed.fields : profile ? profileFilledLines(profile) : [];
+    let imagePath = "";
+    try {
+      const bytes =
+        presetImage !== undefined
+          ? presetImage
+          : ((await this.deps.browser?.confirmationImage?.(snapshot.runId)) ??
+            (await this.deps.tinyfish.confirmationImage?.(snapshot.runId)) ??
+            null);
+      if (bytes && isImage(bytes)) imagePath = saveProof(this.deps.config.proofDir, `${application.id}-stop`, bytes) ?? "";
+    } catch {
+      this.deps.log.warn("Stop screenshot failed.");
+    }
+    const proof = filledProofText(fields, Boolean(imagePath));
+    const body = text.includes("What I filled:") ? text : `${text}\n\n${proof}`;
+    return {
+      jid: application.userJid,
+      text: this.withTries(application.userJid, body, now),
+      ...(imagePath ? { imagePath, imageCaption: `Filled, not submitted\n${application.title}` } : {}),
+    };
+  }
+
+  /** Chat-model fallback when the list parser lined up nothing. Only fills questions still open. */
+  private async readMissingWithModel(
+    text: string,
+    fields: readonly NeededField[],
+    answered: { draft: ProfileDraft; extras: Record<string, string> },
+  ): Promise<void> {
+    const reader = this.deps.readAnswers;
+    if (!reader || fields.length < 2 || isSkipAnswer(text)) return;
+    if (fields.some((field) => answeredField(field, answered.draft, answered.extras))) return;
+    const open = fields.map((field) => fieldLabel(field));
+    let read: Record<string, string> | null = null;
+    try {
+      read = await reader(text, open);
+    } catch {
+      this.deps.log.warn("Missing-answer read failed.");
+      return;
+    }
+    if (!read) return;
+    for (const field of fields) {
+      const value = read[fieldLabel(field)];
+      if (value) applyAnswer(field, value, answered.draft, answered.extras);
+    }
+  }
+
+  private async answerMissing(
+    message: InboundMessage,
+    text: string,
+    running: { id: string; userJid: string; title: string; url: string; siteName: string; summary: string | null },
+  ): Promise<Reply[]> {
+    const labels = (running.summary ?? "").replace(/^need:/, "").split("|").map((label) => label.trim()).filter(Boolean);
+    const fields = labels.map((label) => ({ key: neededKey(label), label }));
+    const profile = this.deps.store.getProfile(message.senderJid);
+    const ticket = this.deps.store.applyTicket(running.id);
+    const answered = answersFrom(text, fields);
+    await this.readMissingWithModel(text, fields, answered);
+    const remembered = rememberFields(profile, answered.draft);
+    if (profile) {
+      this.deps.store.saveProfile({
+        userJid: message.senderJid,
+        ...remembered.value,
+        experience: profile.experience,
+        cvToken: profile.cvToken,
+        cvFileName: profile.cvFileName,
+        cvMime: profile.cvMime,
+        links: profile.links ?? "",
+        updatedAt: this.now(),
+      });
+    }
+    const extras = { ...(ticket?.extras ?? {}), ...answered.extras };
+    const still = remainingFields(fields, this.deps.store.getProfile(message.senderJid), answered.draft, extras, remembered.problems);
+    if (still.length > 0) {
+      this.deps.store.saveApplyExtras(running.id, extras);
+      const next = still.map((field) => fieldLabel(field));
+      this.deps.store.markApplication(running.id, "running", `need:${next.join("|")}`, this.now(), storedNeedAnswers());
+      return this.say(message.chatJid, askMissingFields(running.title, next));
+    }
+    this.deps.store.finishApply(running.id);
+    const saved = this.deps.store.getProfile(message.senderJid);
+    if (!saved) return this.say(message.chatJid, profileInstructions(this.prefix));
+    const result = await beginQueuedApplication({
+      store: this.deps.store,
+      now: this.now(),
+      settings: this.applySettings(),
+      application: running,
+      profile: saved,
+      extras,
+      uploadField: Boolean(ticket?.uploadField),
+      vault: this.deps.vault,
+      tinyfish: this.deps.tinyfish,
+      browser: this.deps.browser ?? null,
+    });
+    switch (result.kind) {
+      case "started": {
+        const next = this.deps.store.getApplication(running.id);
+        if (next?.runId) this.holdRun(next);
+        return this.say(message.chatJid, this.withTries(message.senderJid, result.text));
+      }
+      case "queued":
+      case "failed":
+        return this.say(message.chatJid, this.withTries(message.senderJid, result.text));
+      case "busy":
+      case "quota":
+        return this.say(message.chatJid, result.text);
+      default:
+        return assertNever(result);
+    }
   }
 
   private recordOutcome(
@@ -1538,11 +3026,21 @@ export class KngfshrBot {
     const running = this.deps.store.latestByStatus(message.senderJid, "running");
     if (running?.runId) {
       try {
-        if (isBrowserRun(running.runId)) await this.deps.browser?.cancelApplication(browserRunId(running.runId));
-        else await this.deps.tinyfish.cancelRun(running.runId);
+        if (isHeldFill(running.runId) || isHeldQuestion(running.runId)) {
+          const sessionId = heldSessionId(running.runId);
+          await this.deps.browser?.cancelApplication(sessionId);
+          await this.deps.browser?.closeSignIn?.(sessionId);
+        } else if (isSignInWait(running.runId) || isSignInReady(running.runId)) {
+          await this.deps.browser?.closeSignIn?.(signInSessionId(running.runId));
+        } else if (isBrowserRun(running.runId)) {
+          await this.deps.browser?.cancelApplication(browserRunId(running.runId));
+        } else {
+          await this.deps.tinyfish.cancelRun(running.runId);
+        }
       } catch {
         this.deps.log.warn(`Could not cancel a run before deleting data for ${redactJid(message.senderJid)}`);
       }
+      this.releaseRun(running.id);
       this.deps.store.finishApply(running.id);
     }
     if (existing?.cvToken) this.deps.vault.removeToken(existing.cvToken);
@@ -1604,9 +3102,84 @@ export class KngfshrBot {
   private repliesToBot(message: InboundMessage, botJids: readonly string[]): boolean {
     const reply = message.replyTo;
     if (!reply) return false;
-    if (reply.id && this.sentIds.has(reply.id)) return true;
+    if (reply.id && (this.sentIds.has(reply.id) || this.deps.store.outboundRef(reply.id))) return true;
     if (!reply.senderJid) return false;
     return botJids.some((bot) => sameUser(bot, reply.senderJid));
+  }
+
+  /** A quote of a stored list or summary, before a bare number is read as the latest menu. */
+  private quoteCommand(message: InboundMessage): Command | null {
+    const reply = message.replyTo;
+    if (!reply?.id) return null;
+    if (message.isGroup && !this.repliesToBot(message, this.botJids)) return null;
+    const ref = this.deps.store.outboundRef(reply.id, this.now());
+    if (!ref || ref.chatJid !== message.chatJid) return null;
+    switch (ref.kind) {
+      case "summary":
+        if (!ref.applicationId) return null;
+        if (explicitSubmit(message.text) || parseCommand(message.text).type === "confirm") {
+          return { type: "confirm", applicationId: ref.applicationId };
+        }
+        return null;
+      case "results": {
+        const search = this.deps.store.searchById(ref.searchId, this.now());
+        const listings = search?.listings ?? [];
+        if (wantsQuotedDetails(message.text)) {
+          return { type: "details", rank: quotedRank(message.text, reply.text, listings), searchId: ref.searchId };
+        }
+        if (wantsQuotedApply(message.text)) {
+          return { type: "apply", rank: quotedRank(message.text, reply.text, listings), searchId: ref.searchId };
+        }
+        return null;
+      }
+      default:
+        return assertNever(ref.kind);
+    }
+  }
+
+  private async quotedConfirm(message: InboundMessage, applicationId: string): Promise<Reply[] | "ready"> {
+    const quoted = this.deps.store.getApplication(applicationId);
+    if (!quoted || !sameUser(quoted.userJid, message.senderJid)) {
+      return this.say(message.chatJid, "That confirmation isn't yours. Nothing was submitted.");
+    }
+    if (quoted.status === "running" && quoted.runId && isSignInReady(quoted.runId)) return this.submitSignIn(message, quoted);
+    if (quoted.status === "running" && quoted.runId && isSignInWait(quoted.runId)) {
+      return this.say(message.chatJid, "Sign in on that link first, then reply done. Nothing was submitted.");
+    }
+    if (quoted.status !== "awaiting_confirm") {
+      return this.say(message.chatJid, "That preview is no longer waiting. Nothing was submitted.");
+    }
+    const pending = this.deps.store.peekPending(quoted.userJid, this.now());
+    if (pending.kind === "expired" && pending.applicationId === applicationId) {
+      this.deps.store.takePending(quoted.userJid, this.now());
+      return this.say(message.chatJid, "That preview expired. Nothing was submitted.");
+    }
+    if (pending.kind !== "ready" || pending.application.id !== applicationId) {
+      return this.say(message.chatJid, "That preview is no longer waiting. Nothing was submitted.");
+    }
+    return "ready";
+  }
+
+  private quoteUser(message: InboundMessage, replies: Reply[]): Reply[] {
+    if (!message.id || message.fromMe) return replies;
+    return replies.map((reply) => {
+      if (reply.quote || reply.jid !== message.chatJid) return reply;
+      return {
+        ...reply,
+        quote: {
+          id: message.id,
+          chatJid: message.chatJid,
+          senderJid: message.senderJid,
+          fromMe: message.fromMe,
+          preview: message.text.slice(0, 180),
+        },
+      };
+    });
+  }
+
+  private bindWhere(replies: Reply[], jid: string, bind: ReplyBind | undefined): Reply[] {
+    if (!bind) return replies;
+    return replies.map((reply) => (reply.jid === jid ? { ...reply, bind } : reply));
   }
 
   private voiceOnly(message: InboundMessage, botJids: readonly string[]): boolean {
@@ -1686,7 +3259,7 @@ export class KngfshrBot {
     }
   }
 
-  private holdRun(application: { id: string; userJid: string; sourceChatJid: string }): void {
+  private holdRun(application: { id: string; userJid: string; sourceChatJid?: string }): void {
     if (this.runHolds.has(application.id)) return;
     const jid = application.sourceChatJid || application.userJid;
     let release: () => void = () => {};
@@ -1704,9 +3277,18 @@ export class KngfshrBot {
     hold.release();
   }
 
+  private readonly lastSaid = new Map<string, string>();
+
   private say(jid: string, text: string, prompt?: ReplyPrompt): Reply[] {
-    if (!prompt || flattenChoices(prompt).length === 0) return [{ jid, text }];
-    return [{ jid, text: withNumbers(text, flattenChoices(prompt)), prompt }];
+    const choices = prompt ? flattenChoices(prompt) : [];
+    const rendered = choices.length > 0 ? withNumbers(text, choices) : text;
+    const previous = this.lastSaid.get(jid) ?? "";
+    const distinct = avoidRepeat(previous, rendered);
+    const next = distinct === rendered || choices.length === 0 ? distinct : withNumbers(distinct, choices);
+    const final = avoidRepeat(previous, next);
+    this.lastSaid.set(jid, final);
+    if (choices.length === 0) return [{ jid, text: final }];
+    return [{ jid, text: final, prompt }];
   }
 
   private withPrompt(reply: Reply, prompt: ReplyPrompt): Reply {
@@ -1722,8 +3304,114 @@ export class KngfshrBot {
   }
 
   private withTries(userJid: string, text: string, now = this.now()): string {
-    const used = this.deps.store.applyUsesSince(userJid, startOfLagosDay(now));
+    const used = this.deps.store.applyUsesSince(userJid, startOfZonedDay(now, this.zoneFor(userJid)));
     return `${text}\n${triesLeftLine(used, this.deps.config.applyDailyPerUser)}`;
+  }
+
+  private languageFor(userJid: string): StudentLanguage {
+    const turns = this.deps.store.recentChat(userJid);
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const turn = turns[index];
+      if (turn?.role === "user" && turn.content.trim()) return detectLanguage(turn.content);
+    }
+    return "en";
+  }
+
+  private scheduleSavedJob(
+    userJid: string,
+    job: {
+      title: string;
+      company: string;
+      url: string;
+      place: string;
+      deadlineText: string;
+      appliedAt: number | null;
+    },
+  ): void {
+    this.deps.store.insertReminders(
+      planReminders({
+        userJid,
+        title: job.title,
+        company: job.company,
+        url: job.url,
+        place: job.place,
+        deadlineText: job.deadlineText,
+        appliedAt: job.appliedAt,
+        now: this.now(),
+        timeZone: this.zoneFor(userJid),
+        language: this.languageFor(userJid),
+      }),
+      this.now(),
+    );
+  }
+
+  private reminderCardReplies(userJid?: string): Reply[] {
+    return this.deps.store.takeUnsentReminderCards(userJid).map((reminder) => {
+      const card = calendarCard(reminder);
+      return {
+        jid: reminder.userJid,
+        text: eventIntro(reminder),
+        event: {
+          name: card.name,
+          description: card.description,
+          startMs: card.startMs,
+          endMs: card.endMs,
+        },
+      };
+    });
+  }
+
+  private dueReminderReplies(): Reply[] {
+    const due = this.deps.store.claimDueReminders(this.now(), REMINDER_GRACE_MS);
+    const replies: Reply[] = [];
+    for (const reminder of due) {
+      const prompt = reminderPrompt();
+      const reply = this.say(reminder.userJid, fireText(reminder), prompt)[0];
+      if (!reply) continue;
+      replies.push(reply);
+      this.choices.remember(reply.jid, reminder.userJid, flattenChoices(prompt), this.now());
+    }
+    return replies;
+  }
+
+  private async locationReply(
+    chatJid: string,
+    userJid: string,
+    job: { title: string; siteName: string; url: string; place: string; workplace: string },
+  ): Promise<Reply | null> {
+    if (!this.deps.geocode || !shouldPin(job.workplace, job.place)) return null;
+    const jobKey = reminderJobKey(job.url, job.title, job.siteName);
+    if (this.deps.store.pinSent(userJid, jobKey)) return null;
+    let hit: GeoHit | null = null;
+    try {
+      hit = await this.deps.geocode(job.place);
+    } catch {
+      this.deps.log.warn("Geocode failed.");
+      return null;
+    }
+    if (!hit) return null;
+    this.deps.store.rememberPin(userJid, jobKey, this.now());
+    return {
+      jid: chatJid,
+      text: "",
+      location: {
+        latitude: hit.latitude,
+        longitude: hit.longitude,
+        name: job.siteName || hit.name,
+        address: hit.address || job.place,
+      },
+    };
+  }
+
+  private zoneFor(userJid: string): string {
+    const profile = this.deps.store.getProfile(userJid);
+    return quotaZoneFor({
+      userJid,
+      country: profile?.basedCountry ?? "",
+      phone: profile?.phone ?? "",
+      ownerJid: this.deps.config.ownerJid,
+      ownerPhone: this.deps.config.ownerPhone,
+    });
   }
 
   private applySettings(): ApplySessionSettings {
@@ -1733,6 +3421,8 @@ export class KngfshrBot {
       concurrency: this.deps.config.applyConcurrency,
       proxyCountry: this.deps.config.proxyCountry,
       publicBase: this.deps.config.cvPublicBase,
+      ownerJid: this.deps.config.ownerJid,
+      ownerPhone: this.deps.config.ownerPhone,
     };
   }
 
@@ -1857,6 +3547,23 @@ export class KngfshrBot {
   }
 }
 
+function boardNeedsFields(url: string): boolean {
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return false;
+  }
+  return host.endsWith(".workable.com") || host.endsWith(".ashbyhq.com") || host.endsWith(".greenhouse.io") || host.endsWith(".lever.co") || host === "jobs.ashbyhq.com";
+}
+
+function neededKey(label: string): "phone" | "cv" | "other" {
+  const text = label.trim().toLowerCase();
+  if (text === "phone") return "phone";
+  if (text === "cv") return "cv";
+  return "other";
+}
+
 function hostOf(url: string): string {
   try {
     return new URL(url).hostname;
@@ -1869,6 +3576,29 @@ function hasCvOnFile(profile: { cvToken: string; cvUrl: string } | null): boolea
   return Boolean(profile && (profile.cvToken || profile.cvUrl));
 }
 
+function imageSessionId(runId: string): string {
+  if (isBrowserRun(runId)) return browserRunId(runId);
+  if (isHeldFill(runId) || isHeldQuestion(runId)) return heldSessionId(runId);
+  if (isSignInWait(runId) || isSignInReady(runId)) return signInSessionId(runId);
+  return runId;
+}
+
+/** Phone and CV are only asked when they are not already on the profile. */
+function labelStillMissing(label: string, profile: { phone: string; cvToken: string; cvUrl: string } | null): boolean {
+  const key = label.trim().toLowerCase();
+  if (key === "cv") return !hasCvOnFile(profile);
+  if (key === "phone") return (profile?.phone.replace(/\D/g, "").length ?? 0) < 8;
+  return true;
+}
+
+function steelOpenFailure(error: unknown): string {
+  if (!error || typeof error !== "object") return "Steel sign-in skipped: session create error.";
+  const name = "name" in error && typeof error.name === "string" ? error.name : "";
+  const message = "message" in error && typeof error.message === "string" ? error.message : "";
+  if (name === "TimeoutError" || name === "AbortError" || /timeout/i.test(message)) return "Steel sign-in skipped: timeout.";
+  return "Steel sign-in skipped: session create error.";
+}
+
 function submissionBlocker(snapshot: RunSnapshot): "login" | "captcha" | "account" | null {
   const parsed = readApplicationResult(snapshot.result);
   if (parsed.submitted === true) return null;
@@ -1878,6 +3608,10 @@ function submissionBlocker(snapshot: RunSnapshot): "login" | "captcha" | "accoun
 function fieldsForIntake(intake: ApplyIntake): ApplyIntake["fields"] {
   if (!intake.cvDeclined) return intake.fields;
   return intake.fields.filter((field) => field.key !== "cv");
+}
+
+function summaryBind(applicationId: string): ReplyBind {
+  return { kind: "summary", searchId: "", applicationId };
 }
 
 function addressGroup(message: InboundMessage, reply: Reply): Reply {
@@ -1913,6 +3647,10 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+function firstHttpUrl(text: string): string {
+  return text.match(/https?:\/\/[^\s)]+/i)?.[0] ?? "";
+}
+
 function jobsFromUtterance(text: string): JobsCommand {
   const command = parseCommand(`jobs ${text}`);
   if (command.type === "jobs") return command;
@@ -1926,5 +3664,7 @@ function jobsFromUtterance(text: string): JobsCommand {
     remoteOnly: false,
     company: "",
     programme: null,
+    roleWaived: false,
+    locationWaived: false,
   };
 }

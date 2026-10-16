@@ -1,17 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { buildJobSearch, buildStudentSearch, canonicalApplyUrl, countryCodeFor, isApplyUrl, selectListings } from "./search.js";
+import { buildStudentSearch, canonicalApplyUrl, countryCodeFor, isApplyUrl, isJobPosting, isListingLink, selectListings } from "./search.js";
 
-describe("buildJobSearch", () => {
-  it("puts a known city in the query and sends its country code separately", () => {
-    expect(buildJobSearch("nurse", "Lagos")).toMatchObject({
-      query: "nurse job openings hiring Lagos",
-      countryCode: "NG",
-    });
-    expect(buildJobSearch("nurse", "Lagos").purpose).toContain("nurse");
-    expect(countryCodeFor("remote")).toBeUndefined();
+describe("countryCodeFor", () => {
+  it("reads a city's country and leaves remote unplaced", () => {
+    expect(countryCodeFor("Lagos")).toBe("NG");
     expect(countryCodeFor("Berlin")).toBe("DE");
-    expect(buildJobSearch("analyst", "remote").countryCode).toBeUndefined();
+    expect(countryCodeFor("remote")).toBeUndefined();
   });
 });
 
@@ -26,10 +21,22 @@ describe("selectListings", () => {
       ],
       5,
     );
-    expect(selected.map((item) => item.url)).toEqual([
-      "https://boards.greenhouse.io/acme/jobs/9",
-      "https://example.com/nurse",
-    ]);
+    expect(selected.map((item) => item.url)).toEqual(["https://boards.greenhouse.io/acme/jobs/9"]);
+    expect(isJobPosting({ url: "https://example.com/nurse", title: "Campus blog", snippet: "a post" })).toBe(false);
+    expect(isJobPosting({ url: "https://ring.com/all-locations", title: "All Locations Dashboard", snippet: "Apply now" })).toBe(
+      false,
+    );
+    expect(isJobPosting({ url: "https://georgiawildlife.com/licenses", title: "Licenses", snippet: "apply for a license" })).toBe(
+      false,
+    );
+    expect(isJobPosting({ url: "https://pilotflyingj.com/locations", title: "Locations", snippet: "store locator" })).toBe(false);
+    expect(
+      isJobPosting({
+        url: "https://higher.gs.com/roles/data-analytics-intern",
+        title: "Data Analytics Intern",
+        snippet: "Internship. Apply now.",
+      }),
+    ).toBe(true);
     expect(canonicalApplyUrl("https://www.example.com/nurse/?utm_source=wa#apply")).toBe("https://example.com/nurse");
     expect(isApplyUrl("https://example.com/jobs")).toBe(false);
     expect(isApplyUrl("https://facebook.com/jobs/1")).toBe(false);
@@ -40,8 +47,33 @@ describe("selectListings", () => {
     expect(isApplyUrl("https://www.linkedin.com/jobs/search/?keywords=frontend")).toBe(false);
     expect(isApplyUrl("https://www.linkedin.com/jobs/view/react-developer-123")).toBe(true);
     expect(isApplyUrl("https://www.google.com/search?q=frontend+jobs+lagos")).toBe(false);
+    expect(
+      isJobPosting({
+        url: "https://bloomberg.avature.net/careers/JobDetail/2027-Bloomberg-Customer-Support-Language-Speakers/45256",
+        title: "2027 Bloomberg Customer Support - Language Speakers",
+        snippet: "London, United Kingdom",
+      }),
+    ).toBe(true);
+    expect(
+      isListingLink("https://bloomberg.avature.net/careers/JobDetail/2027-Bloomberg-Customer-Support-Language-Speakers/45256"),
+    ).toBe(true);
+    expect(isApplyUrl("https://bloomberg.avature.net/careers/SearchJobs?search=internship")).toBe(false);
     expect(isApplyUrl("https://www.google.com/url?q=https://boards.greenhouse.io/acme/jobs/9")).toBe(false);
     expect(isApplyUrl("https://www.jobberman.com/listings/ward-nurse")).toBe(true);
+    expect(
+      isJobPosting({
+        url: "https://stripe.com/careers/listing/software-engineer-early-career-immediate-start/8212508",
+        title: "Software Engineer, Early Career — Immediate Start",
+      }),
+    ).toBe(true);
+    expect(isJobPosting({ url: "https://careers.cisco.com/global/en/early-careers", title: "Early Careers" })).toBe(false);
+    expect(
+      isJobPosting({
+        url: "https://www.metacareers.com/profile/job_details/1981788412485869",
+        title: "Software Engineer, Product",
+      }),
+    ).toBe(true);
+    expect(isJobPosting({ url: "https://www.metacareers.com/jobs", title: "Jobs" })).toBe(false);
   });
 
   it("drops the board copy when the ATS already has the same title and company", () => {
@@ -63,6 +95,28 @@ describe("selectListings", () => {
       5,
     );
     expect(selected.map((item) => item.url)).toEqual(["https://boards.greenhouse.io/kuda/jobs/9"]);
+  });
+
+  it("prefers Goldman Sachs' own careers site over another copy of the same opening", () => {
+    const selected = selectListings(
+      [
+        {
+          title: "Data Analytics Intern",
+          siteName: "Goldman Sachs",
+          url: "https://boards.greenhouse.io/gs/jobs/data",
+          snippet: "Internship. Apply now.",
+        },
+        {
+          title: "Data Analytics Intern",
+          siteName: "Goldman Sachs",
+          url: "https://higher.gs.com/roles/data-analytics-intern",
+          snippet: "Internship. Apply now.",
+        },
+      ],
+      5,
+      "Goldman Sachs",
+    );
+    expect(selected.map((item) => item.url)).toEqual(["https://higher.gs.com/roles/data-analytics-intern"]);
   });
 });
 

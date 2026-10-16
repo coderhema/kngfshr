@@ -45,6 +45,8 @@ export interface AppConfig {
   interactiveMode: "auto" | "on" | "off";
   /** When false, menus are numbered text even if interactiveMode is auto or on. */
   interactiveMessages: boolean;
+  /** Native WhatsApp polls beside numbered menus. Off is numbers only, including when a chat asked for polls. */
+  polls: boolean;
   /** Blue ticks for messages the bot answers. Unaddressed group chatter stays unread. */
   readReceipts: boolean;
   /** Typing indicator while a handled message is in progress. */
@@ -73,8 +75,13 @@ export interface AppConfig {
   chat: ChatSettings;
   /** Empty leaves LlamaParse off. Local PDF, DOCX, and OCR readers still run. */
   llamaApiKey: string;
-  /** Empty leaves Steel off. TinyFish still fills applications and reads pages. */
+  /** Empty leaves Steel off, and a login wall gets the guided handoff. */
   steelApiKey: string;
+  /** Google OAuth for the student's own Gmail. Empty offers copy and mailto. */
+  googleOauthClientId: string;
+  googleOauthClientSecret: string;
+  /** Empty uses {CV_PUBLIC_BASE}/oauth/google/callback when that base is set. */
+  googleOauthRedirect: string;
   /** Empty leaves voice notes off. */
   deepgramApiKey: string;
   applySessionMinutes: number;
@@ -88,9 +95,15 @@ export interface AppConfig {
   announceOnDeploy: boolean;
   changelogPath: string;
   dataDir: string;
+  /** Empty skips the official X API. Hiring posts still come from TinyFish Search. */
+  xBearerToken: string;
 }
 
 export interface ChatSettings {
+  nvidiaApiKey: string;
+  nvidiaModel: string;
+  /** True only when NVIDIA_ENABLE_THINKING is explicitly on. */
+  nvidiaEnableThinking: boolean;
   cerebrasApiKey: string;
   openRouterApiKey: string;
   model: string;
@@ -172,7 +185,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     maxResults: intEnv(env, "MAX_SEARCH_RESULTS", 5, 1, 10),
     commandsPerWindow: intEnv(env, "COMMANDS_PER_WINDOW", 6, 1, 100),
     commandWindowMs: intEnv(env, "COMMAND_WINDOW_MS", 60_000, 1000, 3_600_000),
-    searchesPerWindow: intEnv(env, "SEARCHES_PER_WINDOW", 3, 1, 50),
+    searchesPerWindow: intEnv(env, "SEARCHES_PER_WINDOW", 8, 1, 50),
     searchWindowMs: intEnv(env, "SEARCH_WINDOW_MS", 600_000, 1000, 86_400_000),
     appliesPerWindow: intEnv(env, "APPLIES_PER_WINDOW", 3, 1, 50),
     applyWindowMs: intEnv(env, "APPLY_WINDOW_MS", 3_600_000, 1000, 86_400_000),
@@ -185,6 +198,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     groupAckAfterMs: intEnv(env, "GROUP_ACK_AFTER_MS", 4_000, 0, 60_000),
     interactiveMode: interactiveModeEnv(envValue(env, "INTERACTIVE_MODE")),
     interactiveMessages: boolEnv(env, "INTERACTIVE_MESSAGES", false),
+    polls: pollsEnv(env),
     readReceipts: boolEnv(env, "READ_RECEIPTS", true),
     typingIndicator: boolEnv(env, "TYPING_INDICATOR", true),
     pollMs: intEnv(env, "POLL_MS", 15_000, 0, 600_000),
@@ -208,6 +222,9 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     chat: chatSettings(env),
     llamaApiKey: envValue(env, "LLAMA_CLOUD_API_KEY"),
     steelApiKey: envValue(env, "STEEL_API_KEY"),
+    googleOauthClientId: envValue(env, "GOOGLE_OAUTH_CLIENT_ID"),
+    googleOauthClientSecret: envValue(env, "GOOGLE_OAUTH_CLIENT_SECRET"),
+    googleOauthRedirect: envValue(env, "GOOGLE_OAUTH_REDIRECT"),
     deepgramApiKey: envValue(env, "DEEPGRAM_API_KEY"),
     applySessionMinutes: intEnv(env, "APPLY_SESSION_MINUTES", 10, 1, 60),
     applyDailyPerUser: intEnv(env, "APPLY_DAILY_PER_USER", 2, 1, 50),
@@ -217,7 +234,22 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     announceOnDeploy: boolEnv(env, "ANNOUNCE_ON_DEPLOY", false),
     changelogPath: envValue(env, "CHANGELOG_PATH") || "./CHANGELOG.md",
     dataDir: dataDirEnv(env),
+    xBearerToken: envValue(env, "X_BEARER_TOKEN"),
   };
+}
+
+/** Callback URL. An explicit redirect wins. Otherwise the public CV host, when one is set. */
+export function googleRedirectUri(config: AppConfig): string {
+  if (config.googleOauthRedirect) return config.googleOauthRedirect;
+  const base = config.cvPublicBase.replace(/\/$/, "");
+  return base ? `${base}/oauth/google/callback` : "";
+}
+
+/** Startup line. The token itself is never included. */
+export function xSourceLine(enabled: boolean): string {
+  return enabled
+    ? "X API is on. Hiring posts still use TinyFish Search, and those queries share the search limit."
+    : "X hiring posts use TinyFish Search. X_BEARER_TOKEN is empty.";
 }
 
 /**
@@ -237,13 +269,19 @@ export function interactiveSendMode(config: AppConfig): "auto" | "on" | "off" {
 }
 
 export function chatStartupLine(config: AppConfig): string {
-  const key = config.chat.cerebrasApiKey ? "Cerebras API key is set" : "Cerebras API key is missing";
-  if (config.chat.cerebrasApiKey) {
-    const openRouter = config.chat.openRouterApiKey ? `, then OpenRouter ${config.chat.openRouterModel}` : "";
-    return `${key}. Chat is on. POST https://api.cerebras.ai/v1/chat/completions model ${config.chat.model}, then ${config.chat.fallbackModel}${openRouter}.`;
+  const key = config.chat.nvidiaApiKey ? "NVIDIA API key is set" : "NVIDIA API key is missing";
+  const steps: string[] = [];
+  if (config.chat.nvidiaApiKey) {
+    steps.push(`POST https://integrate.api.nvidia.com/v1/chat/completions model ${config.chat.nvidiaModel}`);
   }
-  if (config.chat.openRouterApiKey) return `${key}. Chat is on via OpenRouter (${config.chat.openRouterModel}).`;
-  return `${key}. Chat is off. Exact commands still work, and a clear request can run without a chat model.`;
+  if (config.chat.openRouterApiKey) steps.push(`OpenRouter ${config.chat.openRouterModel}`);
+  if (config.chat.cerebrasApiKey) {
+    steps.push(`POST https://api.cerebras.ai/v1/chat/completions model ${config.chat.model}, then ${config.chat.fallbackModel}`);
+  }
+  if (steps.length === 0) {
+    return `${key}. Chat is off. Exact commands still work, and a clear request can run without a chat model.`;
+  }
+  return `${key}. Chat is on. ${steps.join(", then ")}.`;
 }
 
 export function configForTests(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -272,6 +310,13 @@ function parseInviteEnv(raw: string): { codes: string[]; warnings: string[] } {
     codes.push(code);
   }
   return { codes, warnings };
+}
+
+function pollsEnv(env: NodeJS.ProcessEnv): boolean {
+  const raw = envValue(env, "POLLS").toLowerCase();
+  if (!raw || raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  throw new ConfigError("POLLS must be on or off");
 }
 
 function boolEnv(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
@@ -353,13 +398,22 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
     throw new ConfigError("CHAT_PERSONA is not a usable path");
   }
   return {
+    nvidiaApiKey: envValue(env, "NVIDIA_API_KEY"),
+    nvidiaModel: tokenEnv(env, "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    nvidiaEnableThinking: thinkingEnabled(env, "NVIDIA_ENABLE_THINKING"),
     cerebrasApiKey: envValue(env, "CEREBRAS_API_KEY"),
     openRouterApiKey: envValue(env, "OPENROUTER_API_KEY"),
-    model: tokenEnv(env, "CHAT_MODEL", "gpt-oss-120b"),
-    fallbackModel: tokenEnv(env, "CHAT_FALLBACK_MODEL", "qwen-3.8-27b"),
+    model: primaryChatModel(env),
+    fallbackModel: tokenEnv(env, "CHAT_FALLBACK_MODEL", "gpt-oss-120b"),
     openRouterModel: tokenEnv(env, "OPENROUTER_CHAT_MODEL", "openai/gpt-4o-mini"),
     personaPath,
   };
+}
+
+/** Blank and every other value keep thinking off. Only an explicit on turns it on. */
+function thinkingEnabled(env: NodeJS.ProcessEnv, key: string): boolean {
+  const raw = envValue(env, key).toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
 function decisionSettings(env: NodeJS.ProcessEnv): DecisionSettings {
@@ -447,9 +501,15 @@ function stripSlash(value: string): string {
   return value.replace(/\/$/, "");
 }
 
+/** CEREBRAS_MODEL wins when it is set. Otherwise CHAT_MODEL. Both stay on Cerebras. */
+function primaryChatModel(env: NodeJS.ProcessEnv): string {
+  if (envValue(env, "CEREBRAS_MODEL")) return tokenEnv(env, "CEREBRAS_MODEL", "qwen-3.8-27b");
+  return tokenEnv(env, "CHAT_MODEL", "qwen-3.8-27b");
+}
+
 function tokenEnv(env: NodeJS.ProcessEnv, key: string, fallback: string): string {
   const value = envValue(env, key) || fallback;
-  if (!/^[A-Za-z0-9._/-]{1,80}$/.test(value)) throw new ConfigError(`${key} has unsupported characters`);
+  if (!/^[A-Za-z0-9._:/-]{1,80}$/.test(value)) throw new ConfigError(`${key} has unsupported characters`);
   return value;
 }
 

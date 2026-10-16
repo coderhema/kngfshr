@@ -54,6 +54,10 @@ export interface SearchHit {
   snippet: string;
   /** Posted date text from the search hit, when the API sent one. */
   posted?: string;
+  /** True when an ATS board API listed this role as open. */
+  atsOpen?: boolean;
+  /** ISO date the ATS last updated the role. */
+  atsUpdated?: string;
 }
 
 export interface ListingDraft {
@@ -75,6 +79,10 @@ export interface ListingDraft {
   summary?: string;
   /** Raw posted-date text from a search hit, before it is parsed. */
   posted?: string;
+  /** True when an ATS board API listed this role as open. */
+  atsOpen?: boolean;
+  /** ISO date the ATS last updated the role. */
+  atsUpdated?: string;
 }
 
 export interface Listing {
@@ -132,11 +140,17 @@ export interface ApplicationRecord {
 
 export type RunStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
+export type RunErrorCategory = "SYSTEM_FAILURE" | "AGENT_FAILURE" | "BILLING_FAILURE" | "UNKNOWN";
+
 export interface RunSnapshot {
   runId: string;
   status: RunStatus;
   result?: unknown;
   errorMessage?: string;
+  /** Run-level code such as SITE_BLOCKED, TASK_FAILED, or TIMEOUT. */
+  errorCode?: string;
+  errorCategory?: RunErrorCategory;
+  retryAfterSeconds?: number;
 }
 
 export interface InboundDocument {
@@ -163,7 +177,25 @@ export interface InboundMessage {
   audio: InboundAudio | null;
   forwarded: boolean;
   /** The message this one quotes, when WhatsApp sent a reply context. */
-  replyTo: { id: string; senderJid: string } | null;
+  replyTo: QuotedMessage | null;
+  /** The other phone or LID jid on this stanza, when WhatsApp sent both. */
+  aliasJid?: string | null;
+  /** Original message id when this stanza is an edit of a message already handled. */
+  editedFromId?: string | null;
+}
+
+/** A WhatsApp quote. `text` is the quoted body, caption, or document name. */
+export interface QuotedMessage {
+  id: string;
+  senderJid: string;
+  text: string;
+}
+
+/** Ties a sent results list or confirmation to the search or application it came from. */
+export interface ReplyBind {
+  kind: "results" | "summary";
+  searchId: string;
+  applicationId: string;
 }
 
 export interface ReplyQuote {
@@ -191,12 +223,12 @@ export interface PromptSection {
  * fallback, with the index inside each item. The sender decides whether to try buttons, a list, or a poll.
  */
 export interface ReplyPrompt {
-  /** buttons: at most 3 quick-reply chips. list: a menu. The group sender may use a poll when allowPoll is set. */
+  /** buttons: at most 3 quick-reply chips. list: a menu. allowPoll also sends a native poll beside the numbered text. */
   kind: "buttons" | "list";
   title: string;
   buttonText: string;
   footer?: string;
-  /** Short menus can be a group poll. Previews and job results stay as text or a list because a poll cannot carry the body. */
+  /** Results, confirm, and short menus send a one-choice poll. The numbered text is still sent. */
   allowPoll: boolean;
   sections: PromptSection[];
 }
@@ -224,6 +256,26 @@ export interface Reply {
   /** Confirmation screenshot sent with imageCaption. */
   imagePath?: string;
   imageCaption?: string;
+  /** CV file sent with a guided handoff. */
+  documentPath?: string;
+  documentName?: string;
+  documentMime?: string;
+  /** Stored when this send is a results list or a confirmation summary. */
+  bind?: ReplyBind;
+  /** WhatsApp calendar card. The text is still sent, so a missed card is not silent. */
+  event?: {
+    name: string;
+    description: string;
+    startMs: number;
+    endMs: number;
+  };
+  /** Office pin for an on-site or hybrid job. Degrees, not a map link. */
+  location?: {
+    latitude: number;
+    longitude: number;
+    name: string;
+    address: string;
+  };
 }
 
 export interface Clock {

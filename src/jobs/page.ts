@@ -1,5 +1,6 @@
 import { assertNever } from "../assert-never.js";
 import { normalizeFields, type NeededField } from "./form.js";
+import { isAvatureJobDetail } from "./search.js";
 import { asRecord, stringField } from "../sources/json.js";
 import { readJobPage, type ApplicationForm, type JobPage } from "../tinyfish/client.js";
 
@@ -48,8 +49,12 @@ export async function readJobPageFast(url: string, fetchImpl?: typeof fetch): Pr
   const html = await fetchText(url, fetchPage);
   if (!html) return null;
   const parsed = parseDocument(html, url);
-  if (!parsed || !isReadableTitle(parsed.page.title)) return null;
-  return parsed;
+  const followed = await followAvatureApply(html, url, fetchPage, parsed);
+  const page = followed ?? parsed;
+  if (!page || !isReadableTitle(page.page.title)) return null;
+  if (page.fields.length > 0 || !isAvatureHost(url)) return page;
+  const fields = fieldsFromHtml(html);
+  return fields.length > 0 ? { ...page, fields } : page;
 }
 
 export function applicationFromFast(fast: FastJobPage): ApplicationForm {
@@ -71,12 +76,12 @@ export function pageFromPartial(result: unknown, pageUrl: string): JobPage | nul
 
 export function isReadableTitle(title: string): boolean {
   const text = title.replace(/\s+/g, " ").trim();
-  if (text.length < 2) return false;
+  if (text.length < 2 || /^\d+$/.test(text)) return false;
   return !UNREADABLE_TITLE.test(text);
 }
 
 /**
- * Turn a fetched page or Steel page text into a posting.
+ * Turn a fetched page or browser page text into a posting.
  * HTML and JSON-LD use the same parsers as the fast path. Plain text uses the first heading.
  */
 export function jobPageFromContent(text: string, pageUrl: string): JobPage | null {
@@ -605,6 +610,88 @@ function remoteWord(value: string): string {
   if (text.includes("remote") || text.includes("telecommute")) return "remote";
   if (text.includes("onsite") || text.includes("on-site") || text.includes("on site")) return "onsite";
   return "unknown";
+}
+
+/**
+ * Avature JobDetail pages link to the form with Apply Now.
+ * A login href stays on the posting; the filler treats that as a sign-in wall.
+ */
+async function followAvatureApply(
+  html: string,
+  pageUrl: string,
+  fetchImpl: typeof fetch,
+  parsed: FastJobPage | null,
+): Promise<FastJobPage | null> {
+  if (!parsed || !isAvatureJobDetail(pageUrl)) return parsed;
+  const target = avatureApplyTarget(html, pageUrl);
+  if (!target || target.login) return parsed;
+  const formHtml = await fetchText(target.url, fetchImpl);
+  const fields = formHtml ? fieldsFromHtml(formHtml) : [];
+  return { page: { ...parsed.page, applyUrl: target.url }, fields };
+}
+
+/** The first Apply Now link on an Avature posting. Login links are flagged and not followed. */
+export function avatureApplyTarget(html: string, pageUrl: string): { url: string; login: boolean } | null {
+  const pattern = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  for (const match of html.matchAll(pattern)) {
+    const text = (match[2] ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    if (!/^(?:apply now|apply)$/i.test(text)) continue;
+    const url = absoluteHttp(decodeEntities(match[1] ?? ""), pageUrl);
+    if (!url) continue;
+    const path = new URL(url).pathname;
+    return { url, login: /\/(?:login|signin|sign-in)(?:\/|$)/i.test(path) };
+  }
+  return null;
+}
+
+function isAvatureHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+    return host === "avature.net" || host.endsWith(".avature.net");
+  } catch {
+    return false;
+  }
+}
+
+function absoluteHttp(href: string, pageUrl: string): string {
+  try {
+    const url = new URL(href, pageUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return "";
+  }
+}
+
+/** Required inputs on an employer form, so the student is asked before confirm. */
+export function fieldsFromHtml(html: string): NeededField[] {
+  const shaped: Array<{ key: string; label: string; required: boolean }> = [];
+  for (const match of html.matchAll(/<(input|textarea|select)\b([^>]*)>/gi)) {
+    const tag = (match[1] ?? "").toLowerCase();
+    const attrs = match[2] ?? "";
+    const type = htmlAttr(attrs, "type").toLowerCase();
+    if (tag === "input" && /^(?:hidden|submit|button|reset|image|checkbox|radio)$/.test(type)) continue;
+    const required = /\brequired\b/i.test(attrs) || htmlAttr(attrs, "aria-required") === "true";
+    if (!required && type !== "email" && type !== "tel" && type !== "file") continue;
+    const id = htmlAttr(attrs, "id");
+    const label = labelForControl(html, id) || htmlAttr(attrs, "aria-label") || htmlAttr(attrs, "placeholder") || htmlAttr(attrs, "name");
+    if (!label) continue;
+    shaped.push({ key: keyFromLabel(label), label, required: true });
+  }
+  return normalizeFields(shaped);
+}
+
+function htmlAttr(attrs: string, name: string): string {
+  const match = attrs.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, "i"));
+  return match?.[1] ? decodeEntities(match[1]).replace(/\s+/g, " ").trim() : "";
+}
+
+function labelForControl(html: string, id: string): string {
+  if (!id) return "";
+  const escaped = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = html.match(new RegExp(`<label\\b[^>]*\\bfor=["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/label>`, "i"));
+  return match?.[1] ? decodeEntities(match[1]).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : "";
 }
 
 async function fetchJson(url: string, fetchImpl: typeof fetch): Promise<unknown | null> {

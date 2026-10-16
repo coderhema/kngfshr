@@ -5,6 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 
 import { describe, expect, it } from "vitest";
 
+import { emptyDraft } from "./jobs/search-draft.js";
+import { planReminders, REMINDER_GRACE_MS } from "./reminders/schedule.js";
 import { toCatalogListing } from "./opportunities/normalize.js";
 import { posting } from "./sources/posting.js";
 import { Store } from "./store.js";
@@ -39,6 +41,24 @@ function profile(overrides: Partial<Profile> = {}): Profile {
 }
 
 describe("Store", () => {
+  it("splits a stored name that still contains an email label", () => {
+    const store = open();
+    store.saveProfile(
+      profile({
+        name: "Tolulope Olugbemi email: olugbemiopedepo@gmail.com",
+        email: "",
+        phone: "",
+      }),
+    );
+    expect(store.getProfile("15550002222@s.whatsapp.net")).toMatchObject({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+      phone: "",
+    });
+    expect(store.getProfile("15550002222@s.whatsapp.net")?.name).toBe("Tolulope Olugbemi");
+    store.close();
+  });
+
   it("saves a profile, the latest search, and application status", () => {
     const store = open();
     store.saveProfile(profile());
@@ -254,6 +274,11 @@ describe("Store", () => {
       ),
     ]);
     store.appendChat("15550002222@s.whatsapp.net", "nurse jobs", "Ward nurse", 3);
+    const draft = emptyDraft(3);
+    draft.company = "Goldman Sachs";
+    draft.role = "data analytics";
+    store.saveSearchDraft("15550002222@s.whatsapp.net", draft, 3);
+    expect(store.getSearchDraft("15550002222@s.whatsapp.net", 3)?.company).toBe("Goldman Sachs");
     expect(store.recentChat("15550002222@s.whatsapp.net").map((turn) => turn.role)).toEqual(["user", "assistant"]);
     store.deleteStudent("15550002222@s.whatsapp.net");
     expect(store.getProfile("15550002222@s.whatsapp.net")).toBeNull();
@@ -261,6 +286,48 @@ describe("Store", () => {
     expect(store.recentChat("15550002222@s.whatsapp.net")).toEqual([]);
     expect(store.profileByCvToken(token)).toBeNull();
     expect(store.listRankableCatalog(now).map((item) => item.externalId)).toEqual(["nurse"]);
+    expect(store.outboundRef("list-1")).toBeNull();
+    expect(store.getSearchDraft("15550002222@s.whatsapp.net", 3)).toBeNull();
+    store.close();
+  });
+
+  it("looks up a sent list by message id and drops it with the student", () => {
+    const store = Store.open(":memory:");
+    const user = "15550002222@s.whatsapp.net";
+    const saved = store.saveSearch({
+      userJid: user,
+      role: "nurse",
+      location: "Lagos",
+      query: "nurse",
+      createdAt: 1_000,
+      listings: [
+        { title: "Older two", siteName: "A", url: "https://jobs.example/older-2", snippet: "two" },
+      ],
+    });
+    store.rememberOutbound({
+      messageId: "list-1",
+      chatJid: user,
+      kind: "results",
+      searchId: saved.id,
+      applicationId: "",
+      now: 1_000,
+    });
+    expect(store.outboundRef("list-1")?.searchId).toBe(saved.id);
+    expect(store.searchById(saved.id)?.listings[0]?.url).toBe("https://jobs.example/older-2");
+    const week = 7 * 24 * 60 * 60 * 1000;
+    store.rememberOutbound({
+      messageId: "list-2",
+      chatJid: user,
+      kind: "summary",
+      searchId: "",
+      applicationId: "app-1",
+      now: 1_000 + week + 1,
+    });
+    expect(store.outboundRef("list-1", 1_000 + week + 1)).toBeNull();
+    expect(store.outboundRef("list-2")?.kind).toBe("summary");
+    store.deleteStudent(user);
+    expect(store.outboundRef("list-2")).toBeNull();
+    expect(store.searchById(saved.id)).toBeNull();
     store.close();
   });
 
@@ -401,5 +468,87 @@ describe("Store", () => {
     expect(again.getProfile("15550002222@s.whatsapp.net")?.links).toBe("");
     expect(again.trafficSnapshot(at).users).toBe(1);
     again.close();
+  });
+
+  it("reopens a poll secret, the last vote, and the chat switch", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kngfshr-poll-store-"));
+    const path = join(dir, "polls.sqlite");
+    const secret = new Uint8Array(32);
+    secret[0] = 7;
+    secret[31] = 9;
+    const first = Store.open(path);
+    first.savePoll({
+      id: "poll1",
+      chatJid: "120363999@g.us",
+      creatorJid: "15550001111:1@s.whatsapp.net",
+      creatorJids: ["15550001111:1@s.whatsapp.net", "15550001111@s.whatsapp.net", "999@lid"],
+      secret,
+      options: [
+        { name: "Apply 2", id: "apply 2" },
+        { name: "Confirm", id: "confirm" },
+      ],
+      createdAt: 1_000,
+    });
+    first.rememberPollSelection("poll1", "15550002222", "apply 2", 1_000);
+    first.setChatPolls("120363999@g.us", false, 1_000);
+    first.close();
+
+    const second = Store.open(path);
+    const poll = second.getPoll("poll1");
+    expect(poll?.secret).toEqual(secret);
+    expect(poll?.creatorJids).toContain("999@lid");
+    expect(poll?.options.map((option) => option.id)).toEqual(["apply 2", "confirm"]);
+    expect(second.lastPollSelection("poll1", "15550002222")).toBe("apply 2");
+    expect(second.chatPollsEnabled("120363999@g.us")).toBe(false);
+    expect(second.chatPollsEnabled("15550002222@s.whatsapp.net")).toBeNull();
+    second.close();
+  });
+
+  it("reopens a reminder, a geocode, and a pin, and drops them when the student is deleted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kngfshr-remind-"));
+    const path = join(dir, "reminders.sqlite");
+    const user = "15550002222@s.whatsapp.net";
+    const device = "15550002222:1@s.whatsapp.net";
+    const now = Date.UTC(2026, 10, 1, 12, 0, 0);
+    const first = Store.open(path);
+    const drafts = planReminders({
+      userJid: user,
+      title: "Ward nurse",
+      company: "Kuda",
+      url: "https://jobs.example/ward",
+      place: "Lagos, Nigeria",
+      deadlineText: "2026-11-20",
+      appliedAt: now,
+      now,
+      timeZone: "Africa/Lagos",
+      language: "en",
+    });
+    expect(first.insertReminders(drafts, now)).toHaveLength(2);
+    expect(first.insertReminders(drafts, now)).toHaveLength(0);
+    first.writeGeocode("lagos, nigeria", { latitude: 6.45, longitude: 3.4, name: "Lagos", address: "Lagos, Nigeria", confidence: 0.6 }, now);
+    first.writeGeocode("nowhere", null, now);
+    first.rememberPin(device, "https://jobs.example/ward", now);
+    first.close();
+
+    const second = Store.open(path);
+    expect(second.listReminders(device).map((reminder) => reminder.kind)).toEqual(["followup", "deadline"]);
+    expect(second.readGeocode("lagos, nigeria")?.hit).toMatchObject({ latitude: 6.45, longitude: 3.4 });
+    expect(second.readGeocode("nowhere")).toEqual({ hit: null });
+    expect(second.pinSent(user, "https://jobs.example/ward")).toBe(true);
+    expect(second.takeUnsentReminderCards(device)).toHaveLength(2);
+    const fireAt = second.listReminders(user)[0]?.fireAt ?? 0;
+    expect(second.claimDueReminders(fireAt - 1, REMINDER_GRACE_MS)).toEqual([]);
+    const due = second.claimDueReminders(fireAt + 60_000, REMINDER_GRACE_MS);
+    expect(due.map((reminder) => reminder.kind)).toEqual(["followup"]);
+    expect(second.claimDueReminders(fireAt + 40 * 60 * 60 * 1000, REMINDER_GRACE_MS)).toEqual([]);
+    expect(second.listReminders(user).map((reminder) => reminder.kind)).toEqual(["deadline"]);
+    const snoozed = second.snoozeLatest(user, fireAt + 60_000, "Africa/Lagos");
+    expect(snoozed?.kind).toBe("followup");
+    expect(second.takeUnsentReminderCards(user).map((reminder) => reminder.kind)).toEqual(["followup"]);
+    second.deleteStudent(user);
+    expect(second.listReminders(user)).toEqual([]);
+    expect(second.pinSent(user, "https://jobs.example/ward")).toBe(false);
+    expect(second.readGeocode("lagos, nigeria")?.hit?.latitude).toBe(6.45);
+    second.close();
   });
 });

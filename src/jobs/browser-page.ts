@@ -1,0 +1,618 @@
+import type { Locator, Page } from "playwright-core";
+
+import type { FieldKind, PageField, SteelPage } from "../steel/fill.js";
+import type { Logger } from "../types.js";
+
+export interface CdpBrowser {
+  contexts(): Array<{ pages(): Page[] }>;
+  close(): Promise<void>;
+}
+
+/** A CV sent as bytes. A remote browser cannot read a local path. */
+export interface UploadFile {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+}
+
+export function firstPage(browser: CdpBrowser): Page {
+  const page = browser.contexts()[0]?.pages()[0];
+  if (!page) throw new Error("Browser session has no page");
+  return page;
+}
+
+/**
+ * Playwright page narrowed to what the filler reads and writes.
+ * With a file, upload sends its bytes. Without one, upload treats the path as a file already inside the session.
+ */
+export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null = null, log: Logger | null = null): SteelPage {
+  const page = firstPage(browser);
+  const controls = new Map<string, ControlHint>();
+  return {
+    async goto(url) {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    },
+    url: () => page.url(),
+    async text() {
+      return page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+    },
+    async fields() {
+      const read = await readFields(page);
+      rememberControls(controls, read);
+      return read;
+    },
+    async fill(id, value) {
+      const locator = await findControl(page, id, controls.get(id));
+      if (!locator) return false;
+      const role = await locator.getAttribute("role").catch(() => null);
+      const popup = await locator.getAttribute("aria-haspopup").catch(() => null);
+      try {
+        if (role === "combobox" || popup === "listbox" || popup === "true") return await chooseCombo(page, locator, value);
+        await locator.fill(value, { timeout: CONTROL_TIMEOUT_MS });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async select(id, value) {
+      const locator = await findControl(page, id, controls.get(id));
+      if (!locator) throw new Error(`Missing field ${id}`);
+      try {
+        await locator.selectOption({ label: value }, { timeout: CONTROL_TIMEOUT_MS });
+      } catch {
+        await locator.selectOption(value, { timeout: CONTROL_TIMEOUT_MS });
+      }
+    },
+    upload: (id, filePath) => (file ? page.locator(cssId(id)).setInputFiles(file) : uploadSessionPath(page, id, filePath)),
+    async check(id) {
+      const locator = await findControl(page, id, controls.get(id));
+      if (!locator) throw new Error(`Missing field ${id}`);
+      await locator.check({ timeout: CONTROL_TIMEOUT_MS });
+    },
+    click: (pattern) => clickNamed(page, pattern, log),
+    async screenshot() {
+      return new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
+    },
+    async wait(ms) {
+      await page.waitForTimeout(ms);
+    },
+  };
+}
+
+export function uploadFile(cv: { bytes: Uint8Array; fileName: string; mime: string }): UploadFile {
+  return { name: safeFileName(cv.fileName, cv.mime), mimeType: uploadMime(cv.mime), buffer: Buffer.from(cv.bytes) };
+}
+
+export function uploadMime(mime: string): string {
+  if (mime.includes("pdf")) return "application/pdf";
+  if (mime.includes("word") || mime.includes("officedocument")) {
+    return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
+  if (mime.startsWith("text/")) return "text/plain";
+  return "application/pdf";
+}
+
+export function safeFileName(fileName: string, mime: string): string {
+  const cleaned = fileName.replace(/[^A-Za-z0-9._-]/g, "").slice(0, 40);
+  if (cleaned.includes(".")) return cleaned;
+  if (mime.includes("word") || mime.includes("officedocument")) return "cv.docx";
+  return "cv.pdf";
+}
+
+const DENY = /\b(sign[\s-]?in|log[\s-]?in|create an account|sign[\s-]?up|register|linkedin|google|facebook)\b/i;
+
+const WORKDAY_APPLY_ORDER = ["adventureButton", "applyButton", "applyManually", "autofillWithResume"] as const;
+const WORKDAY_APPLY_WAIT_MS = 12_000;
+const APPLY_SELECTOR = [
+  '[data-automation-id="adventureButton"]',
+  '[data-automation-id="applyButton"]',
+  '[data-uxi-widget-type="adventureButton"]',
+  '[data-uxi-element-id="Apply_adventureButton"]',
+].join(", ");
+
+/** Label Workday puts on an apply control. Empty when the id is not one of those buttons. */
+export function workdayApplyLabel(automationId: string): string {
+  switch (automationId) {
+    case "adventureButton":
+    case "applyButton":
+      return "Apply";
+    case "applyManually":
+    case "autofillWithResume":
+      return "Apply Manually";
+    default:
+      return "";
+  }
+}
+
+/** First Workday apply id whose label matches, ignoring nav links that sit ahead of it. */
+export function pickWorkdayApplyId(ids: readonly string[], pattern: RegExp): string {
+  for (const id of WORKDAY_APPLY_ORDER) {
+    if (!ids.includes(id)) continue;
+    const label = workdayApplyLabel(id);
+    if (!label || DENY.test(label) || !pattern.test(label)) continue;
+    return id;
+  }
+  return "";
+}
+
+function waitsForAdventureButton(pattern: RegExp): boolean {
+  if (/manually|autofill/i.test(pattern.source)) return false;
+  return pattern.test("Apply");
+}
+
+function isWorkdayHost(url: string): boolean {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "").toLowerCase().endsWith("myworkdayjobs.com");
+  } catch {
+    return false;
+  }
+}
+
+async function clickNamed(page: Page, pattern: RegExp, log: Logger | null): Promise<boolean> {
+  if (isWorkdayHost(page.url()) && waitsForAdventureButton(pattern)) {
+    if (await waitForWorkdayApply(page)) {
+      if (await clickWorkdayApply(page, pattern)) return true;
+      if (await clickApplyText(page)) return true;
+    }
+    const ids = await automationIds(page);
+    log?.warn(`Workday apply missing. automation ids: ${ids.join(" ") || "none"}`);
+    const applyUrl = workdayApplyUrl(page.url());
+    if (!applyUrl) return false;
+    await page.goto(applyUrl, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => undefined);
+    return page.url().replace(/\/+$/, "").endsWith("/apply");
+  }
+  if (isWorkdayHost(page.url()) && /manually|autofill/i.test(pattern.source)) {
+    const ready = await page
+      .locator('[data-automation-id="applyManually"], [data-automation-id="autofillWithResume"]')
+      .first()
+      .waitFor({ state: "visible", timeout: 8_000 })
+      .then(() => true)
+      .catch(() => false);
+    if (ready && (await clickWorkdayApply(page, pattern))) return true;
+  }
+  return clickLabeled(page, pattern);
+}
+
+async function waitForWorkdayApply(page: Page): Promise<boolean> {
+  const deadline = Date.now() + WORKDAY_APPLY_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (await page.locator(APPLY_SELECTOR).first().isVisible().catch(() => false)) return true;
+    const ids = await automationIds(page);
+    if (ids.includes("jobPostingPage") && !ids.some((id) => id === "adventureButton" || id === "applyButton")) return false;
+    await page.waitForTimeout(250);
+  }
+  return page.locator(APPLY_SELECTOR).first().isVisible().catch(() => false);
+}
+
+async function clickApplyText(page: Page): Promise<boolean> {
+  const named = page.getByRole("button", { name: /^apply$/i }).or(page.getByRole("link", { name: /^apply$/i }));
+  const item = named.first();
+  if (!(await item.isVisible().catch(() => false))) return false;
+  try {
+    await item.click({ timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function automationIds(page: Page): Promise<string[]> {
+  const ids = await page
+    .locator("[data-automation-id]")
+    .evaluateAll((elements) =>
+      elements
+        .map((element) => element.getAttribute("data-automation-id") ?? "")
+        .filter((id) => id.length > 0),
+    )
+    .catch(() => [] as string[]);
+  return [...new Set(ids)].slice(0, 40);
+}
+
+function workdayApplyUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.hostname.replace(/^www\./, "").toLowerCase().endsWith("myworkdayjobs.com")) return "";
+    if (!/\/job\//i.test(parsed.pathname) || /\/apply\/?$/i.test(parsed.pathname)) return "";
+    const path = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${path}/apply`;
+  } catch {
+    return "";
+  }
+}
+
+/** Workday paints Apply after the shell loads. The id is on the page once the job posting hydrates. */
+async function clickWorkdayApply(page: Page, pattern: RegExp): Promise<boolean> {
+  if (pattern.test("Apply") && !/manually|autofill/i.test(pattern.source)) {
+    const direct = page.locator(APPLY_SELECTOR).first();
+    if ((await direct.count().catch(() => 0)) > 0) {
+      try {
+        await direct.click({ timeout: 5_000 });
+        return true;
+      } catch {
+        // The control is in the DOM and not clickable yet. The named ids are next.
+      }
+    }
+  }
+  for (const id of WORKDAY_APPLY_ORDER) {
+    const item = page.locator(`[data-automation-id="${id}"]`).first();
+    if ((await item.count()) === 0) continue;
+    const label = workdayApplyLabel(id);
+    if (!label || DENY.test(label) || !pattern.test(label)) continue;
+    try {
+      await item.click({ timeout: 5_000 });
+      return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+async function clickLabeled(page: Page, pattern: RegExp): Promise<boolean> {
+  const buttons = page.locator("button, [role=button], input[type=submit], a, [data-automation-id]");
+  const count = await buttons.count();
+  for (let index = 0; index < Math.min(count, 60); index += 1) {
+    const item = buttons.nth(index);
+    if (!(await item.isVisible().catch(() => false))) continue;
+    const visible = (await item.innerText().catch(() => "")) || (await item.getAttribute("value")) || "";
+    const aria = (await item.getAttribute("aria-label").catch(() => "")) ?? "";
+    const automation = (await item.getAttribute("data-automation-id").catch(() => "")) ?? "";
+    const named = workdayApplyLabel(automation);
+    const name = (visible || aria || named).replace(/\s+/g, " ").trim();
+    if (!name || DENY.test(name) || !pattern.test(name)) continue;
+    try {
+      await item.click({ timeout: 5_000 });
+      return true;
+    } catch {
+      continue;
+    }
+  }
+  return false;
+}
+
+const CONTROL_TIMEOUT_MS = 4_000;
+const SVG_FALLBACK = /svgs not supported by this browser/gi;
+
+/** Drop the placeholder browsers put inside inline SVGs so it never becomes the question. */
+export function cleanFieldLabel(raw: string): string {
+  return raw.replace(SVG_FALLBACK, " ").replace(/\s+/g, " ").trim();
+}
+
+/** One control as read from the page, before radio buttons that share a name are grouped. */
+export interface PageControl {
+  id: string;
+  tag: string;
+  type: string;
+  label: string;
+  group: string;
+  name: string;
+  required: boolean;
+  options: readonly string[];
+  /** File input accept attribute, e.g. ".pdf,.doc" or "image/*". */
+  accept?: string;
+}
+
+interface ControlHint {
+  label: string;
+  name: string;
+}
+
+function rememberControls(controls: Map<string, ControlHint>, fields: readonly PageField[]): void {
+  controls.clear();
+  for (const field of fields) {
+    controls.set(field.id, { label: field.label, name: field.name ?? "" });
+    for (const [option, optionId] of Object.entries(field.optionIds ?? {})) {
+      controls.set(optionId, { label: option, name: field.name ?? "" });
+    }
+  }
+}
+
+/** The id Playwright stored may already be gone. The label and name are still on the new node. */
+async function findControl(page: Page, id: string, hint: ControlHint | undefined): Promise<Locator | null> {
+  const byId = page.locator(cssId(id));
+  if ((await byId.count().catch(() => 0)) > 0) return byId.first();
+  const name = hint?.name.trim() ?? "";
+  const label = hint?.label.trim() ?? "";
+  if (name) {
+    const byName = page.locator(`[name="${escapeAttr(name)}"]`);
+    const count = await byName.count().catch(() => 0);
+    if (count === 1) return byName.first();
+    if (count > 1 && label) {
+      const named = page.getByRole("radio", { name: label, exact: true });
+      if ((await named.count().catch(() => 0)) === 1) return named.first();
+    }
+  }
+  if (!label) return null;
+  const exact = page.getByLabel(label, { exact: true });
+  if ((await exact.count().catch(() => 0)) === 1) return exact.first();
+  const loose = page.getByLabel(label);
+  if ((await loose.count().catch(() => 0)) === 1) return loose.first();
+  return null;
+}
+
+function escapeAttr(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+}
+
+async function readFields(page: Page): Promise<PageField[]> {
+  // Keep this callback free of named helpers: tsx/esbuild wraps them in __name, which the page does not have.
+  const raw = await page.locator("input, textarea, select").evaluateAll((elements) =>
+    elements.map((element, index) => {
+      const node = element as HTMLInputElement;
+      const id = node.id || `kngfshr-${index}`;
+      if (!node.id) node.id = id;
+      const fieldset = node.closest("fieldset");
+      const groupNode = node.closest("[role='radiogroup'], [role='group']");
+      return {
+        id,
+        tag: node.tagName.toLowerCase(),
+        type: (node.getAttribute("type") || node.tagName).toLowerCase(),
+        name: node.getAttribute("name") ?? "",
+        accept: node.getAttribute("accept") ?? "",
+        labelParts: [
+          node.labels?.[0]?.textContent ?? "",
+          (node.getAttribute("aria-labelledby") ?? "")
+            .split(/\s+/)
+            .map((part) => document.getElementById(part)?.textContent ?? "")
+            .join(" "),
+          node.getAttribute("aria-label") ?? "",
+          node.parentElement?.tagName === "LABEL" ? (node.parentElement.textContent ?? "") : "",
+          node.previousElementSibling?.textContent ?? "",
+        ],
+        placeholder: node.getAttribute("placeholder") ?? "",
+        groupParts: [fieldset?.querySelector("legend")?.textContent ?? "", groupNode?.getAttribute("aria-label") ?? "", (groupNode?.getAttribute("aria-labelledby") ?? "")
+            .split(/\s+/)
+            .map((part) => document.getElementById(part)?.textContent ?? "")
+            .join(" ")],
+        options: node.tagName === "SELECT" ? [...(node as unknown as HTMLSelectElement).options].map((option) => option.textContent ?? "") : [],
+        nativeRequired: node.required === true,
+        ariaRequired: node.getAttribute("aria-required") === "true" || node.closest("[aria-required='true']") !== null,
+      };
+    }),
+  );
+  return assemblePageFields(raw.map((item) => controlFromRaw(item)));
+}
+
+/** What readFields pulls out of the page, before any cleanup. */
+export interface RawPageControl {
+  id: string;
+  tag: string;
+  type: string;
+  name: string;
+  accept: string;
+  labelParts: readonly string[];
+  placeholder: string;
+  groupParts: readonly string[];
+  options: readonly string[];
+  nativeRequired: boolean;
+  ariaRequired: boolean;
+}
+
+/** Strip icon fallback text and squash whitespace. Runs in Node, never inside page.evaluate. */
+export function tidyPageText(value: string): string {
+  return value.replace(/svgs not supported by this browser\.?/gi, " ").replace(/\s+/g, " ").trim();
+}
+
+function humanizeName(value: string): string {
+  const last = value.split(/[[\].]/).filter(Boolean).pop() ?? "";
+  return last.replace(/[_-]+/g, " ");
+}
+
+export function controlFromRaw(raw: RawPageControl): PageControl {
+  const label =
+    [...raw.labelParts, humanizeName(raw.name), raw.placeholder]
+      .map((part) => tidyPageText(part))
+      .find((part) => part.length > 1 && part.length < 160 && !/^select\.{0,3}$/i.test(part)) ?? "";
+  const group = raw.groupParts.map((part) => tidyPageText(part)).find((part) => part.length > 1 && part.length < 160) ?? "";
+  const options = raw.options
+    .map((option) => tidyPageText(option))
+    .filter((option) => option.length > 0)
+    .slice(0, 12);
+  const starred = /\*/.test(label) || /\*/.test(group);
+  return {
+    id: raw.id,
+    type: raw.type,
+    label,
+    group,
+    name: raw.name,
+    required: Boolean(label || group) && (raw.nativeRequired || raw.ariaRequired || starred),
+    tag: raw.tag,
+    options,
+    ...(raw.accept ? { accept: raw.accept } : {}),
+  };
+}
+
+/** Radios that share a name are one question. The legend is the question; each button is an option. */
+export function assemblePageFields(raw: readonly PageControl[]): PageField[] {
+  const seen = new Set<string>();
+  const fields: PageField[] = [];
+  for (const control of raw) {
+    const kind = fieldKind(control.tag, control.type);
+    if (kind !== "radio") {
+      fields.push(controlField(control, kind));
+      continue;
+    }
+    const key = control.name || control.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const group = raw.filter((item) => fieldKind(item.tag, item.type) === "radio" && (item.name || item.id) === key);
+    fields.push(radioField(group));
+  }
+  return fields;
+}
+
+function controlField(control: PageControl, kind: FieldKind): PageField {
+  const label = cleanFieldLabel(control.label);
+  const options = control.options.map((option) => cleanFieldLabel(option)).filter((option) => option.length > 0);
+  return {
+    id: control.id,
+    kind,
+    label,
+    required: control.required && label.length > 0,
+    ...(control.name ? { name: control.name } : {}),
+    ...(options.length > 0 ? { options } : {}),
+    ...(control.accept ? { accept: control.accept } : {}),
+  };
+}
+
+function radioField(group: readonly PageControl[]): PageField {
+  const first = group[0];
+  if (!first) return { id: "", kind: "radio", label: "", required: false };
+  const optionIds: Record<string, string> = {};
+  const options: string[] = [];
+  for (const control of group) {
+    const option = cleanFieldLabel(control.label);
+    if (!option || optionIds[option]) continue;
+    options.push(option);
+    optionIds[option] = control.id;
+  }
+  const legend = group.map((control) => cleanFieldLabel(control.group)).find((label) => label.length > 1 && !/^(yes|no)$/i.test(label));
+  return {
+    id: first.id,
+    kind: "radio",
+    label: legend || options.join(" / "),
+    required: group.some((control) => control.required),
+    ...(first.name ? { name: first.name } : {}),
+    ...(options.length > 0 ? { options, optionIds } : {}),
+  };
+}
+
+function fieldKind(tag: string, type: string): FieldKind {
+  if (tag === "select") return "select";
+  if (tag === "textarea") return "text";
+  switch (type) {
+    case "email":
+      return "email";
+    case "tel":
+      return "tel";
+    case "url":
+      return "url";
+    case "number":
+      return "number";
+    case "date":
+      return "date";
+    case "file":
+      return "file";
+    case "radio":
+      return "radio";
+    case "checkbox":
+      return "checkbox";
+    case "password":
+      return "password";
+    case "hidden":
+    case "submit":
+    case "button":
+    case "reset":
+    case "image":
+      return "hidden";
+    case "search":
+    case "text":
+      return "text";
+    default:
+      return "text";
+  }
+}
+
+/** Steel stores uploads inside the session, so the input gets that path over CDP. */
+async function uploadSessionPath(page: Page, id: string, filePath: string): Promise<void> {
+  try {
+    const cdp = await page.context().newCDPSession(page);
+    const document = (await cdp.send("DOM.getDocument")) as { root?: { nodeId?: number } };
+    const root = document.root?.nodeId;
+    if (!root) {
+      await page.locator(cssId(id)).setInputFiles(filePath);
+      return;
+    }
+    const found = (await cdp.send("DOM.querySelector", { nodeId: root, selector: cssId(id) })) as { nodeId?: number };
+    if (!found.nodeId) {
+      await page.locator(cssId(id)).setInputFiles(filePath);
+      return;
+    }
+    await cdp.send("DOM.setFileInputFiles", { files: [filePath], nodeId: found.nodeId });
+  } catch {
+    await page.locator(cssId(id)).setInputFiles(filePath);
+  }
+}
+
+/**
+ * Pick a visible combobox option. A typed value stays when the control is free text.
+ * Returns false when a list opened and nothing matched, so the caller can ask.
+ */
+const COUNTRY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  "united kingdom": ["UK"],
+  "united states": ["US"],
+  "united states of america": ["US"],
+  "united arab emirates": ["UAE"],
+};
+
+async function chooseCombo(page: Page, locator: Locator, value: string): Promise<boolean> {
+  if (await pickOption(page, locator, value)) return true;
+  for (const alias of COUNTRY_ALIASES[value.trim().toLowerCase()] ?? []) {
+    if (await pickOption(page, locator, alias)) return true;
+  }
+  const token = value.split(/[,(]/)[0]?.trim() ?? "";
+  if (token.length >= 3 && token.toLowerCase() !== value.toLowerCase() && (await pickOption(page, locator, token))) return true;
+  await locator.fill("").catch(() => undefined);
+  await page.keyboard.press("Escape").catch(() => undefined);
+  return false;
+}
+
+async function pickOption(page: Page, locator: Locator, value: string): Promise<boolean> {
+  try {
+    await locator.click({ timeout: 5_000 });
+    await locator.fill("");
+    await locator.pressSequentially(value, { delay: 15 });
+  } catch {
+    await page.keyboard.press("Escape").catch(() => undefined);
+    return false;
+  }
+  let controls = await locator.getAttribute("aria-controls");
+  let expanded = await locator.getAttribute("aria-expanded");
+  const deadline = Date.now() + 1_500;
+  while (!controls && expanded !== "true" && Date.now() < deadline) {
+    await page.waitForTimeout(100);
+    controls = await locator.getAttribute("aria-controls");
+    expanded = await locator.getAttribute("aria-expanded");
+  }
+  const options = controls ? page.locator(`[id="${controls.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"] [role="option"]`) : page.locator('[role="option"]');
+  await options.first().waitFor({ state: "visible", timeout: 1_500 }).catch(() => undefined);
+  const count = await options.count();
+  let best = -1;
+  let bestRank = 99;
+  let visible = 0;
+  for (let index = 0; index < Math.min(count, 20); index += 1) {
+    const item = options.nth(index);
+    if (!(await item.isVisible().catch(() => false))) continue;
+    visible += 1;
+    const name = ((await item.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    const rank = optionRank(name, value);
+    if (rank < bestRank) {
+      bestRank = rank;
+      best = index;
+    }
+  }
+  if (best >= 0 && bestRank <= 2) {
+    await options.nth(best).click();
+    return true;
+  }
+  await page.keyboard.press("Escape").catch(() => undefined);
+  if (visible === 0 && !controls && expanded !== "true") return true;
+  await locator.fill("").catch(() => undefined);
+  return false;
+}
+
+/** Lower is a closer label. 99 means the option is a different choice. */
+export function optionRank(option: string, value: string): number {
+  const left = option.trim().toLowerCase();
+  const right = value.trim().toLowerCase();
+  if (!left || !right) return 99;
+  if (left === right) return 0;
+  if (left.startsWith(`${right},`) || left.startsWith(`${right} `)) return 1;
+  const escaped = right.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`\\b${escaped}\\b`, "i").test(option)) return 2;
+  return 99;
+}
+
+function cssId(id: string): string {
+  return `[id="${id.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"]`;
+}

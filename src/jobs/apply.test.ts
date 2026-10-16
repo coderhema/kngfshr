@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Profile } from "../types.js";
-import { applicationGoal, applyBlocker, blockerSentence, interpretRun, readApplicationResult } from "./apply.js";
+import { applicationGoal, applyBlocker, blockerSentence, interpretRun, missingAnswerLabels, readApplicationResult, skipsSignIn, stepFailureText, studentStopText } from "./apply.js";
 
 const profile: Profile = {
   userJid: "15550002222@s.whatsapp.net",
@@ -56,8 +56,8 @@ describe("applicationGoal", () => {
       job,
       { mode: "local" },
     );
-    expect(local.toLowerCase()).toContain("not reachable");
-    expect(local.toLowerCase()).toContain("do not invent a file or a url");
+    expect(local.toLowerCase()).toContain("attached to this fill");
+    expect(local.toLowerCase()).toContain("do not say that no cv file or link is available");
   });
 });
 
@@ -99,11 +99,49 @@ describe("interpretRun", () => {
     ).toMatchObject({ status: "failed" });
   });
 
+  it("pauses for confirm or one screening question, and names the failed step", () => {
+    expect(
+      interpretRun({
+        runId: "run-1",
+        status: "COMPLETED",
+        result: { submitted: false, ready: true, confirmation: "Filled. Waiting for confirm.", notes: "", step: "confirm" },
+      }),
+    ).toEqual({ kind: "ready", summary: "Filled. Waiting for confirm." });
+    expect(
+      interpretRun({
+        runId: "run-1",
+        status: "COMPLETED",
+        result: { submitted: false, asks: [{ label: "Work authorization", options: ["Yes", "No"] }], notes: "asked" },
+      }),
+    ).toEqual({ kind: "ask", label: "Work authorization", options: ["Yes", "No"] });
+    expect(stepFailureText("upload_cv", "The form requires a CV file.")).toContain("Uploading the CV failed");
+    expect(stepFailureText("upload_cv", "The form requires a CV file.")).toContain("Reply retry");
+  });
+
   it("recognises a login, captcha, or account wall", () => {
     expect(applyBlocker({ confirmation: "Please solve the captcha", notes: "", screenshot: "" })).toBe("captcha");
     expect(applyBlocker({ confirmation: "", notes: "Create an account to continue", screenshot: "" })).toBe("account");
     expect(applyBlocker({ confirmation: "Login wall", notes: "", screenshot: "" })).toBe("login");
     expect(applyBlocker({ confirmation: "Application received", notes: "", screenshot: "" })).toBeNull();
     expect(blockerSentence("captcha")).toContain("captcha");
+  });
+
+  it("turns filler reasoning into the missing fields and skips sign-in on public boards", () => {
+    const notes = "Per the task instructions, no CV file or link is available. The form requires a phone, an address, a salary, and a notice period.";
+    expect(missingAnswerLabels(notes)).toEqual(["Phone", "Address", "Salary", "Notice period", "CV"]);
+    expect(studentStopText(notes)).toContain("Phone");
+    expect(studentStopText(notes)).not.toContain("Per the task");
+    expect(
+      interpretRun({
+        runId: "run-1",
+        status: "COMPLETED",
+        result: { submitted: false, confirmation: "", notes, screenshot: "" },
+      }),
+    ).toMatchObject({ kind: "needs", labels: ["Phone", "Address", "Salary", "Notice period", "CV"] });
+    expect(skipsSignIn("https://jobs.ashbyhq.com/netic/d9bcb6a2")).toBe(true);
+    expect(skipsSignIn("https://boards.greenhouse.io/acme/jobs/9")).toBe(true);
+    expect(skipsSignIn("https://jobs.lever.co/acme/1")).toBe(true);
+    expect(skipsSignIn("https://apply.workable.com/kuda")).toBe(false);
+    expect(skipsSignIn("https://nvidia.wd5.myworkdayjobs.com/job/1")).toBe(false);
   });
 });

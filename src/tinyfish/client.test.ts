@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildJobSearch } from "../jobs/search.js";
-import { INSPECT_BUDGET_MS, TinyFishClient, TinyFishError, inspectPollPlan, listingsToMarkdown, readJobPage } from "./client.js";
+import { INSPECT_BUDGET_MS, TinyFishClient, TinyFishError, inspectPollPlan, listingsToMarkdown, readJobPage, screenshotStepIds } from "./client.js";
 
 const fetchMock = vi.fn();
 
@@ -23,7 +22,7 @@ describe("TinyFishClient", () => {
       total_results: 1,
       page: 0,
     }));
-    const hits = await client().search(buildJobSearch("nurse", "Lagos"));
+    const hits = await client().search({ query: "nurse job openings hiring Lagos", purpose: "Find nurse jobs in Lagos", countryCode: "NG" });
     expect(hits).toEqual([
       {
         title: "Ward nurse",
@@ -38,6 +37,29 @@ describe("TinyFishClient", () => {
     expect(url).toContain("purpose=");
     expect(init.method).toBe("GET");
     expect(headers(init).get("X-API-Key")).toBe("test-key");
+    expect(url).toContain("exclude_domains=");
+    expect(url).not.toContain("site%3A");
+  });
+
+  it("scopes an employer search with include_domains and keeps the result date", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      results: [{ position: 1, site_name: "kpmg.com", snippet: "Audit intern", title: "Audit intern", url: "https://kpmg.com/careers/1", date: "2026-10-01" }],
+    }));
+    const hits = await client().search({ query: "KPMG internship UK", purpose: "Find KPMG internships", includeDomains: ["kpmg.com", "kpmg.taleo.net"] });
+    expect(hits[0]?.posted).toBe("2026-10-01");
+    const [url] = fetchMock.mock.calls[0] as [string];
+    const params = new URL(url).searchParams;
+    expect(params.get("include_domains")).toBe("kpmg.com,kpmg.taleo.net");
+    expect(params.has("exclude_domains")).toBe(false);
+    expect(params.get("query")).toBe("KPMG internship UK");
+  });
+
+  it("stays under the documented 30 searches a minute per key", async () => {
+    fetchMock.mockImplementation(async () => jsonResponse({ results: [] }));
+    const shared = client();
+    for (let call = 0; call < 28; call += 1) await shared.search({ query: "nurse", purpose: "jobs" });
+    await expect(shared.search({ query: "nurse", purpose: "jobs" })).rejects.toMatchObject({ code: "RATE_LIMIT_EXCEEDED" });
+    expect(fetchMock).toHaveBeenCalledTimes(28);
   });
 
   it("starts an async automation and polls or cancels that run", async () => {
@@ -62,15 +84,17 @@ describe("TinyFishClient", () => {
     const body = JSON.parse(String(startInit.body)) as Record<string, unknown>;
     expect(body.url).toBe("https://boards.greenhouse.io/acme/jobs/9");
     expect(body.browser_profile).toBe("stealth");
+    expect(body.proxy_config).toEqual({ enabled: true, country_code: "US" });
     expect(body.goal).toBe("Apply with Ada");
     expect(body.output_schema).toMatchObject({ type: "object" });
     expect(JSON.stringify(body.output_schema)).not.toContain("additionalProperties");
-    expect(body.agent_config).toEqual({ max_steps: 80, max_duration_seconds: 300 });
+    expect(body.agent_config).toEqual({ max_duration_seconds: 300 });
+    expect(body).not.toHaveProperty("api_integration");
 
     const snapshot = await api.getRun("run-1");
     expect(snapshot.status).toBe("COMPLETED");
     expect(snapshot.result).toMatchObject({ submitted: true });
-    expect(String(fetchMock.mock.calls[1]?.[0])).toBe("https://agent.tinyfish.ai/v1/runs/run-1");
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe("https://agent.tinyfish.ai/v1/runs/run-1?screenshots=none&html=none");
 
     await api.cancelRun("run-1");
     expect(String(fetchMock.mock.calls[2]?.[0])).toBe("https://agent.tinyfish.ai/v1/runs/run-1/cancel");
@@ -166,6 +190,42 @@ describe("TinyFishClient", () => {
     expect(goal).not.toHaveProperty("agent_config.mode");
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(listingsToMarkdown({ listings: [] })).toBe("");
+    expect(
+      listingsToMarkdown({
+        listings: [{ title: "", url: "https://bloomberg.avature.net/careers/JobDetail/Markets-Analyst/21620" }],
+      }),
+    ).toBe("[Markets Analyst](https://bloomberg.avature.net/careers/JobDetail/Markets-Analyst/21620)");
+  });
+
+  it("asks the Meta agent for title, url, and location without changing other listing runs", async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ run_id: "meta-1" }))
+      .mockResolvedValueOnce(jsonResponse({
+        run_id: "meta-1",
+        status: "COMPLETED",
+        result: {
+          jobs: [{
+            title: "Software Engineer, Product",
+            url: "https://www.metacareers.com/profile/job_details/1981788412485869",
+            location: "London, UK",
+          }],
+        },
+      }));
+    const api = new TinyFishClient({ apiKey: "test-key", fetchImpl: fetchMock as unknown as typeof fetch, sleep: async () => {} });
+    const text = await api.scrapeMetaJobs("https://www.metacareers.com/jobs?q=software+engineer");
+    const goal = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body)) as {
+      url: string;
+      goal: string;
+      output_schema: { required: string[]; properties: { jobs: { items: { required: string[] } } } };
+    };
+    expect(goal.url).toBe("https://www.metacareers.com/jobs?q=software+engineer");
+    expect(goal.goal).toContain("Meta careers");
+    expect(goal.goal).toContain("at least 20");
+    expect(goal.output_schema.required).toEqual(["jobs"]);
+    expect(goal.output_schema.properties.jobs.items.required).toEqual(["title", "url", "location"]);
+    expect(JSON.stringify(goal.output_schema)).not.toContain("additionalProperties");
+    expect(text).toContain("Software Engineer, Product");
+    expect(text).not.toContain("listings");
   });
 
   it("refuses to call TinyFish without a key and surfaces API errors", async () => {
@@ -208,7 +268,7 @@ describe("TinyFishClient", () => {
     expect(posted.url).toBe("https://boards.greenhouse.io/acme/jobs/9");
     expect(posted.goal.length).toBeGreaterThan(0);
     expect(JSON.stringify(posted.output_schema)).not.toContain("additionalProperties");
-    expect(posted.agent_config).toEqual({ max_steps: 40, max_duration_seconds: 240 });
+    expect(posted.agent_config).toEqual({ max_duration_seconds: 240 });
     expect(posted.agent_config.mode).toBeUndefined();
   });
 
@@ -383,10 +443,19 @@ describe("TinyFishClient", () => {
     expect(sleeps).toEqual([...plan, ...plan]);
   });
 
-  it("downloads the last step screenshot with the API key", async () => {
+  it("downloads the latest step that captured a screenshot, with the API key", async () => {
     const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
     fetchMock
-      .mockResolvedValueOnce(jsonResponse({ run_id: "run-1", steps: [{ id: "step-a" }, { id: "step-b" }] }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          run_id: "run-1",
+          steps: [
+            { id: "step-a", screenshot: "https://cdn.example/a.jpg" },
+            { id: "step-b", screenshot: "https://cdn.example/b.jpg" },
+            { id: "step-c", screenshot: null },
+          ],
+        }),
+      )
       .mockResolvedValueOnce(new Response(jpeg, { status: 200, headers: { "Content-Type": "image/jpeg" } }));
     const bytes = await client().confirmationImage("run-1");
     expect(bytes).toEqual(jpeg);
@@ -394,6 +463,37 @@ describe("TinyFishClient", () => {
     const init = fetchMock.mock.calls[1]?.[1] as RequestInit;
     expect(headers(init).get("X-API-Key")).toBe("test-key");
     expect(headers(init).get("Accept")).toBe("image/jpeg");
+  });
+
+  it("walks back one step when the newest screenshot fails, and returns null with no screenshots", async () => {
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xd9]);
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ steps: [{ id: "step-a", screenshot: "x" }, { id: "step-b", screenshot: "y" }] }),
+      )
+      .mockResolvedValueOnce(new Response("gone", { status: 404 }))
+      .mockResolvedValueOnce(new Response(jpeg, { status: 200 }));
+    expect(await client().confirmationImage("run-2")).toEqual(jpeg);
+    expect(String(fetchMock.mock.calls[2]?.[0])).toContain("/steps/step-a/screenshot");
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(jsonResponse({ steps: [{ id: "step-a", screenshot: null }] }));
+    expect(await client().confirmationImage("run-3")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("screenshotStepIds", () => {
+  it("keeps newest first, skips steps without a screenshot, and drops unsafe ids", () => {
+    expect(
+      screenshotStepIds([
+        { id: "one", screenshot: "a" },
+        { id: "../escape", screenshot: "b" },
+        { id: "two", screenshot: "" },
+        { id: "three", screenshot: "c" },
+        "junk",
+      ]),
+    ).toEqual(["three", "one"]);
   });
 });
 

@@ -42,6 +42,78 @@
     "organisation": "Duolingo"
   },
   {
+    "id": "greenhouse:stripe",
+    "adapter": "greenhouse",
+    "board": "stripe",
+    "organisation": "Stripe"
+  },
+  {
+    "id": "greenhouse:airbnb",
+    "adapter": "greenhouse",
+    "board": "airbnb",
+    "organisation": "Airbnb"
+  },
+  {
+    "id": "greenhouse:coinbase",
+    "adapter": "greenhouse",
+    "board": "coinbase",
+    "organisation": "Coinbase"
+  },
+  {
+    "id": "greenhouse:databricks",
+    "adapter": "greenhouse",
+    "board": "databricks",
+    "organisation": "Databricks"
+  },
+  {
+    "id": "greenhouse:figma",
+    "adapter": "greenhouse",
+    "board": "figma",
+    "organisation": "Figma"
+  },
+  {
+    "id": "greenhouse:pinterest",
+    "adapter": "greenhouse",
+    "board": "pinterest",
+    "organisation": "Pinterest"
+  },
+  {
+    "id": "greenhouse:dropbox",
+    "adapter": "greenhouse",
+    "board": "dropbox",
+    "organisation": "Dropbox"
+  },
+  {
+    "id": "greenhouse:asana",
+    "adapter": "greenhouse",
+    "board": "asana",
+    "organisation": "Asana"
+  },
+  {
+    "id": "greenhouse:lyft",
+    "adapter": "greenhouse",
+    "board": "lyft",
+    "organisation": "Lyft"
+  },
+  {
+    "id": "greenhouse:squarespace",
+    "adapter": "greenhouse",
+    "board": "squarespace",
+    "organisation": "Squarespace"
+  },
+  {
+    "id": "greenhouse:robinhood",
+    "adapter": "greenhouse",
+    "board": "robinhood",
+    "organisation": "Robinhood"
+  },
+  {
+    "id": "greenhouse:instacart",
+    "adapter": "greenhouse",
+    "board": "instacart",
+    "organisation": "Instacart"
+  },
+  {
     "id": "ashby:andela",
     "adapter": "ashby",
     "board": "andela",
@@ -120,6 +192,12 @@
     "organisation": "Supabase"
   },
   {
+    "id": "ashby:openai",
+    "adapter": "ashby",
+    "board": "openai",
+    "organisation": "OpenAI"
+  },
+  {
     "id": "workable:kuda",
     "adapter": "workable",
     "board": "kuda",
@@ -148,6 +226,30 @@
     "adapter": "smartrecruiters",
     "board": "Unilever",
     "organisation": "Unilever"
+  },
+  {
+    "id": "remotive:remote",
+    "adapter": "remotive",
+    "organisation": "Remotive",
+    "url": "https://remotive.com/api/remote-jobs"
+  },
+  {
+    "id": "remoteok:remote",
+    "adapter": "remoteok",
+    "organisation": "Remote OK",
+    "url": "https://remoteok.com/api"
+  },
+  {
+    "id": "linkedin:internships",
+    "adapter": "linkedin",
+    "organisation": "LinkedIn",
+    "query": "internship"
+  },
+  {
+    "id": "linkedin:remote",
+    "adapter": "linkedin",
+    "organisation": "LinkedIn",
+    "query": "remote internship"
   },
   {
     "id": "board:jobberman",
@@ -223,8 +325,26 @@
     "id": "tinyfish:discovery",
     "adapter": "discovery",
     "organisation": "Discovery",
-    "query": "student internships graduate programmes fellowships Nigeria UK Europe remote visa sponsorship entry level",
-    "country": "NG"
+    "query": "student internships graduate programmes fellowships entry level visa sponsorship"
+  },
+  {
+    "id": "tinyfish:discovery-us",
+    "adapter": "discovery",
+    "organisation": "Discovery United States",
+    "query": "student internships graduate programmes United States New York entry level",
+    "country": "US"
+  },
+  {
+    "id": "tinyfish:discovery-apac",
+    "adapter": "discovery",
+    "organisation": "Discovery Asia Pacific",
+    "query": "student internships graduate programmes Singapore Sydney Tokyo Bengaluru entry level"
+  },
+  {
+    "id": "tinyfish:discovery-latam",
+    "adapter": "discovery",
+    "organisation": "Discovery Latin America",
+    "query": "student internships graduate programmes Sao Paulo Mexico City entry level"
   },
   {
     "id": "tinyfish:discovery-ng",
@@ -237,12 +357,12 @@
     "id": "tinyfish:discovery-eu",
     "adapter": "discovery",
     "organisation": "Discovery Europe",
-    "query": "student internships graduate schemes UK Europe visa sponsorship entry level OND HND BSc"
+    "query": "student internships graduate schemes UK Europe visa sponsorship entry level"
   },
   {
     "id": "tinyfish:discovery-remote",
     "adapter": "discovery",
     "organisation": "Discovery Remote",
-    "query": "remote internships graduate jobs open to international applicants EMEA students entry level"
+    "query": "remote internships graduate jobs open to international applicants entry level"
   }
 ]

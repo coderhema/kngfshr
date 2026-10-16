@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { botJidsFromUser, preferUserJid } from "../jid.js";
+import { assertNever } from "../assert-never.js";
+import { botJidsFromUser, jidUser, preferUserJid } from "../jid.js";
 import { isCommunityGroup, type CommunitySignals, type TrafficHit } from "../stats/traffic.js";
 import { readTarget, type OutboundPresence } from "../presence.js";
 import { OutboundGate } from "../rate-limit.js";
@@ -12,11 +13,13 @@ import {
   interactiveWire,
   pollPayload,
   sentMessageId,
+  withPollNote,
   type InteractiveMode,
   type PollCipher,
   type RenderBook,
   type StoredPoll,
 } from "./interactive.js";
+import { creatorJidForms, decodePollVote, nextPollAction, voterJidSeeds } from "./poll.js";
 import { loadLinkPreview, type JobLinkPreview } from "./link-preview.js";
 import { normalizeMessage, type RawInbound } from "./normalize.js";
 import { formatPairingCode, normalizePairingPhone } from "./pairing.js";
@@ -78,6 +81,8 @@ export interface ConnectionDeps {
   setBotJids: (jids: readonly string[]) => void;
   /** A message id this account sent, including echoes of fromMe. */
   noteSent?: (id: string) => void;
+  /** A results list or confirmation summary, keyed by the id WhatsApp assigned. */
+  noteBound?: (messageId: string, chatJid: string, bind: NonNullable<Reply["bind"]>) => void;
   onSocket: (socket: WaSocket | null) => void;
   onDocument?: (raw: RawInbound) => void;
   /** Lets the bot send a queue acknowledgement before the answer is ready. */
@@ -89,7 +94,13 @@ export interface ConnectionDeps {
   }) => void;
   interactiveMode?: InteractiveMode;
   interactive?: RenderBook;
-  /** Decrypts a poll vote. Absent means a tap cannot be read and the numbered reply is the path that works. */
+  /** False forces numbered text. Omitted means polls are on. A chat set to off still wins. */
+  pollsEnabled?: boolean;
+  /** Null means this chat has no preference. False is numbers only for that chat. */
+  chatPolls?: (jid: string) => boolean | null;
+  /** Poll secret and the last vote. Absent keeps the secret only until this process reconnects. */
+  pollStore?: PollStore;
+  /** Test double. Production decodes with Baileys and every creator/voter JID form. */
   pollCipher?: PollCipher;
   /** Builds a WhatsApp preview for a job URL. Null means send the link as plain text. */
   linkPreview?: (url: string) => Promise<JobLinkPreview | null>;
@@ -126,11 +137,37 @@ export type WaOutbound =
       };
     }
   | { sticker: Uint8Array }
-  | { image: Uint8Array; caption?: string };
+  | { image: Uint8Array; caption?: string }
+  | { document: Uint8Array; mimetype: string; fileName: string }
+  | {
+      event: {
+        name: string;
+        description?: string;
+        startDate: Date;
+        endDate?: Date;
+        extraGuestsAllowed?: boolean;
+        isCancelled?: boolean;
+      };
+    }
+  | {
+      location: {
+        degreesLatitude: number;
+        degreesLongitude: number;
+        name?: string;
+        address?: string;
+      };
+    };
 
 interface QuotedWire {
   key: { remoteJid: string; id: string; fromMe: boolean; participant?: string };
   message: { conversation: string };
+}
+
+export interface PollStore {
+  savePoll(poll: StoredPoll): void;
+  getPoll(id: string): StoredPoll | null;
+  lastPollSelection(pollId: string, voterKey: string): string | null;
+  rememberPollSelection(pollId: string, voterKey: string, selection: string, now: number): void;
 }
 
 type SessionEnd = { type: "stop"; reason: "logged-out" | "stopped" } | { type: "retry"; statusCode?: number };
@@ -139,6 +176,7 @@ export async function runConnection(deps: ConnectionDeps): Promise<void> {
   let attempt = 0;
   let invitesDone = false;
   const polls = new Map<string, StoredPoll>();
+  const pollVotes = new Map<string, string>();
   let pollWarned = false;
   while (!deps.shouldStop()) {
     let socket: WaSocket | null = null;
@@ -147,7 +185,7 @@ export async function runConnection(deps: ConnectionDeps): Promise<void> {
       deps.onSocket(socket);
       const ended = bindSocket(socket, deps, () => {
         invitesDone = true;
-      }, invitesDone, polls, () => {
+      }, invitesDone, polls, pollVotes, () => {
         if (pollWarned) return;
         pollWarned = true;
         deps.onLog("warn", "A poll vote arrived without a readable selection. Numbered replies still work.");
@@ -205,6 +243,7 @@ async function bindSocket(
   markInvitesDone: () => void,
   invitesDone: boolean,
   polls: Map<string, StoredPoll>,
+  pollVotes: Map<string, string>,
   warnPoll: () => void,
 ): Promise<SessionEnd> {
   let poll: NodeJS.Timeout | null = null;
@@ -305,12 +344,14 @@ async function bindSocket(
           void acceptStartupInvites(sock, deps);
         }
         if (deps.pollMs > 0 && !poll) {
-          poll = setInterval(() => {
+          const runRefresh = (): void => {
             void deps.refresh().then(deliver).catch((error: unknown) => {
               const message = error instanceof Error ? error.message : "refresh failed";
               deps.onLog("warn", `Application refresh failed: ${message}`);
             });
-          }, deps.pollMs);
+          };
+          runRefresh();
+          poll = setInterval(runRefresh, deps.pollMs);
           poll.unref?.();
         }
       }
@@ -363,7 +404,7 @@ async function bindSocket(
           if (raw.key.id) deps.noteSent?.(raw.key.id);
           continue;
         }
-        const vote = pollVoteInbound(raw, polls, deps, sock.user?.id ?? "", warnPoll);
+        const vote = pollVoteInbound(raw, polls, pollVotes, deps, sock.user?.id ?? "", warnPoll);
         if (vote) {
           acceptInbound(vote);
           continue;
@@ -427,22 +468,38 @@ async function sendReply(
   reply: Reply,
   polls: Map<string, StoredPoll>,
 ): Promise<void> {
+  if (reply.reaction) await sendReaction(sock, deps, reply);
+  try {
+    await sendBody(sock, deps, reply, polls);
+  } finally {
+    if (reply.event) await sendEvent(sock, deps, reply);
+    if (reply.location) await sendLocation(sock, deps, reply);
+  }
+}
+
+async function sendBody(
+  sock: WaSocket,
+  deps: ConnectionDeps,
+  reply: Reply,
+  polls: Map<string, StoredPoll>,
+): Promise<void> {
   const surface = chooseSurface({
     mode: deps.interactiveMode ?? "off",
     isGroup: reply.jid.endsWith("@g.us"),
     prompt: reply.prompt,
     unsupported: deps.interactive?.isBlocked(reply.jid) ?? false,
+    pollsEnabled: pollsAllowed(deps, reply.jid),
   });
-  if (reply.reaction) await sendReaction(sock, deps, reply);
   if (surface === "text") {
     await sendText(sock, deps, reply);
     return;
   }
+  if (surface === "poll") {
+    await sendNumberedPoll(sock, deps, reply, polls);
+    return;
+  }
   try {
     switch (surface) {
-      case "poll":
-        await sendPoll(sock, deps, reply, polls);
-        return;
       case "buttons":
       case "list":
         await sendInteractive(sock, deps, reply, surface);
@@ -458,6 +515,44 @@ async function sendReply(
       deps.onLog("warn", `Interactive message failed (${message}). Sending numbered text.`);
     }
     await sendText(sock, deps, reply);
+  }
+}
+
+async function sendEvent(sock: WaSocket, deps: ConnectionDeps, reply: Reply): Promise<void> {
+  const event = reply.event;
+  if (!event) return;
+  try {
+    await sock.sendMessage(reply.jid, {
+      event: {
+        name: event.name,
+        description: event.description,
+        startDate: new Date(event.startMs),
+        endDate: new Date(event.endMs),
+        extraGuestsAllowed: false,
+        isCancelled: false,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "event failed";
+    deps.onLog("warn", `Calendar card failed (${message}).`);
+  }
+}
+
+async function sendLocation(sock: WaSocket, deps: ConnectionDeps, reply: Reply): Promise<void> {
+  const location = reply.location;
+  if (!location) return;
+  try {
+    await sock.sendMessage(reply.jid, {
+      location: {
+        degreesLatitude: location.latitude,
+        degreesLongitude: location.longitude,
+        name: location.name,
+        address: location.address,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "location failed";
+    deps.onLog("warn", `Location pin failed (${message}).`);
   }
 }
 
@@ -481,12 +576,13 @@ async function sendReaction(sock: WaSocket, deps: ConnectionDeps, reply: Reply):
 async function sendText(sock: WaSocket, deps: ConnectionDeps, reply: Reply): Promise<void> {
   if (reply.imagePath) await sendImage(sock, deps, reply);
   if (reply.stickerPath) await sendSticker(sock, deps, reply);
+  if (reply.documentPath) await sendDocument(sock, deps, reply);
   if (!reply.text.trim()) return;
   const content: Extract<WaOutbound, { text: string }> = { text: reply.text, linkPreview: null };
   if (reply.mentions && reply.mentions.length > 0) content.mentions = reply.mentions;
   if (reply.previewUrl) content.linkPreview = await jobPreview(deps, reply.previewUrl);
   const result = await sock.sendMessage(reply.jid, content, reply.quote ? { quoted: quotedWire(reply.quote) } : undefined);
-  rememberSend(deps, result);
+  rememberSend(deps, result, reply);
 }
 
 async function sendImage(sock: WaSocket, deps: ConnectionDeps, reply: Reply): Promise<void> {
@@ -498,6 +594,22 @@ async function sendImage(sock: WaSocket, deps: ConnectionDeps, reply: Reply): Pr
   } catch (error) {
     const message = error instanceof Error ? error.message : "image failed";
     deps.onLog("warn", `Confirmation image failed (${message}).`);
+  }
+}
+
+async function sendDocument(sock: WaSocket, deps: ConnectionDeps, reply: Reply): Promise<void> {
+  const path = reply.documentPath;
+  if (!path) return;
+  try {
+    const bytes = readFileSync(path);
+    await sock.sendMessage(reply.jid, {
+      document: bytes,
+      mimetype: reply.documentMime || "application/pdf",
+      fileName: reply.documentName || "cv.pdf",
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "document failed";
+    deps.onLog("warn", `CV file failed (${message}).`);
   }
 }
 
@@ -529,9 +641,32 @@ async function jobPreview(deps: ConnectionDeps, url: string): Promise<Extract<Wa
   }
 }
 
+function pollsAllowed(deps: ConnectionDeps, jid: string): boolean {
+  if (deps.pollsEnabled === false) return false;
+  if (deps.chatPolls?.(jid) === false) return false;
+  return true;
+}
+
+async function sendNumberedPoll(
+  sock: WaSocket,
+  deps: ConnectionDeps,
+  reply: Reply,
+  polls: Map<string, StoredPoll>,
+): Promise<void> {
+  const noted = reply.jid.endsWith("@g.us") ? { ...reply, text: withPollNote(reply.text, true) } : reply;
+  await sendText(sock, deps, noted);
+  try {
+    await sendPoll(sock, deps, reply, polls);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "send failed";
+    deps.onLog("warn", `Poll failed (${message}). The numbered reply was already sent.`);
+  }
+}
+
 async function sendPoll(sock: WaSocket, deps: ConnectionDeps, reply: Reply, polls: Map<string, StoredPoll>): Promise<void> {
   const payload = pollPayload(reply);
   const creatorJid = sock.user?.id ?? "";
+  const creatorJids = creatorJidForms(sock.user);
   if (!payload || !creatorJid) throw new Error("poll unavailable");
   const mentions = reply.mentions && reply.mentions.length > 0 ? reply.mentions : undefined;
   const result = await sock.sendMessage(
@@ -541,8 +676,18 @@ async function sendPoll(sock: WaSocket, deps: ConnectionDeps, reply: Reply, poll
   );
   const id = sentMessageId(result);
   if (!id) throw new Error("poll id missing");
-  deps.noteSent?.(id);
-  polls.set(id, { id, creatorJid, secret: payload.messageSecret, options: payload.options });
+  noteOutbound(deps, id, reply);
+  const stored: StoredPoll = {
+    id,
+    chatJid: reply.jid,
+    creatorJid,
+    creatorJids: creatorJids.length > 0 ? creatorJids : [creatorJid],
+    secret: payload.messageSecret,
+    options: payload.options,
+    createdAt: deps.now(),
+  };
+  polls.set(id, stored);
+  deps.pollStore?.savePoll(stored);
 }
 
 async function sendInteractive(sock: WaSocket, deps: ConnectionDeps, reply: Reply, surface: "buttons" | "list"): Promise<void> {
@@ -551,17 +696,23 @@ async function sendInteractive(sock: WaSocket, deps: ConnectionDeps, reply: Repl
   if (!wire) throw new Error("empty menu");
   const messageId = randomBytes(8).toString("hex").toUpperCase();
   await sock.relayMessage(reply.jid, wire, { messageId });
-  deps.noteSent?.(messageId);
+  noteOutbound(deps, messageId, reply);
 }
 
-function rememberSend(deps: ConnectionDeps, result: unknown): void {
+function rememberSend(deps: ConnectionDeps, result: unknown, reply: Reply): void {
   const id = sentMessageId(result);
-  if (id) deps.noteSent?.(id);
+  if (id) noteOutbound(deps, id, reply);
+}
+
+function noteOutbound(deps: ConnectionDeps, id: string, reply: Reply): void {
+  deps.noteSent?.(id);
+  if (reply.bind) deps.noteBound?.(id, reply.jid, reply.bind);
 }
 
 function pollVoteInbound(
   raw: RawInbound,
   polls: Map<string, StoredPoll>,
+  pollVotes: Map<string, string>,
   deps: ConnectionDeps,
   botJid: string,
   warnPoll: () => void,
@@ -570,12 +721,8 @@ function pollVoteInbound(
   const update = asRecord(raw.message?.pollUpdateMessage);
   if (!update) return null;
   const pollId = textField(asRecord(update.pollCreationMessageKey)?.id);
-  const stored = pollId ? polls.get(pollId) : undefined;
+  const stored = pollId ? loadPoll(polls, deps, pollId) : undefined;
   if (!stored) return null;
-  if (!deps.pollCipher) {
-    warnPoll();
-    return null;
-  }
   const vote = asRecord(update.vote);
   const encPayload = asBytes(vote?.encPayload);
   const encIv = asBytes(vote?.encIv);
@@ -589,31 +736,40 @@ function pollVoteInbound(
     warnPoll();
     return null;
   }
-  let selected: readonly Uint8Array[] = [];
-  try {
-    selected = deps.pollCipher.decrypt({
-      encPayload,
-      encIv,
-      pollCreatorJid: stored.creatorJid,
-      pollMsgId: stored.id,
-      pollEncKey: stored.secret,
-      voterJid: senderJid,
-    });
-  } catch {
+  const decoded = readPollVote(deps, stored, senderJid, raw, encPayload, encIv);
+  if (!decoded) {
     warnPoll();
     return null;
   }
-  const choice = choiceIdForVote(selected, stored.options);
-  if (!choice) {
+  const selectedId = decoded.selected.length === 0 ? "" : choiceIdForVote(decoded.selected, stored.options);
+  if (selectedId === null) {
     warnPoll();
     return null;
+  }
+  const keys = voterKeys(decoded.voterJid, senderJid);
+  if (keys.length === 0) {
+    warnPoll();
+    return null;
+  }
+  const action = nextPollAction(priorSelection(deps, pollVotes, stored.id, keys, selectedId), selectedId);
+  switch (action) {
+    case "ignore":
+      return null;
+    case "clear":
+      rememberSelection(deps, pollVotes, stored.id, keys, "", deps.now());
+      return null;
+    case "act":
+      rememberSelection(deps, pollVotes, stored.id, keys, selectedId, deps.now());
+      break;
+    default:
+      return assertNever(action);
   }
   const author = botJid || stored.creatorJid;
   return {
     id,
     chatJid,
     senderJid,
-    text: choice,
+    text: selectedId,
     mentionedJids: [],
     isGroup,
     fromMe: false,
@@ -621,8 +777,103 @@ function pollVoteInbound(
     document: null,
     audio: null,
     forwarded: false,
-    replyTo: { id: stored.id, senderJid: author },
+    replyTo: { id: stored.id, senderJid: author, text: "" },
   };
+}
+
+function loadPoll(polls: Map<string, StoredPoll>, deps: ConnectionDeps, id: string): StoredPoll | undefined {
+  const cached = polls.get(id);
+  if (cached) return cached;
+  const stored = deps.pollStore?.getPoll(id) ?? null;
+  if (!stored) return undefined;
+  polls.set(id, stored);
+  return stored;
+}
+
+function readPollVote(
+  deps: ConnectionDeps,
+  stored: StoredPoll,
+  senderJid: string,
+  raw: RawInbound,
+  encPayload: Uint8Array,
+  encIv: Uint8Array,
+): { selected: readonly Uint8Array[]; voterJid: string } | null {
+  if (deps.pollCipher) {
+    try {
+      return {
+        selected: deps.pollCipher.decrypt({
+          encPayload,
+          encIv,
+          pollCreatorJid: stored.creatorJid,
+          pollMsgId: stored.id,
+          pollEncKey: stored.secret,
+          voterJid: senderJid,
+        }),
+        voterJid: senderJid,
+      };
+    } catch {
+      return null;
+    }
+  }
+  return decodePollVote({
+    encPayload,
+    encIv,
+    pollMsgId: stored.id,
+    pollEncKey: stored.secret,
+    creatorJids: [stored.creatorJid, ...stored.creatorJids],
+    voterJids: voterJidSeeds({
+      chatJid: raw.key?.remoteJid ?? "",
+      participant: raw.key?.participant,
+      participantAlt: raw.key?.participantAlt,
+      remoteJidAlt: raw.key?.remoteJidAlt,
+    }),
+  });
+}
+
+function voterKeys(voterJid: string, senderJid: string): string[] {
+  const keys: string[] = [];
+  for (const jid of [voterJid, senderJid]) {
+    const key = jidUser(jid);
+    if (key && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function priorSelection(
+  deps: ConnectionDeps,
+  pollVotes: Map<string, string>,
+  pollId: string,
+  keys: readonly string[],
+  selectedId: string,
+): string | null {
+  let prior: string | null = null;
+  for (const key of keys) {
+    const value = readSelection(deps, pollVotes, pollId, key);
+    if (value === null) continue;
+    if (selectedId && value === selectedId) return selectedId;
+    if (prior === null) prior = value;
+  }
+  return prior;
+}
+
+function readSelection(deps: ConnectionDeps, pollVotes: Map<string, string>, pollId: string, voterKey: string): string | null {
+  const saved = deps.pollStore?.lastPollSelection(pollId, voterKey);
+  if (typeof saved === "string") return saved;
+  return pollVotes.get(`${pollId}\n${voterKey}`) ?? null;
+}
+
+function rememberSelection(
+  deps: ConnectionDeps,
+  pollVotes: Map<string, string>,
+  pollId: string,
+  keys: readonly string[],
+  selection: string,
+  now: number,
+): void {
+  for (const key of keys) {
+    pollVotes.set(`${pollId}\n${key}`, selection);
+    deps.pollStore?.rememberPollSelection(pollId, key, selection, now);
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

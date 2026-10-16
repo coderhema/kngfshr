@@ -238,6 +238,53 @@ describe("readJobPageFast", () => {
     expect(read?.page.title).toBe("Data intern");
     expect(read?.page.company).toBe("Acme");
   });
+
+  it("follows Avature Apply Now to the form and leaves a login link on the posting", async () => {
+    const job = "https://kpmgireland.avature.net/careers/JobDetail/Business-Analyst-Cork/4479081798";
+    const form = `${job}/apply`;
+    const read = await readJobPageFast(job, async (url) => {
+      if (String(url) === form) {
+        return new Response(
+          `<form>
+            <label for="name">Full name</label><input id="name" name="name" required>
+            <label for="email">Email</label><input id="email" type="email" required>
+            <label for="phone">Phone</label><input id="phone" type="tel" required>
+          </form>`,
+          { status: 200 },
+        );
+      }
+      return new Response(
+        `<html><head>
+          <meta property="og:title" content="Business Analyst - Cork" />
+          <meta property="og:site_name" content="KPMG Ireland" />
+          <meta property="og:description" content="Business analyst role in Cork for students finishing a degree this year." />
+        </head><body>
+          <a class="button button--primary" href="${form}">APPLY NOW</a>
+        </body></html>`,
+        { status: 200 },
+      );
+    });
+    expect(read?.page.applyUrl).toBe(form);
+    expect(read?.page.title).toBe("Business Analyst - Cork");
+    expect(read?.fields.map((field) => field.key)).toEqual(["name", "email", "phone"]);
+
+    const login = await readJobPageFast(
+      "https://bloomberg.avature.net/careers/JobDetail/Summer-Analyst/45256",
+      async () =>
+        new Response(
+          `<html><head>
+            <meta property="og:title" content="Summer Analyst" />
+            <meta property="og:site_name" content="Bloomberg" />
+            <meta property="og:description" content="Summer analyst internship in London for students in their penultimate year." />
+          </head><body>
+            <a href="https://bloomberg.avature.net/careers/Login?jobId=45256">Apply Now</a>
+          </body></html>`,
+          { status: 200 },
+        ),
+    );
+    expect(login?.page.applyUrl).toBe("https://bloomberg.avature.net/careers/JobDetail/Summer-Analyst/45256");
+    expect(login?.fields).toEqual([]);
+  });
 });
 
 function jsonResponse(body: unknown): Response {

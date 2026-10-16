@@ -1,0 +1,369 @@
+[
+  {
+    "name": "Apollo",
+    "slug": "apollo",
+    "batch": "W22",
+    "location": "Bangalore, Karnataka, India / Remote (India) US citizenship/visa not required",
+    "workSetup": "Remote option",
+    "sampleRoles": [
+      "JS/Web3 Full Stack Engineer"
+    ],
+    "founder": "Tanmaay K · Founder",
+    "pay": "Salary not stated",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Clinikally",
+    "slug": "clinikally",
+    "batch": "S22",
+    "location": "Gurugram, HR, IN / Remote (IN) US citizenship/visa not required",
+    "workSetup": "Remote option",
+    "sampleRoles": [
+      "Formulation Scientist",
+      "Medical Operations Specialist"
+    ],
+    "founder": "Arjun Soin · Founder",
+    "pay": "₹500K - ₹720K INR",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Infinity",
+    "slug": "infinity",
+    "batch": "W24",
+    "location": "Bengaluru, KA, IN / Bengaluru, Karnataka, IN US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Software Engineer - Backend"
+    ],
+    "founder": "Sourav Choraria · Founder/CEO",
+    "pay": "₹1M - ₹2M INR Equity: 0.20% - 2.00%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Landeed",
+    "slug": "landeed",
+    "batch": "S22",
+    "location": "Hyderabad, TG, IN US citizenship/visa not required",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Head of Corporate Affairs, Public Policy and Government Relations",
+      "Senior Legal Associate"
+    ],
+    "founder": "Sanjay Mandava · Founder",
+    "pay": "$20K - $50K",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Optifye.ai",
+    "slug": "optifyeai",
+    "batch": "W25",
+    "location": "New Delhi, DL, IN / New Delhi, Delhi, IN / Gurugram, HR, IN / Gurugram, Haryana, IN US citizenship/visa not required",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Founding Engineer",
+      "Founding Engineer - AI/ML"
+    ],
+    "founder": "Vivaan Baid · Founder/CEO",
+    "pay": "₹2.4M - ₹4.8M INR Equity: 0.10% - 0.30%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Cardboard",
+    "slug": "cardboard",
+    "batch": "W26",
+    "location": "Bengaluru US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Backend Engineer",
+      "Senior Applied ML Engineer, Evals & Data"
+    ],
+    "founder": "Saksham Aggarwal · Founder/CEO",
+    "pay": "Salary not stated",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "ClickPe",
+    "slug": "clickpe",
+    "batch": "W23",
+    "location": "IN / Remote (IN) US citizen/visa only",
+    "workSetup": "Remote option",
+    "sampleRoles": [
+      "Backend Intern",
+      "Backend Engineer Full Time"
+    ],
+    "founder": "Shashwat Shrikhande · Founder",
+    "pay": "₹10K - ₹30K INR",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "IMT Care",
+    "slug": "imtcare",
+    "batch": "W22",
+    "location": "Mumbai, MH, IN US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Key Account Manager : Employee Benefit Insurance"
+    ],
+    "founder": "Rachit Puri · Founder",
+    "pay": "₹600K - ₹1.2M INR",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Raven",
+    "slug": "raven",
+    "batch": "S22",
+    "location": "Bengaluru, KA, IN / Bengaluru, Karnataka, IN US citizenship/visa not required",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Software Engineer"
+    ],
+    "founder": "Priyansh Srivastava · Founder",
+    "pay": "₹2M - ₹4.5M INR Equity: 0.10% - 1.00%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Ressl AI",
+    "slug": "resslai",
+    "batch": "W26",
+    "location": "Bengaluru, KA, IN / Bengaluru, Karnataka, IN / Remote (IN) US citizenship/visa not required",
+    "workSetup": "Remote option",
+    "sampleRoles": [
+      "Software Engineering Intern"
+    ],
+    "founder": "Arushi Gandhi · Founder/CEO",
+    "pay": "₹25K - ₹75K INR / monthly",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "SuperKalam",
+    "slug": "superkalam",
+    "batch": "W23",
+    "location": "IN / Remote (IN) US citizenship/visa not required",
+    "workSetup": "Remote option",
+    "sampleRoles": [
+      "AI applied engineer - Voice first",
+      "Product Designer"
+    ],
+    "founder": "Vimal Singh Rathore · Founder",
+    "pay": "₹25K - ₹40K INR",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "xPay",
+    "slug": "xpay",
+    "batch": "W24",
+    "location": "Bengaluru, KA, IN / Bengaluru, Karnataka, IN US citizenship/visa not required",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Founding Sales lead"
+    ],
+    "founder": "Aniket Gupta · Founder/CEO",
+    "pay": "₹25 - ₹35 INR",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Paasa",
+    "slug": "paasa",
+    "batch": "S24",
+    "location": "Gurugram, HR, IN US citizenship/visa not required",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Founding Engineer",
+      "Customer Support"
+    ],
+    "founder": "Nitish Sahni · Founder/CEO",
+    "pay": "$25K - $50K Equity: 0.10% - 1.00%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "9 Mothers",
+    "slug": "9mothers",
+    "batch": "X26",
+    "location": "Austin US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Machine Learning Engineer, Senior",
+      "Robotics Engineer, Senior"
+    ],
+    "founder": "Russell Smith · Founder/CEO",
+    "pay": "$150K - $250K Equity: 0.02% - 0.05%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Adialante",
+    "slug": "adialante",
+    "batch": "X26",
+    "location": "Menlo Park, CA, US Will sponsor",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Electrical Engineer",
+      "Senior Quality Engineer"
+    ],
+    "founder": "Efrain Torres · Founder/CEO",
+    "pay": "$90K - $130K Equity: 0.25% - 0.85%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Andromeda Surgical",
+    "slug": "andromedasurgical",
+    "batch": "S23",
+    "location": "South San Francisco, CA, US Will sponsor",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Robotics Controls Engineer",
+      "Senior Software engineer"
+    ],
+    "founder": "Nick Damiano · Founder",
+    "pay": "$150K - $250K Equity: 0.10% - 0.50%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Arzana",
+    "slug": "arzana",
+    "batch": "X26",
+    "location": "New York, NY, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Founding GTM Engineer"
+    ],
+    "founder": "William Alexander · Founder/CEO",
+    "pay": "$140K - $160K Equity: 0.10% - 0.15%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Assembly",
+    "slug": "assembly",
+    "batch": "W18",
+    "location": "New York US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Customer Success Manager",
+      "Senior Software Engineer"
+    ],
+    "founder": "Marlon Misra · Founder/CEO",
+    "pay": "$95K - $140K",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "AthenaHQ",
+    "slug": "athenahq",
+    "batch": "W25",
+    "location": "San Francisco, CA, US US citizenship/visa not required",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Account Executive",
+      "Product Engineer"
+    ],
+    "founder": "Andrew Yan · Founder/CEO",
+    "pay": "$240K - $300K Equity: 0.10% - 0.15%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Avent",
+    "slug": "avent",
+    "batch": "S25",
+    "location": "San Francisco, CA, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Founding Engineer",
+      "Founding Forward Deployed Engineer"
+    ],
+    "founder": "Abhay Kalra · Founder/CEO",
+    "pay": "$120K - $150K Equity: 1.00% - 2.00%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "BillionToOne",
+    "slug": "billiontoone",
+    "batch": "S17",
+    "location": "Menlo Park, CA, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Senior Software Engineer, Digital Experiences",
+      "Senior Software Engineer, Prenatal"
+    ],
+    "founder": "Oguzhan Atay · Founder",
+    "pay": "$190K - $211K",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Boundary",
+    "slug": "boundary",
+    "batch": "W23",
+    "location": "Seattle, WA, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Engineers that enjoy hard things"
+    ],
+    "founder": "Vaibhav Gupta · Founder",
+    "pay": "$100K - $180K Equity: 0.15% - 0.75%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Broccoli AI",
+    "slug": "broccoliai",
+    "batch": "W22",
+    "location": "San Francisco, CA, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Account Executive, Mid-Market",
+      "Staff Software Engineer / Tech Lead"
+    ],
+    "founder": "Abhishek (AJ) Jain · Founder",
+    "pay": "$160K - $300K",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Bucket Robotics",
+    "slug": "bucketrobotics",
+    "batch": "S24",
+    "location": "San Francisco, CA, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "ML Engineer",
+      "Senior Full Stack Engineer"
+    ],
+    "founder": "Matt Puchalski · Founder/CEO",
+    "pay": "$120K - $165K Equity: 0.70% - 2.80%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  },
+  {
+    "name": "Carma",
+    "slug": "carma",
+    "batch": "W24",
+    "location": "San Francisco, CA, US US citizen/visa only",
+    "workSetup": "Location-based; check posting",
+    "sampleRoles": [
+      "Founding Full-Stack Software Engineer",
+      "Founding Head of Engineering"
+    ],
+    "founder": "Muhammad Alasgarli · Founder/CEO",
+    "pay": "$175K - $225K Equity: 2.00% - 3.00%",
+    "hiringChecked": "2026-10-07",
+    "sources": "YC hiring page Email source"
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "set": "heldout",
+  "rows": [
+    {
+      "query": "Google software engineer",
+      "kept": 1,
+      "recent": 70,
+      "valid": 80,
+      "relevant": 90,
+      "drops": { "company": 0, "location": 0, "stage": 0, "relevance": 0, "recency": 0, "link": 0 }
+    },
+    {
+      "query": "KPMG consultant",
+      "kept": 0,
+      "recent": 0,
+      "valid": 0,
+      "relevant": 40,
+      "drops": { "company": 0, "location": 0, "stage": 1, "relevance": 0, "recency": 0, "link": 0 }
+    }
+  ]
+}

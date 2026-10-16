@@ -1,6 +1,18 @@
+import type { PayAsk } from "../jobs/pay.js";
+import type { Stage, Workplace } from "../jobs/slots.js";
+
 export type OpportunityType = "job" | "internship" | "opportunity";
 
-export type EducationLevel = "ond" | "hnd" | "bsc" | "fresh_grad";
+export type EducationLevel =
+  | "high_school"
+  | "diploma"
+  | "associate"
+  | "ond"
+  | "hnd"
+  | "bsc"
+  | "masters"
+  | "bootcamp"
+  | "fresh_grad";
 
 export type WorkAuth = "authorised" | "needs_sponsorship" | "unknown";
 
@@ -86,7 +98,17 @@ export interface OpportunityQuery {
   remoteOnly: boolean;
   /** Employer named in the query, such as Paystack. Empty when they did not name one. */
   company: string;
+  /** Sector such as finance and tech, when they did not name one employer. */
+  industry?: string;
+  /** The raw message asked for YC or a startup. Role text no longer contains those words. */
+  startupOnly?: boolean;
   programme: TrainingProgramme | null;
+  /** Finer than `type`: part-time, contract, open source. Shapes the live search words and live-hit check. */
+  stage?: Stage | null;
+  /** Onsite drops remote-only postings; hybrid ranks hybrid first. Remote is `remoteOnly`. */
+  workplace?: Workplace | null;
+  /** Ranks postings that state enough pay first and drops ones that state less. */
+  pay?: PayAsk | null;
 }
 
 export type FitBand = "recommend" | "ask" | "skip";

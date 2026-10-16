@@ -39,9 +39,10 @@ export function busyApplyMessage(title: string): string {
   return `You already have an application going for ${title}. I do one at a time. Reply cancel to stop it, or wait until I message you.`;
 }
 
-export function quotaMessage(limit: number): string {
+export function quotaMessage(limit: number, place = "Lagos"): string {
   const noun = limit === 1 ? "application" : "applications";
-  return `You've used today's ${limit} ${noun}. ${triesLeftLine(limit, limit)}. Try again after midnight in Lagos. Nothing new was submitted.`;
+  const where = place.trim() || "UTC";
+  return `You've used today's ${limit} ${noun}. ${triesLeftLine(limit, limit)}. Try again after midnight in ${where}. Nothing new was submitted.`;
 }
 
 /** Remaining confirmed submissions, such as "1 of 2 left today". */
@@ -58,6 +59,11 @@ export function submittingText(title: string): string {
   return `Submitting your application for ${title}. I'll message you here when it finishes. Reply cancel if you need to stop it.`;
 }
 
+/** The browser opens the form and stops before the final submit. */
+export function fillingText(title: string): string {
+  return `I'm opening the application for ${title} and filling it from your profile. I'll stop before submit and send a screenshot. Reply cancel to stop.`;
+}
+
 export function startOfUtcDay(now: number): number {
   const date = new Date(now);
   return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
@@ -72,8 +78,22 @@ export function startOfLagosDay(now: number): number {
 }
 
 export function lagosStamp(now: number): string {
+  return zonedStamp(now, "Africa/Lagos");
+}
+
+/** Midnight in an IANA zone. Africa/Lagos uses the fixed UTC+1 boundary. Unknown zones use UTC. */
+export function startOfZonedDay(now: number, timeZone: string): number {
+  const zone = canonicalZone(timeZone);
+  if (zone === "Africa/Lagos") return startOfLagosDay(now);
+  if (zone === "UTC") return startOfUtcDay(now);
+  const parts = zonedParts(now, zone);
+  const elapsed = ((parts.hour * 60 + parts.minute) * 60 + parts.second) * 1000 + (now % 1000);
+  return now - elapsed;
+}
+
+export function zonedStamp(now: number, timeZone: string): string {
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Africa/Lagos",
+    timeZone: canonicalZone(timeZone),
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -83,10 +103,38 @@ export function lagosStamp(now: number): string {
   }).format(new Date(now));
 }
 
-export function proofCaption(input: { title: string; company: string; now: number }): string {
+export function proofCaption(input: { title: string; company: string; now: number; timeZone?: string }): string {
   const title = input.title.trim() || "Application";
   const company = input.company.trim();
-  return [title, company, lagosStamp(input.now)].filter((line) => line.length > 0).join("\n");
+  const stamp = input.timeZone ? zonedStamp(input.now, input.timeZone) : lagosStamp(input.now);
+  return [title, company, stamp].filter((line) => line.length > 0).join("\n");
+}
+
+function canonicalZone(timeZone: string): string {
+  const zone = timeZone.trim() || "UTC";
+  try {
+    Intl.DateTimeFormat("en-GB", { timeZone: zone }).format(0);
+    return zone;
+  } catch {
+    return "UTC";
+  }
+}
+
+function zonedParts(now: number, timeZone: string): { hour: number; minute: number; second: number } {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(now));
+  const pick = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find((part) => part.type === type)?.value ?? "0");
+  const hour = pick("hour");
+  return {
+    hour: hour === 24 ? 0 : hour,
+    minute: pick("minute"),
+    second: pick("second"),
+  };
 }
 
 function compareProviders(
@@ -112,7 +160,7 @@ function tries(score: ProviderScore): number {
   return score.success + score.failure;
 }
 
-/** With no evidence, TinyFish stays first. A Steel key does not jump ahead until it wins more often. */
+/** With no evidence, the agent stays first. The browser filler does not jump ahead until it wins more often. */
 function tieBreak(left: ApplyProviderName, right: ApplyProviderName): number {
   if (left === right) return 0;
   if (left === "tinyfish") return -1;

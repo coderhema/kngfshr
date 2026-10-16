@@ -1,8 +1,9 @@
 import { assertNever } from "../assert-never.js";
 import type { AudienceHint } from "../opportunities/types.js";
-import { ashbySource, bamboohrSource, greenhouseSource, jsonFeedSource, leverSource, smartRecruitersSource, workableSource } from "./ats.js";
+import { ashbySource, bamboohrSource, greenhouseSource, jsonFeedSource, leverSource, remoteOkSource, remotiveSource, smartRecruitersSource, workableSource } from "./ats.js";
 import { discoverySource } from "./discovery.js";
 import { asRecord, stringField } from "./json.js";
+import { linkedInCatalogSource } from "./linkedin.js";
 import { pageSource } from "./page.js";
 import { hintOf } from "./posting.js";
 import type { Source, SourceAdapter, SourceSpec } from "./types.js";
@@ -15,6 +16,18 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
   spec({ id: "greenhouse:discord", adapter: "greenhouse", board: "discord", organisation: "Discord" }),
   spec({ id: "greenhouse:intercom", adapter: "greenhouse", board: "intercom", organisation: "Intercom" }),
   spec({ id: "greenhouse:duolingo", adapter: "greenhouse", board: "duolingo", organisation: "Duolingo" }),
+  spec({ id: "greenhouse:stripe", adapter: "greenhouse", board: "stripe", organisation: "Stripe" }),
+  spec({ id: "greenhouse:airbnb", adapter: "greenhouse", board: "airbnb", organisation: "Airbnb" }),
+  spec({ id: "greenhouse:coinbase", adapter: "greenhouse", board: "coinbase", organisation: "Coinbase" }),
+  spec({ id: "greenhouse:databricks", adapter: "greenhouse", board: "databricks", organisation: "Databricks" }),
+  spec({ id: "greenhouse:figma", adapter: "greenhouse", board: "figma", organisation: "Figma" }),
+  spec({ id: "greenhouse:pinterest", adapter: "greenhouse", board: "pinterest", organisation: "Pinterest" }),
+  spec({ id: "greenhouse:dropbox", adapter: "greenhouse", board: "dropbox", organisation: "Dropbox" }),
+  spec({ id: "greenhouse:asana", adapter: "greenhouse", board: "asana", organisation: "Asana" }),
+  spec({ id: "greenhouse:lyft", adapter: "greenhouse", board: "lyft", organisation: "Lyft" }),
+  spec({ id: "greenhouse:squarespace", adapter: "greenhouse", board: "squarespace", organisation: "Squarespace" }),
+  spec({ id: "greenhouse:robinhood", adapter: "greenhouse", board: "robinhood", organisation: "Robinhood" }),
+  spec({ id: "greenhouse:instacart", adapter: "greenhouse", board: "instacart", organisation: "Instacart" }),
   spec({ id: "ashby:andela", adapter: "ashby", board: "andela", organisation: "Andela" }),
   spec({ id: "bamboohr:flutterwave", adapter: "bamboohr", board: "flutterwavego", organisation: "Flutterwave" }),
   spec({
@@ -33,6 +46,7 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
   spec({ id: "ashby:vercel", adapter: "ashby", board: "vercel", organisation: "Vercel" }),
   spec({ id: "ashby:posthog", adapter: "ashby", board: "posthog", organisation: "PostHog" }),
   spec({ id: "ashby:supabase", adapter: "ashby", board: "supabase", organisation: "Supabase" }),
+  spec({ id: "ashby:openai", adapter: "ashby", board: "openai", organisation: "OpenAI" }),
   spec({ id: "workable:kuda", adapter: "workable", board: "kuda", organisation: "Kuda" }),
   spec({ id: "smartrecruiters:bosch", adapter: "smartrecruiters", board: "BoschGroup", organisation: "Bosch" }),
   spec({ id: "smartrecruiters:visa", adapter: "smartrecruiters", board: "Visa", organisation: "Visa" }),
@@ -43,6 +57,30 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     organisation: "Schneider Electric",
   }),
   spec({ id: "smartrecruiters:unilever", adapter: "smartrecruiters", board: "Unilever", organisation: "Unilever" }),
+  spec({
+    id: "remotive:remote",
+    adapter: "remotive",
+    organisation: "Remotive",
+    url: "https://remotive.com/api/remote-jobs",
+  }),
+  spec({
+    id: "remoteok:remote",
+    adapter: "remoteok",
+    organisation: "Remote OK",
+    url: "https://remoteok.com/api",
+  }),
+  spec({
+    id: "linkedin:internships",
+    adapter: "linkedin",
+    organisation: "LinkedIn",
+    query: "internship",
+  }),
+  spec({
+    id: "linkedin:remote",
+    adapter: "linkedin",
+    organisation: "LinkedIn",
+    query: "remote internship",
+  }),
   spec({
     id: "board:jobberman",
     adapter: "page",
@@ -117,8 +155,26 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     id: "tinyfish:discovery",
     adapter: "discovery",
     organisation: "Discovery",
-    query: "student internships graduate programmes fellowships Nigeria UK Europe remote visa sponsorship entry level",
-    country: "NG",
+    query: "student internships graduate programmes fellowships entry level visa sponsorship",
+  }),
+  spec({
+    id: "tinyfish:discovery-us",
+    adapter: "discovery",
+    organisation: "Discovery United States",
+    query: "student internships graduate programmes United States New York entry level",
+    country: "US",
+  }),
+  spec({
+    id: "tinyfish:discovery-apac",
+    adapter: "discovery",
+    organisation: "Discovery Asia Pacific",
+    query: "student internships graduate programmes Singapore Sydney Tokyo Bengaluru entry level",
+  }),
+  spec({
+    id: "tinyfish:discovery-latam",
+    adapter: "discovery",
+    organisation: "Discovery Latin America",
+    query: "student internships graduate programmes Sao Paulo Mexico City entry level",
   }),
   spec({
     id: "tinyfish:discovery-ng",
@@ -131,13 +187,13 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     id: "tinyfish:discovery-eu",
     adapter: "discovery",
     organisation: "Discovery Europe",
-    query: "student internships graduate schemes UK Europe visa sponsorship entry level OND HND BSc",
+    query: "student internships graduate schemes UK Europe visa sponsorship entry level",
   }),
   spec({
     id: "tinyfish:discovery-remote",
     adapter: "discovery",
     organisation: "Discovery Remote",
-    query: "remote internships graduate jobs open to international applicants EMEA students entry level",
+    query: "remote internships graduate jobs open to international applicants entry level",
   }),
 ];
 
@@ -161,6 +217,12 @@ export function createSource(spec: SourceSpec): Source {
       return bamboohrSource(spec);
     case "jsonfeed":
       return jsonFeedSource(spec);
+    case "remotive":
+      return remotiveSource(spec);
+    case "remoteok":
+      return remoteOkSource(spec);
+    case "linkedin":
+      return linkedInCatalogSource(spec);
     default:
       return assertNever(spec.adapter);
   }
@@ -221,6 +283,9 @@ function asAdapter(value: string): SourceAdapter | null {
     case "discovery":
     case "bamboohr":
     case "jsonfeed":
+    case "remotive":
+    case "remoteok":
+    case "linkedin":
       return value;
     default:
       return null;

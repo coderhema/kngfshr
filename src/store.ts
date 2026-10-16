@@ -3,6 +3,13 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 
+import { assertNever } from "./assert-never.js";
+import type { StudentLanguage } from "./chat/language.js";
+import type { GeoHit } from "./geo/nominatim.js";
+import { jidUser } from "./jid.js";
+import { classifyFire, snoozeFireAt, type ReminderDraft, type ReminderKind, type ReminderView } from "./reminders/schedule.js";
+import type { StoredPoll } from "./whatsapp/interactive.js";
+import { knownEducation } from "./opportunities/student.js";
 import type {
   AccessFlag,
   CatalogListing,
@@ -11,7 +18,9 @@ import type {
   RemoteMode,
   WorkAuth,
 } from "./opportunities/types.js";
+import { sanitizeIdentity } from "./commands/profile.js";
 import { FORM_FIELD_KEYS, type FormFieldKey, type NeededField } from "./jobs/form.js";
+import { parseStoredDraft, type SearchDraft } from "./jobs/search-draft.js";
 import { addBucket, emptyCounts, hashUser, recentDays, utcDay, type TrafficHit, type TrafficSnapshot } from "./stats/traffic.js";
 import type {
   ApplicationRecord,
@@ -19,11 +28,24 @@ import type {
   Listing,
   ListingDraft,
   Profile,
+  ReplyBind,
   SavedSearch,
 } from "./types.js";
 
 /** Saved searches and chat filters belong to one JID and are ignored after this. */
 const SAVED_STATE_TTL_MS = 6 * 60 * 60 * 1000;
+/** Sent list and summary ids stay lookupable for a week. */
+const OUTBOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const POLL_TTL_MS = OUTBOUND_TTL_MS;
+
+export interface OutboundRef {
+  messageId: string;
+  chatJid: string;
+  kind: ReplyBind["kind"];
+  searchId: string;
+  applicationId: string;
+  createdAt: number;
+}
 
 export type ApplyStage = "need_cv" | "cv_review" | "fields";
 
@@ -66,8 +88,8 @@ CREATE TABLE IF NOT EXISTS profiles (
   education TEXT NOT NULL DEFAULT 'bsc',
   study_year INTEGER,
   field TEXT NOT NULL DEFAULT '',
-  based_country TEXT NOT NULL DEFAULT 'NG',
-  nationality TEXT NOT NULL DEFAULT 'NG',
+  based_country TEXT NOT NULL DEFAULT '',
+  nationality TEXT NOT NULL DEFAULT '',
   work_auth TEXT NOT NULL DEFAULT 'unknown',
   wants_remote INTEGER,
   experience TEXT NOT NULL DEFAULT '',
@@ -260,6 +282,93 @@ CREATE TABLE IF NOT EXISTS announcements_sent (
   delivered INTEGER NOT NULL,
   skipped INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS search_drafts (
+  user_jid TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_notes (
+  user_jid TEXT NOT NULL,
+  note TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_jid, note)
+);
+
+CREATE TABLE IF NOT EXISTS outbound_refs (
+  message_id TEXT PRIMARY KEY,
+  chat_jid TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  search_id TEXT NOT NULL DEFAULT '',
+  application_id TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS outbound_refs_chat ON outbound_refs(chat_jid, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS polls (
+  id TEXT PRIMARY KEY,
+  chat_jid TEXT NOT NULL,
+  creator_jid TEXT NOT NULL,
+  secret BLOB NOT NULL,
+  options_json TEXT NOT NULL,
+  creator_jids_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS poll_votes (
+  poll_id TEXT NOT NULL,
+  voter_key TEXT NOT NULL,
+  selection TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (poll_id, voter_key)
+);
+
+CREATE TABLE IF NOT EXISTS chat_prefs (
+  chat_jid TEXT PRIMARY KEY,
+  polls TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reminders (
+  id TEXT PRIMARY KEY,
+  user_jid TEXT NOT NULL,
+  user_key TEXT NOT NULL,
+  dedupe_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL,
+  company TEXT NOT NULL,
+  url TEXT NOT NULL,
+  place TEXT NOT NULL,
+  fire_at INTEGER NOT NULL,
+  time_zone TEXT NOT NULL,
+  language TEXT NOT NULL,
+  status TEXT NOT NULL,
+  card_sent INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  sent_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS reminders_due ON reminders(status, fire_at);
+CREATE INDEX IF NOT EXISTS reminders_user ON reminders(user_key, status);
+
+CREATE TABLE IF NOT EXISTS geocodes (
+  query TEXT PRIMARY KEY,
+  lat REAL,
+  lon REAL,
+  name TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  confidence REAL NOT NULL DEFAULT 0,
+  found INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS location_pins (
+  user_jid TEXT NOT NULL,
+  job_key TEXT NOT NULL,
+  sent_at INTEGER NOT NULL,
+  PRIMARY KEY (user_jid, job_key)
+);
 `;
 
 const APPLICATION_SELECT = `
@@ -306,7 +415,12 @@ export class Store {
   getProfile(userJid: string): Profile | null {
     const row = this.db.prepare("SELECT * FROM profiles WHERE user_jid = ?").get(userJid);
     if (!row) return null;
-    return profileFrom(row);
+    const profile = profileFrom(row);
+    const clean = sanitizeIdentity(profile);
+    if (clean.name === profile.name && clean.email === profile.email && clean.phone === profile.phone) return profile;
+    const next = { ...profile, name: clean.name, email: clean.email, phone: clean.phone };
+    this.saveProfile(next);
+    return next;
   }
 
   saveProfile(profile: Profile): void {
@@ -441,6 +555,16 @@ export class Store {
     }
   }
 
+  /** Turns catalog rows off when their posting link is dead. */
+  deactivateCatalog(ids: readonly string[], now: number): void {
+    const unique = [...new Set(ids.filter((id) => id.length > 0))];
+    if (unique.length === 0) return;
+    const stmt = this.db.prepare("UPDATE catalog SET active = 0, fetched_at = ? WHERE id = ? AND active = 1");
+    this.transaction(() => {
+      for (const id of unique) stmt.run(now, id);
+    });
+  }
+
   deactivateMissing(sourceId: string, externalIds: readonly string[], now: number): void {
     const keep = new Set(externalIds);
     const rows = this.db.prepare("SELECT external_id FROM catalog WHERE source_id = ? AND active = 1").all(sourceId);
@@ -510,6 +634,14 @@ export class Store {
     const hash = hashUser(userJid, this.trafficSalt());
     this.transaction(() => {
       this.db.prepare("DELETE FROM traffic_users WHERE user_hash = ?").run(hash);
+      this.db
+        .prepare(
+          `DELETE FROM outbound_refs
+           WHERE chat_jid = ?
+              OR search_id IN (SELECT id FROM searches WHERE user_jid = ?)
+              OR application_id IN (SELECT id FROM applications WHERE user_jid = ?)`,
+        )
+        .run(userJid, userJid, userJid);
       this.db.prepare("DELETE FROM pending_actions WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM applications WHERE user_jid = ?").run(userJid);
       this.db
@@ -519,11 +651,18 @@ export class Store {
       this.db.prepare("DELETE FROM profiles WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM chat_memory WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM chat_filters WHERE user_jid = ?").run(userJid);
+      this.db.prepare("DELETE FROM search_drafts WHERE user_jid = ?").run(userJid);
+      this.db
+        .prepare("DELETE FROM user_notes WHERE user_jid = ? OR user_jid = ? OR user_jid = ?")
+        .run(userJid, profileNoteKey(userJid), phoneNoteJid(userJid));
       this.db.prepare("DELETE FROM apply_intake WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM cv_prompt WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM apply_queue WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM apply_usage WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM chat_seen WHERE jid = ?").run(userJid);
+      const userKey = jidUser(userJid) || userJid;
+      this.db.prepare("DELETE FROM reminders WHERE user_key = ? OR user_jid = ?").run(userKey, userJid);
+      this.db.prepare("DELETE FROM location_pins WHERE user_jid = ? OR user_jid = ?").run(userKey, userJid);
     });
   }
 
@@ -551,6 +690,15 @@ export class Store {
 
   forgetApplyUse(applicationId: string): void {
     this.db.prepare("DELETE FROM apply_usage WHERE application_id = ?").run(applicationId);
+  }
+
+  applyUseExists(applicationId: string): boolean {
+    const row = this.db.prepare("SELECT 1 AS ok FROM apply_usage WHERE application_id = ?").get(applicationId);
+    return Boolean(row);
+  }
+
+  saveApplyExtras(applicationId: string, extras: Readonly<Record<string, string>>): void {
+    this.db.prepare("UPDATE apply_queue SET extras_json = ? WHERE application_id = ?").run(JSON.stringify(extras), applicationId);
   }
 
   applyUsesSince(userJid: string, since: number): number {
@@ -786,12 +934,32 @@ export class Store {
     return turns;
   }
 
-  getChatFilters(userJid: string, now?: number): ChatFilters | null {
+  hasUserNote(userJid: string, note: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS n FROM user_notes WHERE note = ? AND user_jid IN (?, ?, ?)")
+      .get(note, userJid, profileNoteKey(userJid), phoneNoteJid(userJid));
+    return row !== undefined;
+  }
+
+  /** True when this call stored the note. A second call for the same phone user id returns false. */
+  addUserNote(userJid: string, note: string, now: number): boolean {
+    const inserted = this.db
+      .prepare(
+        `INSERT INTO user_notes (user_jid, note, created_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_jid, note) DO NOTHING`,
+      )
+      .run(profileNoteKey(userJid), note, now);
+    return Number(inserted.changes) > 0;
+  }
+
+  /** `maxAgeMs` defaults to the saved-state TTL. A search passes its session gap so last week's filters do not return. */
+  getChatFilters(userJid: string, now?: number, maxAgeMs = SAVED_STATE_TTL_MS): ChatFilters | null {
     const row = this.db.prepare("SELECT * FROM chat_filters WHERE user_jid = ?").get(userJid) as
       | Record<string, SQLOutputValue>
       | undefined;
     if (!row) return null;
-    if (now !== undefined && now - integer(row, "updated_at") > SAVED_STATE_TTL_MS) return null;
+    if (now !== undefined && now - integer(row, "updated_at") > maxAgeMs) return null;
     const type = text(row, "type");
     const level = text(row, "level");
     return {
@@ -801,6 +969,26 @@ export class Store {
       location: text(row, "location"),
       remote: integer(row, "remote") === 1,
     };
+  }
+
+  getSearchDraft(userJid: string, now?: number): SearchDraft | null {
+    const row = this.db.prepare("SELECT payload, updated_at FROM search_drafts WHERE user_jid = ?").get(userJid) as
+      | Record<string, SQLOutputValue>
+      | undefined;
+    if (!row) return null;
+    const updatedAt = integer(row, "updated_at");
+    if (now !== undefined && now - updatedAt > SAVED_STATE_TTL_MS) return null;
+    return parseStoredDraft(text(row, "payload"), updatedAt);
+  }
+
+  saveSearchDraft(userJid: string, draft: SearchDraft, now: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO search_drafts (user_jid, payload, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(user_jid) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`,
+      )
+      .run(userJid, JSON.stringify({ ...draft, updatedAt: now }), now);
   }
 
   saveChatFilters(userJid: string, filters: ChatFilters, now: number): void {
@@ -932,6 +1120,153 @@ export class Store {
     const row = this.db
       .prepare("SELECT * FROM searches WHERE user_jid = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
       .get(userJid);
+    return this.savedSearch(row, now);
+  }
+
+  searchById(id: string, now?: number): SavedSearch | null {
+    if (!id) return null;
+    const row = this.db.prepare("SELECT * FROM searches WHERE id = ?").get(id);
+    return this.savedSearch(row, now);
+  }
+
+  rememberOutbound(input: {
+    messageId: string;
+    chatJid: string;
+    kind: ReplyBind["kind"];
+    searchId: string;
+    applicationId: string;
+    now: number;
+  }): void {
+    const messageId = input.messageId.trim();
+    if (!messageId) return;
+    this.db
+      .prepare(
+        `INSERT INTO outbound_refs (message_id, chat_jid, kind, search_id, application_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(message_id) DO UPDATE SET
+           chat_jid = excluded.chat_jid,
+           kind = excluded.kind,
+           search_id = excluded.search_id,
+           application_id = excluded.application_id,
+           created_at = excluded.created_at`,
+      )
+      .run(messageId, input.chatJid, input.kind, input.searchId, input.applicationId, input.now);
+    this.db.prepare("DELETE FROM outbound_refs WHERE created_at < ?").run(input.now - OUTBOUND_TTL_MS);
+  }
+
+  savePoll(poll: StoredPoll): void {
+    const id = poll.id.trim();
+    if (!id || poll.secret.byteLength !== 32) return;
+    this.db
+      .prepare(
+        `INSERT INTO polls (id, chat_jid, creator_jid, secret, options_json, creator_jids_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           chat_jid = excluded.chat_jid,
+           creator_jid = excluded.creator_jid,
+           secret = excluded.secret,
+           options_json = excluded.options_json,
+           creator_jids_json = excluded.creator_jids_json,
+           created_at = excluded.created_at`,
+      )
+      .run(
+        id,
+        poll.chatJid,
+        poll.creatorJid,
+        poll.secret,
+        JSON.stringify(poll.options),
+        JSON.stringify(poll.creatorJids),
+        poll.createdAt,
+      );
+    const cutoff = poll.createdAt - POLL_TTL_MS;
+    this.db.prepare("DELETE FROM poll_votes WHERE poll_id IN (SELECT id FROM polls WHERE created_at < ?)").run(cutoff);
+    this.db.prepare("DELETE FROM polls WHERE created_at < ?").run(cutoff);
+  }
+
+  getPoll(id: string, now?: number): StoredPoll | null {
+    const pollId = id.trim();
+    if (!pollId) return null;
+    const row = this.db.prepare("SELECT * FROM polls WHERE id = ?").get(pollId);
+    if (!row) return null;
+    const createdAt = integer(row, "created_at");
+    if (now !== undefined && now - createdAt > POLL_TTL_MS) return null;
+    const secret = bytes(row, "secret");
+    if (secret.byteLength !== 32) return null;
+    return {
+      id: text(row, "id"),
+      chatJid: text(row, "chat_jid"),
+      creatorJid: text(row, "creator_jid"),
+      creatorJids: stringList(text(row, "creator_jids_json")),
+      secret,
+      options: pollOptions(text(row, "options_json")),
+      createdAt,
+    };
+  }
+
+  lastPollSelection(pollId: string, voterKey: string): string | null {
+    const row = this.db
+      .prepare("SELECT selection FROM poll_votes WHERE poll_id = ? AND voter_key = ?")
+      .get(pollId, voterKey);
+    if (!row) return null;
+    return text(row, "selection");
+  }
+
+  rememberPollSelection(pollId: string, voterKey: string, selection: string, now: number): void {
+    if (!pollId || !voterKey) return;
+    this.db
+      .prepare(
+        `INSERT INTO poll_votes (poll_id, voter_key, selection, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(poll_id, voter_key) DO UPDATE SET
+           selection = excluded.selection,
+           updated_at = excluded.updated_at`,
+      )
+      .run(pollId, voterKey, selection, now);
+  }
+
+  chatPollsEnabled(chatJid: string): boolean | null {
+    const row = this.db.prepare("SELECT polls FROM chat_prefs WHERE chat_jid = ?").get(chatJid);
+    if (!row) return null;
+    const value = text(row, "polls");
+    if (value === "on") return true;
+    if (value === "off") return false;
+    return null;
+  }
+
+  setChatPolls(chatJid: string, enabled: boolean, now: number): void {
+    const jid = chatJid.trim();
+    if (!jid) return;
+    this.db
+      .prepare(
+        `INSERT INTO chat_prefs (chat_jid, polls, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(chat_jid) DO UPDATE SET
+           polls = excluded.polls,
+           updated_at = excluded.updated_at`,
+      )
+      .run(jid, enabled ? "on" : "off", now);
+  }
+
+  outboundRef(messageId: string, now?: number): OutboundRef | null {
+    const id = messageId.trim();
+    if (!id) return null;
+    const row = this.db.prepare("SELECT * FROM outbound_refs WHERE message_id = ?").get(id);
+    if (!row) return null;
+    const createdAt = integer(row, "created_at");
+    if (now !== undefined && now - createdAt > OUTBOUND_TTL_MS) return null;
+    const kind = asOutboundKind(text(row, "kind"));
+    if (!kind) return null;
+    return {
+      messageId: text(row, "message_id"),
+      chatJid: text(row, "chat_jid"),
+      kind,
+      searchId: text(row, "search_id"),
+      applicationId: text(row, "application_id"),
+      createdAt,
+    };
+  }
+
+  private savedSearch(row: Record<string, SQLOutputValue> | undefined, now?: number): SavedSearch | null {
     if (!row) return null;
     const createdAt = integer(row, "created_at");
     if (now !== undefined && now - createdAt > SAVED_STATE_TTL_MS) return null;
@@ -979,6 +1314,22 @@ export class Store {
     const application = this.getApplication(id);
     if (!application) throw new Error("Failed to store the application preview");
     return application;
+  }
+
+  peekPending(
+    userJid: string,
+    now: number,
+  ):
+    | { kind: "none" }
+    | { kind: "expired"; applicationId: string }
+    | { kind: "ready"; application: ApplicationRecord } {
+    const row = this.db.prepare("SELECT application_id, expires_at FROM pending_actions WHERE user_jid = ?").get(userJid);
+    if (!row) return { kind: "none" };
+    const applicationId = text(row, "application_id");
+    if (integer(row, "expires_at") <= now) return { kind: "expired", applicationId };
+    const application = this.getApplication(applicationId);
+    if (!application || application.status !== "awaiting_confirm") return { kind: "none" };
+    return { kind: "ready", application };
   }
 
   takePending(
@@ -1092,6 +1443,226 @@ export class Store {
     return row ? toApplication(row) : null;
   }
 
+  insertReminders(drafts: readonly ReminderDraft[], now: number): ReminderView[] {
+    const inserted: ReminderView[] = [];
+    const statement = this.db.prepare(
+      `INSERT OR IGNORE INTO reminders (
+         id, user_jid, user_key, dedupe_key, kind, title, company, url, place,
+         fire_at, time_zone, language, status, card_sent, created_at, sent_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, NULL)`,
+    );
+    for (const draft of drafts) {
+      if (!draft.dedupeKey || !draft.userJid) continue;
+      const id = randomUUID();
+      const result = statement.run(
+        id,
+        draft.userJid,
+        draft.userKey || jidUser(draft.userJid) || draft.userJid,
+        draft.dedupeKey,
+        draft.kind,
+        draft.title,
+        draft.company,
+        draft.url,
+        draft.place,
+        draft.fireAt,
+        draft.timeZone,
+        draft.language,
+        now,
+      );
+      if (Number(result.changes) > 0) {
+        inserted.push({
+          id,
+          userJid: draft.userJid,
+          kind: draft.kind,
+          title: draft.title,
+          company: draft.company,
+          url: draft.url,
+          place: draft.place,
+          fireAt: draft.fireAt,
+          timeZone: draft.timeZone,
+          language: draft.language,
+        });
+      }
+    }
+    return inserted;
+  }
+
+  takeUnsentReminderCards(userJid?: string): ReminderView[] {
+    const taken: ReminderView[] = [];
+    const key = userJid ? jidUser(userJid) || userJid : "";
+    this.transaction(() => {
+      const rows = key
+        ? this.db
+            .prepare(
+              `SELECT * FROM reminders WHERE status = 'pending' AND card_sent = 0 AND user_key = ? ORDER BY fire_at ASC`,
+            )
+            .all(key)
+        : this.db
+            .prepare(`SELECT * FROM reminders WHERE status = 'pending' AND card_sent = 0 ORDER BY fire_at ASC`)
+            .all();
+      const mark = this.db.prepare(`UPDATE reminders SET card_sent = 1 WHERE id = ? AND card_sent = 0`);
+      for (const row of rows) {
+        const view = reminderFrom(row);
+        if (!view) continue;
+        if (Number(mark.run(view.id).changes) > 0) taken.push(view);
+      }
+    });
+    return taken;
+  }
+
+  claimDueReminders(now: number, graceMs: number): ReminderView[] {
+    const due: ReminderView[] = [];
+    const rows = this.db
+      .prepare(`SELECT * FROM reminders WHERE status = 'pending' AND fire_at <= ? ORDER BY fire_at ASC`)
+      .all(now);
+    const sent = this.db.prepare(
+      `UPDATE reminders SET status = 'sent', sent_at = ? WHERE id = ? AND status = 'pending'`,
+    );
+    const missed = this.db.prepare(`UPDATE reminders SET status = 'missed' WHERE id = ? AND status = 'pending'`);
+    for (const row of rows) {
+      const view = reminderFrom(row);
+      if (!view) continue;
+      const action = classifyFire(view.fireAt, now, graceMs);
+      switch (action) {
+        case "wait":
+          break;
+        case "send":
+          if (Number(sent.run(now, view.id).changes) > 0) due.push(view);
+          break;
+        case "miss":
+          missed.run(view.id);
+          break;
+        default:
+          return assertNever(action);
+      }
+    }
+    return due;
+  }
+
+  listReminders(userJid: string): ReminderView[] {
+    const key = jidUser(userJid) || userJid;
+    return this.db
+      .prepare(
+        `SELECT * FROM reminders WHERE user_key = ? AND status = 'pending' ORDER BY fire_at ASC`,
+      )
+      .all(key)
+      .map(reminderFrom)
+      .filter((reminder): reminder is ReminderView => reminder !== null);
+  }
+
+  cancelReminders(userJid: string): number {
+    const key = jidUser(userJid) || userJid;
+    const result = this.db
+      .prepare(`UPDATE reminders SET status = 'cancelled' WHERE user_key = ? AND status = 'pending'`)
+      .run(key);
+    return Number(result.changes);
+  }
+
+  snoozeLatest(userJid: string, now: number, timeZone: string): ReminderView | null {
+    const key = jidUser(userJid) || userJid;
+    const row = this.db
+      .prepare(
+        `SELECT * FROM reminders WHERE user_key = ? AND status = 'sent' ORDER BY sent_at DESC LIMIT 1`,
+      )
+      .get(key);
+    if (!row) return null;
+    const current = reminderFrom(row);
+    if (!current) return null;
+    const zone = timeZone.trim() || current.timeZone;
+    const fireAt = snoozeFireAt(now, zone);
+    this.db
+      .prepare(
+        `UPDATE reminders SET fire_at = ?, time_zone = ?, status = 'pending', card_sent = 0, sent_at = NULL WHERE id = ?`,
+      )
+      .run(fireAt, zone, current.id);
+    return { ...current, fireAt, timeZone: zone };
+  }
+
+  listingBrief(id: string): {
+    title: string;
+    siteName: string;
+    url: string;
+    place: string;
+    deadline: string;
+    workplace: string;
+  } | null {
+    if (!id) return null;
+    const row = this.db
+      .prepare(`SELECT title, site_name, url, place, deadline, workplace FROM listings WHERE id = ?`)
+      .get(id);
+    if (!row) return null;
+    return {
+      title: text(row, "title"),
+      siteName: text(row, "site_name"),
+      url: text(row, "url"),
+      place: text(row, "place"),
+      deadline: text(row, "deadline"),
+      workplace: text(row, "workplace"),
+    };
+  }
+
+  readGeocode(query: string): { hit: GeoHit | null } | null {
+    const row = this.db
+      .prepare(`SELECT lat, lon, name, address, confidence, found FROM geocodes WHERE query = ?`)
+      .get(query);
+    if (!row) return null;
+    if (integer(row, "found") !== 1) return { hit: null };
+    return {
+      hit: {
+        latitude: real(row, "lat"),
+        longitude: real(row, "lon"),
+        name: text(row, "name"),
+        address: text(row, "address"),
+        confidence: real(row, "confidence"),
+      },
+    };
+  }
+
+  writeGeocode(query: string, hit: GeoHit | null, now: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO geocodes (query, lat, lon, name, address, confidence, found, fetched_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(query) DO UPDATE SET
+           lat = excluded.lat,
+           lon = excluded.lon,
+           name = excluded.name,
+           address = excluded.address,
+           confidence = excluded.confidence,
+           found = excluded.found,
+           fetched_at = excluded.fetched_at`,
+      )
+      .run(
+        query,
+        hit?.latitude ?? null,
+        hit?.longitude ?? null,
+        hit?.name ?? "",
+        hit?.address ?? "",
+        hit?.confidence ?? 0,
+        hit ? 1 : 0,
+        now,
+      );
+  }
+
+  pinSent(userJid: string, jobKey: string): boolean {
+    const key = jidUser(userJid) || userJid;
+    const row = this.db
+      .prepare(`SELECT 1 AS n FROM location_pins WHERE user_jid = ? AND job_key = ?`)
+      .get(key, jobKey);
+    return Boolean(row);
+  }
+
+  rememberPin(userJid: string, jobKey: string, now: number): void {
+    const key = jidUser(userJid) || userJid;
+    if (!key || !jobKey) return;
+    this.db
+      .prepare(
+        `INSERT INTO location_pins (user_jid, job_key, sent_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_jid, job_key) DO UPDATE SET sent_at = excluded.sent_at`,
+      )
+      .run(key, jobKey, now);
+  }
+
   private listingsFor(searchId: string): Listing[] {
     return this.db
       .prepare("SELECT * FROM listings WHERE search_id = ? ORDER BY rank ASC")
@@ -1159,11 +1730,103 @@ function asStatus(value: string): ApplicationStatus {
   }
 }
 
+function asOutboundKind(value: string): ReplyBind["kind"] | null {
+  switch (value) {
+    case "results":
+    case "summary":
+      return value;
+    default:
+      return null;
+  }
+}
+
+function bytes(row: Record<string, SQLOutputValue>, key: string): Uint8Array {
+  const value = row[key];
+  if (value instanceof Uint8Array) return new Uint8Array(value);
+  return new Uint8Array();
+}
+
+function pollOptions(value: string): StoredPoll["options"] {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const options: StoredPoll["options"] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue;
+      const name = "name" in item && typeof item.name === "string" ? item.name : "";
+      const id = "id" in item && typeof item.id === "string" ? item.id : "";
+      if (name && id) options.push({ name, id });
+    }
+    return options;
+  } catch {
+    return [];
+  }
+}
+
 function text(row: Record<string, SQLOutputValue>, key: string): string {
   const value = row[key];
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "bigint") return String(value);
   return "";
+}
+
+/** Profile tip notes are shared by a phone JID and any `:device` suffix of that phone. */
+function profileNoteKey(userJid: string): string {
+  const user = jidUser(userJid);
+  return user ? `user:${user}` : userJid;
+}
+
+/** Plain phone JID, so a device message still finds a note stored on the phone JID. */
+function phoneNoteJid(userJid: string): string {
+  const user = jidUser(userJid);
+  return user ? `${user}@s.whatsapp.net` : userJid;
+}
+
+function real(row: Record<string, SQLOutputValue>, key: string): number {
+  const value = row[key];
+  if (typeof value === "number") return value;
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "string" && value) return Number(value);
+  return 0;
+}
+
+function reminderFrom(row: Record<string, SQLOutputValue>): ReminderView | null {
+  const kind = asReminderKind(text(row, "kind"));
+  if (!kind) return null;
+  return {
+    id: text(row, "id"),
+    userJid: text(row, "user_jid"),
+    kind,
+    title: text(row, "title"),
+    company: text(row, "company"),
+    url: text(row, "url"),
+    place: text(row, "place"),
+    fireAt: integer(row, "fire_at"),
+    timeZone: text(row, "time_zone") || "UTC",
+    language: asStudentLanguage(text(row, "language")),
+  };
+}
+
+function asReminderKind(value: string): ReminderKind | null {
+  switch (value) {
+    case "deadline":
+    case "followup":
+      return value;
+    default:
+      return null;
+  }
+}
+
+function asStudentLanguage(value: string): StudentLanguage {
+  switch (value) {
+    case "en":
+    case "pcm":
+    case "fr":
+    case "other":
+      return value;
+    default:
+      return "en";
+  }
 }
 
 function integer(row: Record<string, SQLOutputValue>, key: string): number {
@@ -1192,8 +1855,8 @@ function profileFrom(row: Record<string, SQLOutputValue>): Profile {
     education: asEducation(text(row, "education")),
     studyYear: optionalInteger(row, "study_year"),
     field: text(row, "field"),
-    basedCountry: text(row, "based_country") || "NG",
-    nationality: text(row, "nationality") || "NG",
+    basedCountry: text(row, "based_country"),
+    nationality: text(row, "nationality"),
     workAuth: asWorkAuth(text(row, "work_auth")),
     wantsRemote: remote === null ? null : remote !== 0,
     experience: text(row, "experience"),
@@ -1294,8 +1957,8 @@ function migrateProfiles(db: DatabaseSync): void {
     ["education", "TEXT NOT NULL DEFAULT 'bsc'"],
     ["study_year", "INTEGER"],
     ["field", "TEXT NOT NULL DEFAULT ''"],
-    ["based_country", "TEXT NOT NULL DEFAULT 'NG'"],
-    ["nationality", "TEXT NOT NULL DEFAULT 'NG'"],
+    ["based_country", "TEXT NOT NULL DEFAULT ''"],
+    ["nationality", "TEXT NOT NULL DEFAULT ''"],
     ["work_auth", "TEXT NOT NULL DEFAULT 'unknown'"],
     ["wants_remote", "INTEGER"],
     ["experience", "TEXT NOT NULL DEFAULT ''"],
@@ -1402,27 +2065,12 @@ function parseExtras(value: string): Record<string, string> {
 }
 
 function asEducation(value: string): EducationLevel {
-  switch (value) {
-    case "ond":
-    case "hnd":
-    case "bsc":
-    case "fresh_grad":
-      return value;
-    default:
-      return "bsc";
-  }
+  return knownEducation(value) ?? "bsc";
 }
 
 function asEducationItem(value: string): EducationLevel[] {
-  switch (value) {
-    case "ond":
-    case "hnd":
-    case "bsc":
-    case "fresh_grad":
-      return [value];
-    default:
-      return [];
-  }
+  const level = knownEducation(value);
+  return level ? [level] : [];
 }
 
 function asWorkAuth(value: string): WorkAuth {

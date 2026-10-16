@@ -3,6 +3,9 @@ import type { InboundMessage } from "./types.js";
 /** How often a long reply refreshes the typing indicator. WhatsApp drops it after about ten seconds. */
 export const PRESENCE_REFRESH_MS = 8_000;
 
+/** Longest a receipt or typing update may hold up a reply. */
+export const PRESENCE_TIMEOUT_MS = 5_000;
+
 /**
  * Presence this bot sends. `recording` is reserved for a future voice note and is never used.
  */
@@ -109,10 +112,17 @@ export class PresenceController {
   }
 
   private async safe(run: () => Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, PRESENCE_TIMEOUT_MS);
+      timer.unref?.();
+    });
     try {
-      await run();
+      await Promise.race([run(), stalled]);
     } catch {
-      // A failed receipt or presence update must not drop the reply.
+      // A failed or stalled receipt or presence update must not drop the reply.
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

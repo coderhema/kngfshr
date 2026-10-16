@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { chatStartupLine, ConfigError, interactiveSendMode, loadEnvFile, readConfig, whatsAppLoginIssue } from "./config.js";
+import { chatStartupLine, ConfigError, interactiveSendMode, loadEnvFile, readConfig, whatsAppLoginIssue, xSourceLine } from "./config.js";
 
 describe("readConfig", () => {
   it("requires a pairing phone and parses invite links", () => {
@@ -25,6 +25,10 @@ describe("readConfig", () => {
     expect(readConfig({}).cvPublicBase).toBe("");
     expect(readConfig({}).interactiveMode).toBe("auto");
     expect(readConfig({}).interactiveMessages).toBe(false);
+    expect(readConfig({}).polls).toBe(true);
+    expect(readConfig({ POLLS: "off" }).polls).toBe(false);
+    expect(readConfig({ POLLS: "on" }).polls).toBe(true);
+    expect(() => readConfig({ POLLS: "sometimes" })).toThrow(ConfigError);
     expect(interactiveSendMode(readConfig({}))).toBe("off");
     expect(interactiveSendMode(readConfig({ INTERACTIVE_MESSAGES: "true" }))).toBe("auto");
     expect(interactiveSendMode(readConfig({ INTERACTIVE_MESSAGES: "true", INTERACTIVE_MODE: "on" }))).toBe("on");
@@ -73,18 +77,36 @@ describe("readConfig", () => {
     );
     expect(() => readConfig({ JEV_BASE_URL: "not-a-url" })).toThrow(ConfigError);
     expect(readConfig({}).chat).toMatchObject({
-      model: "gpt-oss-120b",
-      fallbackModel: "qwen-3.8-27b",
+      model: "qwen-3.8-27b",
+      fallbackModel: "gpt-oss-120b",
       openRouterModel: "openai/gpt-4o-mini",
       cerebrasApiKey: "",
+      nvidiaApiKey: "",
+      nvidiaModel: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      nvidiaEnableThinking: false,
       personaPath: "./persona.md",
     });
+    expect(readConfig({ NVIDIA_ENABLE_THINKING: "true" }).chat.nvidiaEnableThinking).toBe(true);
+    expect(readConfig({ NVIDIA_ENABLE_THINKING: "false" }).chat.nvidiaEnableThinking).toBe(false);
+    expect(readConfig({ NVIDIA_MODEL: "nvidia/nemotron-3.5-super-vl-120b-a12b" }).chat.nvidiaModel).toBe(
+      "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    );
+    expect(readConfig({ OPENROUTER_CHAT_MODEL: "qwen/qwen3-8b:free" }).chat.openRouterModel).toBe("qwen/qwen3-8b:free");
+    expect(readConfig({ CEREBRAS_MODEL: "qwen-3.8-27b", CHAT_MODEL: "gpt-oss-120b" }).chat.model).toBe("qwen-3.8-27b");
+    expect(readConfig({ CHAT_MODEL: "gpt-oss-120b" }).chat.model).toBe("gpt-oss-120b");
     const withKey = chatStartupLine(readConfig({ CEREBRAS_API_KEY: "csk-secret-value" }));
-    expect(withKey).toContain("Cerebras API key is set");
+    expect(withKey).toContain("NVIDIA API key is missing");
+    expect(withKey).toContain("Chat is on");
     expect(withKey).toContain("https://api.cerebras.ai/v1/chat/completions");
-    expect(withKey).toContain("gpt-oss-120b");
+    expect(withKey).toContain("model qwen-3.8-27b, then gpt-oss-120b");
     expect(withKey).not.toContain("csk-secret-value");
-    expect(chatStartupLine(readConfig({}))).toContain("Cerebras API key is missing");
+    const nvidia = chatStartupLine(readConfig({ NVIDIA_API_KEY: "nvapi-secret-value" }));
+    expect(nvidia).toContain("NVIDIA API key is set");
+    expect(nvidia).toContain("https://integrate.api.nvidia.com/v1/chat/completions");
+    expect(nvidia).toContain("nvidia/nemotron-3.5-super-vl-120b-a12b");
+    expect(nvidia).not.toContain("nvapi-secret-value");
+    expect(chatStartupLine(readConfig({}))).toContain("NVIDIA API key is missing");
+    expect(chatStartupLine(readConfig({}))).toContain("Chat is off");
     expect(readConfig({ AUTH_MODE: "pairing", PAIRING_PHONE: "+234 0802 300 8587" }).pairingPhone).toBe("2348023008587");
     expect(readConfig({ DATA_DIR: "/var/data" })).toMatchObject({
       authDir: "/var/data/auth",
@@ -106,9 +128,16 @@ describe("readConfig", () => {
     expect(readConfig({ PAIR_TOKEN: "pair-secret" }).pairToken).toBe("pair-secret");
     expect(readConfig({ DASHBOARD_TOKEN: "dash-secret" }).dashboardToken).toBe("dash-secret");
     expect(readConfig({}).dashboardToken).toBe("");
+    expect(readConfig({}).xBearerToken).toBe("");
+    expect(readConfig({ X_BEARER_TOKEN: "test-token" }).xBearerToken).toBe("test-token");
+    expect(xSourceLine(true)).not.toContain("test-token");
+    expect(xSourceLine(false)).toMatch(/TinyFish Search/);
     expect(readConfig({})).toMatchObject({
       llamaApiKey: "",
       steelApiKey: "",
+      googleOauthClientId: "",
+      googleOauthClientSecret: "",
+      googleOauthRedirect: "",
       deepgramApiKey: "",
       applySessionMinutes: 10,
       applyDailyPerUser: 2,

@@ -13,7 +13,12 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' vitest run",
-    "compare-decisions": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/compare-decisions.ts"
+    "compare-decisions": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/compare-decisions.ts",
+    "smoke:search": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/smoke-search.ts",
+    "dry-run:apply": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/dry-run-apply.ts",
+    "eval:search": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/eval-search.ts",
+    "eval:apply": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/eval-apply.ts",
+    "harness:nightly": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/harness-improve.ts"
   },
   "license": "ISC",
   "dependencies": {
@@ -24,8 +29,10 @@
     "pino": "^10.4.0",
     "playwright-core": "^1.64.1",
     "qrcode": "^1.5.4",
+    "steel-sdk": "^0.18.0",
     "tesseract.js": "^5.1.1",
-    "unpdf": "^1.8.1"
+    "unpdf": "^1.8.1",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/node": "^26.6.5",

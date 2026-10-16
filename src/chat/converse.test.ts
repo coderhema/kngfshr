@@ -66,6 +66,29 @@ describe("CareerGuide", () => {
     expect(third[0]?.content).toContain("Reply in Nigerian Pidgin");
   });
 
+  it("tells the model which message the student quoted", async () => {
+    const batches: ChatWireMessage[][] = [];
+    const guide = new CareerGuide({
+      client: {
+        async complete(input): Promise<ChatCompletion> {
+          batches.push(input.messages);
+          return { content: "That role is in Lagos.", toolCalls: [] };
+        },
+      },
+      system: "persona",
+    });
+    await guide.reply("user@s.whatsapp.net", "what does this mean", {
+      ...TURN,
+      intent: "chat",
+      quotedText: 'She said "apply"\nto the nurse role',
+      quotedFromBot: true,
+    });
+    const user = batches[0]?.find((message) => message.role === "user");
+    expect(user?.content).toContain(`User is replying to: "She said 'apply' to the nurse role".`);
+    expect(user?.content).toContain("That message is yours.");
+    expect(user?.content).toContain("what does this mean");
+  });
+
   it("remembers the spoken reply and leaves preview details out of sqlite", async () => {
     const store = Store.open(":memory:");
     const notes = ["ada@university.edu — reply confirm"];

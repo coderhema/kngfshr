@@ -1,5 +1,7 @@
 import { createHmac } from "node:crypto";
 
+import type { JevLog, SearchReport } from "../jobs/diagnostics.js";
+
 /** Signals Baileys puts on a group. Subject and JID are intentionally not part of this. */
 export interface CommunitySignals {
   isCommunity?: boolean;
@@ -29,6 +31,10 @@ export interface TrafficSnapshot {
   community: number;
   today: TrafficCounts;
   week: TrafficCounts;
+  /** Recent job searches. Absent on the public counts page. */
+  searches?: readonly SearchReport[];
+  /** Routed decisions. Absent on the public counts page. */
+  decisions?: readonly JevLog[];
 }
 
 export const TRAFFIC_BUCKETS = ["messages", "dms", "groups", "community"] as const;

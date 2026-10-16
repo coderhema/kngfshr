@@ -1,3 +1,5 @@
+import { parseProfileFields } from "./parse.js";
+import { countryFromPhone } from "../phone/country.js";
 import { countryFromProfileValue, parseEducation, parseRemotePreference, parseStudyYear, parseWorkAuth } from "../opportunities/student.js";
 import type { EducationLevel, WorkAuth } from "../opportunities/types.js";
 import type { Profile, ProfileDraft } from "../types.js";
@@ -39,7 +41,7 @@ export function mergeProfile(existing: Profile | null, fields: ProfileDraft): Pr
   const phone = pick(fields.phone, existing?.phone ?? null, normalizePhone, "Phone", "needs 8–15 digits with country code", problems);
   const cvUrl = resolveCvUrl(existing, fields, problems);
   const skills = pick(fields.skills, existing?.skills ?? null, normalizeSkills, "Skills", "need 2–300 characters", problems);
-  const academic = mergeAcademic(existing, fields, problems);
+  const academic = mergeAcademic(existing, fields, phone ?? existing?.phone ?? "", problems);
   const facts = mergeFacts(existing, fields, problems);
   if (!name || !email || !phone || cvUrl === null || !skills || !academic || !facts) {
     return { ok: false, message: problems.join(" ") };
@@ -79,8 +81,8 @@ export function rememberFields(existing: Profile | null, fields: ProfileDraft): 
     education: existing?.education ?? "bsc",
     studyYear: existing?.studyYear ?? null,
     field: existing?.field ?? "",
-    basedCountry: existing?.basedCountry || "NG",
-    nationality: existing?.nationality || "NG",
+    basedCountry: existing?.basedCountry || countryFromPhone(existing?.phone ?? "") || "",
+    nationality: existing?.nationality || "",
     workAuth: existing?.workAuth ?? "unknown",
     wantsRemote: existing?.wantsRemote ?? null,
     school: existing?.school ?? "",
@@ -88,9 +90,18 @@ export function rememberFields(existing: Profile | null, fields: ProfileDraft): 
     city: existing?.city ?? "",
   };
   if (fields.name !== undefined) {
-    const name = normalizeName(fields.name);
+    const split = sanitizeIdentity({ name: fields.name, email: fields.email ?? value.email, phone: fields.phone ?? value.phone });
+    const name = normalizeName(split.name);
     if (name) value.name = name;
     else problems.push("Name needs 2–80 letters.");
+    if (fields.email === undefined && split.email && !value.email) {
+      const email = normalizeEmail(split.email);
+      if (email) value.email = email;
+    }
+    if (fields.phone === undefined && split.phone && !value.phone) {
+      const phone = normalizePhone(split.phone);
+      if (phone) value.phone = phone;
+    }
   }
   if (fields.email !== undefined) {
     const email = normalizeEmail(fields.email);
@@ -115,7 +126,7 @@ export function rememberFields(existing: Profile | null, fields: ProfileDraft): 
   if (fields.education !== undefined) {
     const education = parseEducation(fields.education);
     if (education) value.education = education;
-    else problems.push("Education level needs to be OND, HND, BSc, or fresh.");
+    else problems.push(LEVEL_HINT);
   }
   if (fields.studyYear !== undefined) {
     const studyYear = parseStudyYear(fields.studyYear);
@@ -162,11 +173,17 @@ export function rememberFields(existing: Profile | null, fields: ProfileDraft): 
     if (city) {
       value.city = city;
       const country = countryFromProfileValue(city);
-      if (country) value.basedCountry = country;
+      if (country && fields.basedCountry === undefined) value.basedCountry = country;
     } else problems.push("Location needs 2–80 characters.");
+  }
+  if (!value.basedCountry) {
+    const inferred = countryFromPhone(value.phone);
+    if (inferred) value.basedCountry = inferred;
   }
   return { value, problems };
 }
+
+const LEVEL_HINT = "Education level needs to be high school, diploma, associate, OND, HND, bachelor's, master's, bootcamp, or fresh.";
 
 export function parseGraduationYear(value: string): number | null {
   const match = value.match(/\b(19|20)\d{2}\b/);
@@ -179,6 +196,7 @@ export function parseGraduationYear(value: string): number | null {
 function mergeAcademic(
   existing: Profile | null,
   fields: ProfileDraft,
+  phone: string,
   problems: string[],
 ): Omit<ProfileValue, "name" | "email" | "phone" | "cvUrl" | "skills" | "school" | "graduationYear" | "city"> | null {
   let failed = false;
@@ -186,7 +204,7 @@ function mergeAcademic(
   if (fields.education !== undefined) {
     const parsed = parseEducation(fields.education);
     if (!parsed) {
-      problems.push("Education level needs to be OND, HND, BSc, or fresh.");
+      problems.push(LEVEL_HINT);
       failed = true;
     } else {
       education = parsed;
@@ -212,8 +230,13 @@ function mergeAcademic(
       field = parsed;
     }
   }
-  const basedCountry = mergeCountry(fields.basedCountry, existing?.basedCountry || "NG", "Country", problems);
-  const nationality = mergeCountry(fields.nationality, existing?.nationality || "NG", "Nationality", problems);
+  const basedCountry = mergeCountry(
+    fields.basedCountry,
+    existing?.basedCountry || countryFromPhone(phone) || "",
+    "Country",
+    problems,
+  );
+  const nationality = mergeCountry(fields.nationality, existing?.nationality || "", "Nationality", problems);
   if (basedCountry === null || nationality === null) failed = true;
   let workAuth = existing?.workAuth ?? "unknown";
   if (fields.workAuth !== undefined) {
@@ -320,8 +343,31 @@ function pick(
   return normalized;
 }
 
+/**
+ * A stored name can still be `Tolulope Olugbemi email: ada@uni.edu` from before labels were split.
+ * The words before `email:` or `phone:` are the name. Empty email and phone take the split values.
+ */
+export function sanitizeIdentity(input: { name: string; email: string; phone: string }): {
+  name: string;
+  email: string;
+  phone: string;
+} {
+  const parsed = parseProfileFields(input.name);
+  const name = (parsed.name ?? cutInlineLabel(input.name)).replace(/\s+/g, " ").trim();
+  return {
+    name,
+    email: input.email.trim() || parsed.email || "",
+    phone: input.phone.trim() || parsed.phone || "",
+  };
+}
+
+function cutInlineLabel(value: string): string {
+  const cut = value.search(/\s+(?:e-?mail|email|mail|phone|mobile|whatsapp)\s*[:：]/i);
+  return cut === -1 ? value : value.slice(0, cut);
+}
+
 function normalizeName(input: string): string | null {
-  const name = input.replace(/\s+/g, " ").trim();
+  const name = sanitizeIdentity({ name: input, email: "", phone: "" }).name.replace(/\s+/g, " ").trim();
   if (name.length < 2 || name.length > 80) return null;
   if (/[\r\n]/.test(name)) return null;
   return name;

@@ -1,12 +1,13 @@
 import { assertNever } from "../assert-never.js";
-import type { BrowserApplyClient } from "../steel/client.js";
+import type { BrowserApplyClient } from "./apply-browsers.js";
 import type { ProxyCountry } from "../config.js";
 import { cvDelivery, type CvVault } from "../cv/files.js";
 import type { Store } from "../store.js";
+import { quotaZoneFor, zonePlace } from "../time/zone.js";
 import type { Profile } from "../types.js";
 import type { TinyFish } from "../tinyfish/client.js";
 import { TinyFishError } from "../tinyfish/client.js";
-import { applicationGoal } from "./apply.js";
+import { applicationGoal, skipsSignIn } from "./apply.js";
 import {
   busyApplyMessage,
   chooseProvider,
@@ -14,8 +15,9 @@ import {
   etaMinutes,
   queueNotice,
   quotaMessage,
-  startOfLagosDay,
   startOfUtcDay,
+  startOfZonedDay,
+  fillingText,
   submittingText,
   type ApplyProviderName,
 } from "./apply-queue.js";
@@ -27,10 +29,12 @@ export interface ApplySessionSettings {
   concurrency: number;
   proxyCountry: ProxyCountry | null;
   publicBase: string;
+  ownerJid: string;
+  ownerPhone: string;
 }
 
 export type ApplyStart =
-  | { kind: "started"; applicationId: string; userJid: string; title: string; text: string; provider: ApplyProviderName }
+  | { kind: "started"; applicationId: string; userJid: string; title: string; text: string; provider: ApplyProviderName; held: boolean }
   | { kind: "queued"; text: string; position: number }
   | { kind: "busy"; text: string }
   | { kind: "quota"; text: string }
@@ -54,10 +58,17 @@ export async function beginQueuedApplication(input: {
     const current = input.store.getApplication(active.applicationId);
     return { kind: "busy", text: busyApplyMessage(current?.title || "another role") };
   }
-  const used = input.store.applyUsesSince(input.application.userJid, startOfLagosDay(input.now));
-  if (used >= input.settings.dailyPerUser) {
+  const zone = quotaZoneFor({
+    userJid: input.application.userJid,
+    country: input.profile.basedCountry,
+    phone: input.profile.phone,
+    ownerJid: input.settings.ownerJid,
+    ownerPhone: input.settings.ownerPhone,
+  });
+  const used = input.store.applyUsesSince(input.application.userJid, startOfZonedDay(input.now, zone));
+  if (used >= input.settings.dailyPerUser && !input.store.applyUseExists(input.application.id)) {
     input.store.markApplication(input.application.id, "cancelled", "Daily application limit.", input.now);
-    return { kind: "quota", text: quotaMessage(input.settings.dailyPerUser) };
+    return { kind: "quota", text: quotaMessage(input.settings.dailyPerUser, zonePlace(zone)) };
   }
   input.store.enqueueApply(
     input.application.id,
@@ -100,8 +111,13 @@ export async function pumpApplyQueue(input: {
       continue;
     }
     const ticket = input.store.applyTicket(application.id);
+    const delivery = cvDelivery(profile, input.settings.publicBase);
+    const localCv = delivery?.mode === "local" && Boolean(profile.cvToken && input.vault?.bytesFor(profile.cvToken));
     const run = await startFill({
-      providers: orderedProviders(input.store, input.now, available),
+      providers: orderedProviders(input.store, input.now, available, input.browser, {
+        url: application.url,
+        localCv,
+      }),
       application,
       profile,
       extras: ticket?.extras ?? {},
@@ -124,6 +140,7 @@ export async function pumpApplyQueue(input: {
         userJid: application.userJid,
         title: application.title,
         provider: available[0] ?? "tinyfish",
+        held: false,
         text: `I couldn't start the application for ${application.title}. Apply again when you're ready.`,
       });
       continue;
@@ -137,7 +154,8 @@ export async function pumpApplyQueue(input: {
       userJid: application.userJid,
       title: application.title,
       provider: run.provider,
-      text: run.fallbackUsed ? browserFallbackMessage(application.title) : submittingText(application.title),
+      held: run.held,
+      text: run.held ? fillingText(application.title) : run.fallbackUsed ? browserFallbackMessage(application.title) : submittingText(application.title),
     });
   }
   return started;
@@ -207,11 +225,11 @@ async function startFill(input: {
   browser: BrowserApplyClient | null;
   store: Store;
   now: number;
-}): Promise<{ runId: string; provider: ApplyProviderName; fallbackUsed: boolean } | null> {
+}): Promise<{ runId: string; provider: ApplyProviderName; fallbackUsed: boolean; held: boolean } | null> {
   let fallbackUsed = false;
   for (const provider of input.providers) {
     const run = await runProvider(provider, input);
-    if (run) return { ...run, fallbackUsed };
+    if (run) return { ...run, fallbackUsed, held: provider === "browser" && input.browser?.holdsBeforeSubmit?.() === true };
     if (provider === "tinyfish" ? input.tinyfish : input.browser) {
       input.store.recordApplyOutcome(provider, false, input.now);
     }
@@ -264,13 +282,31 @@ async function runProvider(
     const cv = stored
       ? { bytes: stored.bytes, fileName: input.profile.cvFileName || "cv", mime: stored.mime }
       : null;
-    const started = await input.browser.startApplication({ task, startUrl: input.application.url, cv });
+    const started = await input.browser.startApplication({
+      task,
+      startUrl: input.application.url,
+      cv,
+      countryCode: input.proxyCountry,
+    });
     return started ? { runId: storedBrowserRun(started.taskId), provider } : null;
   }
   return assertNever(provider);
 }
 
-function orderedProviders(store: Store, now: number, available: readonly ApplyProviderName[]): ApplyProviderName[] {
+function orderedProviders(
+  store: Store,
+  now: number,
+  available: readonly ApplyProviderName[],
+  browser: BrowserApplyClient | null,
+  options: { url: string; localCv: boolean } = { url: "", localCv: false },
+): ApplyProviderName[] {
+  const browserFirst =
+    available.includes("browser") &&
+    (browser?.holdsBeforeSubmit?.() === true || options.localCv || skipsSignIn(options.url));
+  if (browserFirst) {
+    const rest = available.filter((name) => name !== "browser");
+    return ["browser", ...rest];
+  }
   const primary = chooseProvider(store.applyScores(startOfUtcDay(now) - 30 * 86_400_000), available);
   if (!primary) return [];
   const next = fallbackProvider(primary, available);
@@ -280,6 +316,6 @@ function orderedProviders(store: Store, now: number, available: readonly ApplyPr
 function availableProviders(tinyfish: TinyFish | null, browser: BrowserApplyClient | null): ApplyProviderName[] {
   const names: ApplyProviderName[] = [];
   if (tinyfish) names.push("tinyfish");
-  if (browser) names.push("browser");
+  if (browser && (browser.fillsApplications?.() ?? true)) names.push("browser");
   return names;
 }

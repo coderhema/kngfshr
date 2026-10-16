@@ -1,6 +1,7 @@
 import { assertNever } from "../assert-never.js";
 import { parseProfileFields } from "../commands/parse.js";
 import type { Profile, ProfileDraft } from "../types.js";
+import { isSkipAnswer, splitListAnswers } from "./missing-answers.js";
 
 export const FORM_FIELD_KEYS = [
   "name",
@@ -167,12 +168,43 @@ export function answersFrom(
   if (!labeled && missing.length === 1) {
     const only = missing[0];
     const value = text.trim().slice(0, 500);
-    if (only && value) {
-      if (only.key === "other") extras[only.label] = value;
-      else Object.assign(draft, singleDraft(only.key, value));
-    }
+    if (only && value && !isSkipAnswer(value)) applyAnswer(only, value, draft, extras);
+    return { draft, extras };
+  }
+  const items = splitListAnswers(text);
+  if (missing.length > 1 && items.length >= 2) {
+    // A dash list, numbered list, or one answer per line: item i answers question i.
+    items.slice(0, missing.length).forEach((item, index) => {
+      const field = missing[index];
+      if (!field || answeredField(field, draft, extras)) return;
+      if (labeledItem(item, missing)) return;
+      const value = item.slice(0, 500);
+      if (!value || isSkipAnswer(value)) return;
+      applyAnswer(field, value, draft, extras);
+    });
   }
   return { draft, extras };
+}
+
+/** Writes one answer onto the draft (profile fields) or extras (form-only questions). */
+export function applyAnswer(field: NeededField, value: string, draft: ProfileDraft, extras: Record<string, string>): void {
+  if (field.key === "other") extras[field.label] = value;
+  else Object.assign(draft, singleDraft(field.key, value));
+}
+
+export function answeredField(field: NeededField, draft: ProfileDraft, extras: Readonly<Record<string, string>>): boolean {
+  if (field.key === "other") return Boolean(extras[field.label]?.trim());
+  const slot = Object.keys(singleDraft(field.key, "x"))[0] as keyof ProfileDraft | undefined;
+  const value = slot ? draft[slot] : undefined;
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/** "Label: value" where the label names one of the questions. answersFrom already read those. */
+function labeledItem(item: string, missing: readonly NeededField[]): boolean {
+  const sep = item.indexOf(":");
+  if (sep <= 0) return false;
+  const label = item.slice(0, sep).trim().toLowerCase();
+  return missing.some((field) => field.label.toLowerCase() === label || fieldLabel(field).toLowerCase() === label);
 }
 
 export function askForFields(
@@ -182,9 +214,11 @@ export function askForFields(
 ): string {
   const lines = [
     `To apply to *${job.title}* at ${job.company} I still need:`,
-    ...missing.map((field) => `- ${fieldLabel(field)}`),
+    ...missing.map((field, index) => `${index + 1}. ${fieldLabel(field)}`),
     "",
-    `Reply in one message, like: ${exampleLine(missing)}`,
+    missing.length > 1
+      ? `Reply in one message with one answer per line, in the same order, or like: ${exampleLine(missing)}`
+      : `Reply in one message, like: ${exampleLine(missing)}`,
   ];
   if (missing.some((field) => field.key === "cv")) lines.push("Or send your CV here as a PDF, Word file, or photo.");
   const body = lines.join("\n").trim();
@@ -216,14 +250,22 @@ export function enteredLines(
   extras: Readonly<Record<string, string>>,
 ): string[] {
   const lines: string[] = [];
+  const seen = new Set<string>();
   for (const field of fields) {
+    const label = fieldLabel(field);
+    const key = label.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
     if (field.key === "other") {
-      const value = extras[field.label];
-      if (value) lines.push(`${field.label}: ${value}`);
+      const value = cleanEnteredValue(extras[field.label] ?? "");
+      if (!value) continue;
+      seen.add(key);
+      lines.push(`${label}: ${value}`);
       continue;
     }
-    const value = displayValue(profile, field.key);
-    if (value) lines.push(`${fieldLabel(field)}: ${value}`);
+    const value = cleanEnteredValue(displayValue(profile, field.key));
+    if (!value) continue;
+    seen.add(key);
+    lines.push(`${label}: ${value}`);
   }
   return lines;
 }
@@ -287,6 +329,14 @@ function fieldFilled(profile: Profile | null, field: NeededField, extras: Readon
     default:
       return assertNever(field.key);
   }
+}
+
+/** A value stops at the next `email:` / `phone:` label so a collapsed newline cannot glue two fields. */
+function cleanEnteredValue(value: string): string {
+  const cut = value.search(
+    /\s+(?:e-?mail|email|mail|phone|mobile|whatsapp|full\s*name|name|school|course|skills?)\s*:/i,
+  );
+  return (cut === -1 ? value : value.slice(0, cut)).replace(/\s+/g, " ").trim();
 }
 
 function displayValue(profile: Profile, key: FormFieldKey): string {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Profile } from "../types.js";
-import { acceptsCvReview, answersFrom, askForFields, blockerText, declinesCv, missingFields, wantsToApply } from "./form.js";
+import { acceptsCvReview, answersFrom, askForFields, blockerText, declinesCv, enteredLines, missingFields, wantsToApply } from "./form.js";
 
 const profile = {
   userJid: "15550002222@s.whatsapp.net",
@@ -71,5 +71,30 @@ describe("application form fields", () => {
     expect(acceptsCvReview("ok")).toBe(true);
     expect(acceptsCvReview("looks good")).toBe(true);
     expect(acceptsCvReview("correct the phone")).toBe(false);
+  });
+
+  it("reads a collapsed name and email, and does not ask for an email that is already saved", () => {
+    const fields = [
+      { key: "name" as const, label: "name" },
+      { key: "email" as const, label: "email" },
+    ];
+    const collapsed = "name: Tolulope Olugbemi email: olugbemiopedepo@gmail.com";
+    const answered = answersFrom(collapsed, fields);
+    expect(answered.draft.name).toBe("Tolulope Olugbemi");
+    expect(answered.draft.email).toBe("olugbemiopedepo@gmail.com");
+    expect(answersFrom("name: Tolulope Olugbemi\nemail: olugbemiopedepo@gmail.com", fields).draft).toMatchObject({
+      name: "Tolulope Olugbemi",
+      email: "olugbemiopedepo@gmail.com",
+    });
+    const saved = { ...profile, name: "Tolulope Olugbemi", email: "olugbemiopedepo@gmail.com" };
+    expect(missingFields(saved, fields, {})).toEqual([]);
+    const glued = {
+      ...saved,
+      name: "Tolulope Olugbemi email: olugbemiopedepo@gmail.com",
+    };
+    expect(enteredLines(glued, fields, {})).toEqual([
+      "name: Tolulope Olugbemi",
+      "email: olugbemiopedepo@gmail.com",
+    ]);
   });
 });

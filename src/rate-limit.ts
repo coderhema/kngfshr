@@ -39,6 +39,12 @@ export class DuplicateFilter {
     return this.remember(this.texts, key, now, windowMs, 500);
   }
 
+  /** True when this text key was stored inside the window. Does not record a new one. */
+  seenText(key: string, now: number, windowMs: number): boolean {
+    const previous = this.texts.get(key);
+    return previous !== undefined && now - previous < windowMs;
+  }
+
   private remember(
     store: Map<string, number>,
     key: string,

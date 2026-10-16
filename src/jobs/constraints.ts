@@ -1,158 +1,10 @@
 import { assertNever } from "../assert-never.js";
-import { countryCodeFor, isRemoteWord, matchPlaceName } from "../opportunities/places.js";
-import { parseEducation } from "../opportunities/student.js";
+import { countryQueryCode, isRemoteWord, placeMatchNames, placeNamesForCountry } from "../opportunities/places.js";
 import type { EducationLevel, OpportunityQuery, OpportunityType, TrainingProgramme } from "../opportunities/types.js";
-
-const STOP = new Set(["and", "the", "for", "of", "a", "an", "to", "with", "or", "at", "on", "my", "me"]);
-
-/** Words that name a search, not a role. "frontend" stays; "opportunities" does not. */
-const GENERIC = new Set([
-  "opportunities",
-  "opportunity",
-  "jobs",
-  "job",
-  "work",
-  "opening",
-  "openings",
-  "internship",
-  "internships",
-  "intern",
-  "interns",
-  "role",
-  "roles",
-  "student",
-  "students",
-  "programme",
-  "program",
-  "programmes",
-  "programs",
-  "scheme",
-  "schemes",
-  "graduate",
-  "graduates",
-  "entry",
-  "level",
-  "position",
-  "positions",
-  "vacancy",
-  "vacancies",
-  "find",
-  "looking",
-  "search",
-  "show",
-  "need",
-  "needs",
-  "please",
-  "how",
-  "far",
-  "wan",
-  "want",
-  "dey",
-  "abeg",
-]);
-
-const FILLER = new Set(["senior", "junior", "lead", "entry", "level", "student", "graduate"]);
-
-/**
- * Synonym phrases for a stated role. A result must contain one of these, not a neighbouring job.
- * "backend" does not pull in every Python or API role.
- */
-const ROLE_SYNONYMS: Record<string, readonly string[]> = {
-  frontend: ["frontend", "front end", "react", "vue", "angular"],
-  react: ["react", "frontend", "front end"],
-  vue: ["vue", "frontend", "front end"],
-  angular: ["angular", "frontend", "front end"],
-  backend: ["backend", "back end", "node"],
-  node: ["node", "backend", "back end"],
-  nurse: ["nurse", "nursing"],
-  nursing: ["nurse", "nursing"],
-  "data analyst": ["data analyst", "data analytics"],
-  "software engineer": ["software engineer", "software developer"],
-  "product designer": ["product designer", "product design"],
-};
-
-const ROLE_WORDS = new Set([
-  "frontend",
-  "backend",
-  "fullstack",
-  "full",
-  "stack",
-  "react",
-  "vue",
-  "angular",
-  "nurse",
-  "nursing",
-  "data",
-  "analyst",
-  "analytics",
-  "engineer",
-  "engineering",
-  "developer",
-  "designer",
-  "design",
-  "product",
-  "marketing",
-  "finance",
-  "python",
-  "java",
-  "software",
-  "devops",
-  "mobile",
-  "android",
-  "ios",
-  "accountant",
-  "teacher",
-  "sales",
-  "legal",
-  "writer",
-  "content",
-  "support",
-  "customer",
-  "mechanical",
-  "electrical",
-  "civil",
-  "doctor",
-  "pharmacist",
-  "node",
-  "javascript",
-  "typescript",
-]);
-
-/** Employers students name. Ordinary words stay out, so "visa" is not forced into a company. */
-const COMPANIES = new Set([
-  "paystack",
-  "kuda",
-  "flutterwave",
-  "andela",
-  "monzo",
-  "intercom",
-  "piggyvest",
-  "cowrywise",
-  "jumia",
-  "dangote",
-  "gtbank",
-  "interswitch",
-  "shopify",
-  "deloitte",
-  "spotify",
-  "notion",
-  "gitlab",
-]);
-
-const TYPE_WORDS = new Map<string, OpportunityType>([
-  ["internship", "internship"],
-  ["internships", "internship"],
-  ["intern", "internship"],
-  ["interns", "internship"],
-  ["job", "job"],
-  ["jobs", "job"],
-  ["fellowship", "opportunity"],
-  ["fellowships", "opportunity"],
-  ["scholarship", "opportunity"],
-  ["scholarships", "opportunity"],
-]);
-
-const GRAD_SCHEME = /graduate (?:programmes|programs|programme|program|schemes|scheme)/i;
+import { employerKey, isEmployerHost, isKnownEmployer, type Industry } from "./employers.js";
+import type { PayAsk } from "./pay.js";
+import { extractSlots, stageType, textShowsStage, type Slots, type Stage, type Workplace } from "./slots.js";
+import { FILLER, GENERIC, ROLE_SYNONYMS, ROLE_WORDS, SENTENCE_WORDS, SPEECH, STOP } from "./vocabulary.js";
 
 export interface ParsedSearch {
   role: string;
@@ -163,33 +15,28 @@ export interface ParsedSearch {
   remoteOnly: boolean;
   company: string;
   programme: TrainingProgramme | null;
+  /** "any role" opens the role slot only. */
+  roleWaived: boolean;
+  /** "all locations" opens the place slot only. */
+  locationWaived: boolean;
+  stage: Stage | null;
+  /** "both" or "jobs and internships". */
+  stageWaived: boolean;
+  workplace: Workplace | null;
+  pay: PayAsk | null;
+  industry: Industry | "";
 }
 
-export function emptySearch(): ParsedSearch {
-  return {
-    role: "",
-    location: "",
-    type: null,
-    country: null,
-    level: null,
-    remoteOnly: false,
-    company: "",
-    programme: null,
-  };
-}
-
-/** Turn "frontend internship Lagos" into role, type, and place. Explicit key:value filters stay with the caller. */
+/** One message to search slots, in any word order. Explicit key:value filters stay with the caller. */
 export function parseSearchText(input: string): ParsedSearch {
-  let text = input.replace(/\s+/g, " ").trim();
-  const parsed = emptySearch();
-  if (!text) return parsed;
-
+  const text = input.replace(/\s+/g, " ").trim();
   const pipe = text.split("|").map((part) => part.trim());
   if (pipe.length === 2 && pipe[0] && pipe[1]) {
     const left = parseSearchText(pipe[0]);
     const right = parseSearchText(pipe[1]);
     return {
       ...left,
+      role: left.role || right.role,
       location: right.location || left.location,
       country: right.country ?? left.country,
       remoteOnly: right.remoteOnly || left.remoteOnly,
@@ -197,104 +44,82 @@ export function parseSearchText(input: string): ParsedSearch {
       level: left.level ?? right.level,
       company: left.company || right.company,
       programme: left.programme ?? right.programme,
+      roleWaived: left.roleWaived || right.roleWaived,
+      locationWaived: left.locationWaived || right.locationWaived,
+      stage: left.stage ?? right.stage,
+      stageWaived: left.stageWaived || right.stageWaived,
+      workplace: right.workplace ?? left.workplace,
+      pay: left.pay ?? right.pay,
+      industry: left.industry || right.industry,
     };
   }
+  return searchFromSlots(extractSlots(text));
+}
 
-  parsed.programme = takeProgramme(text);
-  if (parsed.programme) text = stripProgramme(text);
-  if (/\bnysc\b/i.test(input) || /\bsiwes\b/i.test(input) || parsed.programme === "it") {
-    parsed.type = parsed.type ?? "internship";
-  }
+export function searchFromSlots(slots: Slots): ParsedSearch {
+  const remoteOnly = slots.workplace === "remote";
+  return {
+    role: slots.role,
+    location: slots.location || (remoteOnly ? "remote" : ""),
+    type: stageType(slots.stage),
+    country: remoteOnly && !slots.location ? null : slots.country,
+    level: slots.level,
+    remoteOnly,
+    company: slots.company,
+    programme: slots.programme,
+    roleWaived: slots.anyRole,
+    locationWaived: slots.anyPlace,
+    stage: slots.stage,
+    stageWaived: slots.anyStage,
+    workplace: slots.workplace,
+    pay: slots.pay,
+    industry: slots.industry,
+  };
+}
 
-  const located = splitTrailingPlace(text);
-  text = located.rest;
-  if (located.location) parsed.location = located.location;
-
-  const atCompany = text.match(/^(.*?)\s+(?:at|with)\s+(.+)$/i);
-  if (atCompany) {
-    text = (atCompany[1] ?? "").trim();
-    parsed.company = cleanCompany(atCompany[2] ?? "");
-  }
-
-  if (GRAD_SCHEME.test(text)) {
-    parsed.type = parsed.type ?? "opportunity";
-    text = text.replace(GRAD_SCHEME, " ");
-  }
-
-  const tokens = text.split(/\s+/).filter(Boolean);
-  const roleTokens: string[] = [];
-  let sawJobWord = false;
-  for (let index = 0; index < tokens.length; index += 1) {
-    const place = takePlace(tokens, index);
-    if (place && !parsed.location) {
-      parsed.location = place.name;
-      index += place.words - 1;
-      continue;
-    }
-    if (place) {
-      index += place.words - 1;
-      continue;
-    }
-    const raw = tokens[index] ?? "";
-    const lower = raw.toLowerCase().replace(/[.,:;!?]+$/g, "");
-    if (!lower) continue;
-    if (lower === "in") {
-      const nextPlace = takePlace(tokens, index + 1);
-      if (nextPlace) {
-        if (!parsed.location) parsed.location = nextPlace.name;
-        index += nextPlace.words;
-        continue;
-      }
-    }
-    if (isRemoteWord(lower)) {
-      parsed.remoteOnly = true;
-      if (!parsed.location) parsed.location = "remote";
-      continue;
-    }
-    if (lower === "fresh" && tokens[index + 1]?.toLowerCase() === "graduate") {
-      parsed.level = parsed.level ?? "fresh_grad";
-      index += 1;
-      continue;
-    }
-    if (isLevelWord(lower)) {
-      parsed.level = parsed.level ?? parseEducation(lower);
-      continue;
-    }
-    const kind = TYPE_WORDS.get(lower);
-    if (kind) {
-      parsed.type = parsed.type ?? kind;
-      if (kind === "job") sawJobWord = true;
-      continue;
-    }
-    if (COMPANIES.has(lower)) {
-      if (!parsed.company) parsed.company = raw.replace(/[.,:;!?]+$/g, "");
-      continue;
-    }
-    if (STOP.has(lower)) continue;
-    roleTokens.push(raw.replace(/[.,:;!?]+$/g, ""));
-  }
-
-  if (roleTokens.length === 1 && roleTokens[0]?.toLowerCase() === "it") {
-    parsed.programme = parsed.programme ?? "it";
-    parsed.type = parsed.type ?? "internship";
-    roleTokens.length = 0;
-  }
-
-  let role = roleTokens.join(" ").replace(/\s+/g, " ").trim();
-  if (/^graduates?$/i.test(role)) {
-    parsed.type = parsed.type ?? "opportunity";
-    role = "";
-  }
-  if (!parsed.company && sawJobWord && role && !isRolePhrase(role)) {
-    parsed.company = role;
-    role = "";
-  }
-  parsed.role = role;
-  if (parsed.remoteOnly && (!parsed.location || isRemoteWord(parsed.location))) parsed.location = "remote";
-  if (!parsed.country && parsed.location && !isRemoteWord(parsed.location)) {
-    parsed.country = countryCodeFor(parsed.location) ?? null;
-  }
-  return parsed;
+/** A waived slot stays open. A saved filter must not put that slot back. */
+export function mergeSearchQuery(
+  command: {
+    role: string;
+    location: string;
+    opportunityType: OpportunityType | null;
+    country: string | null;
+    level: EducationLevel | null;
+    remoteOnly: boolean;
+    company: string;
+    programme: TrainingProgramme | null;
+    roleWaived: boolean;
+    locationWaived: boolean;
+    stage?: Stage | null;
+    workplace?: Workplace | null;
+    pay?: PayAsk | null;
+    industry?: Industry | "";
+    startupOnly?: boolean;
+  },
+  saved: {
+    location: string;
+    type: OpportunityType | null;
+    country: string;
+    level: EducationLevel | null;
+    remote: boolean;
+  } | null,
+): OpportunityQuery {
+  const location = command.locationWaived ? "" : command.location || saved?.location || "";
+  return {
+    role: command.roleWaived ? "" : command.role,
+    location,
+    type: command.opportunityType ?? saved?.type ?? null,
+    country: command.locationWaived ? null : (command.country ?? (saved?.country || null)),
+    level: command.level ?? saved?.level ?? null,
+    remoteOnly: command.locationWaived ? false : command.remoteOnly || (!command.location && Boolean(saved?.remote)),
+    company: command.company,
+    programme: command.programme,
+    stage: command.stage ?? null,
+    workplace: command.workplace ?? null,
+    pay: command.pay ?? null,
+    industry: command.industry || "",
+    ...(command.startupOnly ? { startupOnly: true } : {}),
+  };
 }
 
 export function specificRolePhrase(role: string): string {
@@ -303,11 +128,23 @@ export function specificRolePhrase(role: string): string {
     .join(" ");
 }
 
+/** "software engineer or data scientist" is two roles searched in one pass. */
+export function roleAlternatives(role: string): string[] {
+  const parts = role.split(/\s+or\s+/i).map((part) => part.trim()).filter(Boolean);
+  return parts.length > 0 ? parts : [role];
+}
+
 export function rolePhrases(role: string): string[] {
-  const phrase = specificRolePhrase(role);
-  if (!phrase) return [];
-  const mapped = ROLE_SYNONYMS[phrase];
-  return mapped ? [...mapped] : [phrase];
+  const phrases: string[] = [];
+  for (const part of roleAlternatives(role)) {
+    const phrase = specificRolePhrase(part);
+    if (!phrase) continue;
+    const mapped = ROLE_SYNONYMS[phrase];
+    for (const item of mapped ?? [phrase]) {
+      if (!phrases.includes(item)) phrases.push(item);
+    }
+  }
+  return phrases;
 }
 
 /** 3 exact title, 2 title contains the role, 1 description only, 0 no match. */
@@ -324,10 +161,25 @@ export function roleRelevance(title: string, body: string, role: string): 0 | 1 
   return 0;
 }
 
-export function companyMatches(organisation: string, title: string, company: string): boolean {
-  const needle = company.trim().toLowerCase();
+export function companyMatches(organisation: string, title: string, company: string, url = ""): boolean {
+  const needle = employerKey(company);
   if (!needle) return true;
-  return `${organisation} ${title}`.toLowerCase().includes(needle);
+  if (containsEmployer(`${organisation} ${title}`, needle)) return true;
+  return hostMatchesCompany(url, company);
+}
+
+function containsEmployer(value: string, needle: string): boolean {
+  const folded = ` ${employerKey(value)} `;
+  return folded.includes(` ${needle} `);
+}
+
+function hostMatchesCompany(url: string, company: string): boolean {
+  if (!url) return false;
+  try {
+    return isEmployerHost(new URL(url).hostname, company);
+  } catch {
+    return false;
+  }
 }
 
 export function programmeMatches(text: string, programme: TrainingProgramme | null): boolean {
@@ -345,7 +197,7 @@ export function programmeMatches(text: string, programme: TrainingProgramme | nu
   }
 }
 
-export function textMatchesType(text: string, type: OpportunityType | null): boolean {
+function textMatchesType(text: string, type: OpportunityType | null): boolean {
   switch (type) {
     case null:
       return true;
@@ -360,97 +212,64 @@ export function textMatchesType(text: string, type: OpportunityType | null): boo
   }
 }
 
+const LANGUAGE =
+  /\b(japanese|mandarin|cantonese|korean|spanish|french|german|arabic|hindi|portuguese|dutch|italian|russian|chinese)\b/i;
+const SUPPORT =
+  /\b(customer support|customer service|support (?:specialist|associate|analyst|representative|engineer)|help ?desk|call cent(?:er|re)|service desk)\b/i;
+
+export type TitleIssue = "language" | "support";
+
+/**
+ * A language the student did not ask for, or a support role when they asked for another job.
+ * Empty role still flags support and language so those titles sort below a plain internship.
+ */
+export function unaskedTitleIssue(title: string, role: string): TitleIssue | null {
+  const asked = role.toLowerCase();
+  if (LANGUAGE.test(title) && !LANGUAGE.test(asked)) return "language";
+  if (SUPPORT.test(title) && !/\bsupport\b/i.test(asked)) return "support";
+  return null;
+}
+
+export type LiveDrop = "company" | "location" | "stage" | "relevance";
+
+/** Why a live hit fails the ask. Null means the text still matches. */
+export function liveHitReason(
+  hit: { title: string; snippet: string; siteName: string; url?: string },
+  query: OpportunityQuery,
+): LiveDrop | null {
+  const text = `${hit.title} ${hit.snippet} ${hit.siteName}`;
+  if (specificRolePhrase(query.role) && unaskedTitleIssue(hit.title, query.role)) return "relevance";
+  if (specificRolePhrase(query.role) && roleRelevance(hit.title, hit.snippet, query.role) === 0) return "stage";
+  if (!companyMatches(hit.siteName, hit.title, query.company, hit.url ?? "")) return "company";
+  if (!programmeMatches(text, query.programme)) return "stage";
+  if (!textMatchesType(text, query.type)) return "stage";
+  if (!textShowsStage(text, query.stage)) return "stage";
+  if (query.remoteOnly && !/\bremote\b|work from home/i.test(text)) return "location";
+  if (!textMatchesPlace(text, query.location)) return "location";
+  return null;
+}
+
 /** Same role, company, place, and type rules used on catalog rows, applied to a live hit's own text. */
 export function liveHitMatches(
-  hit: { title: string; snippet: string; siteName: string },
+  hit: { title: string; snippet: string; siteName: string; url?: string },
   query: OpportunityQuery,
 ): boolean {
-  const text = `${hit.title} ${hit.snippet}`;
-  if (specificRolePhrase(query.role) && roleRelevance(hit.title, hit.snippet, query.role) === 0) return false;
-  if (!companyMatches(hit.siteName, hit.title, query.company)) return false;
-  if (!programmeMatches(text, query.programme)) return false;
-  if (!textMatchesType(text, query.type)) return false;
-  if (query.remoteOnly) return /\bremote\b|work from home|anywhere/i.test(text);
-  const place = query.location.trim();
+  return liveHitReason(hit, query) === null;
+}
+
+/** A named country matches its cities. London counts as the UK. An unnamed place matches everywhere. */
+export function textMatchesPlace(text: string, location: string): boolean {
+  const place = stripArticle(location.trim());
   if (!place || isRemoteWord(place)) return true;
-  return containsPhrase(text.toLowerCase(), place.toLowerCase());
+  const hay = text.toLowerCase();
+  if (placeMatchNames(place).some((name) => containsPhrase(hay, name))) return true;
+  const code = countryQueryCode(place);
+  if (!code) return false;
+  return placeNamesForCountry(code).some((name) => containsPhrase(hay, name));
 }
 
-export function toOpportunityQuery(parsed: ParsedSearch, overrides: Partial<OpportunityQuery> = {}): OpportunityQuery {
-  return {
-    role: parsed.role,
-    location: parsed.location,
-    type: parsed.type,
-    country: parsed.country,
-    level: parsed.level,
-    remoteOnly: parsed.remoteOnly,
-    company: parsed.company,
-    programme: parsed.programme,
-    ...overrides,
-  };
-}
-
-function takeProgramme(text: string): TrainingProgramme | null {
-  if (/\bnysc\b/i.test(text)) return "nysc";
-  if (/\bsiwes\b/i.test(text)) return "siwes";
-  if (/\bindustrial training\b/i.test(text)) return "it";
-  if (/\bit (?:placement|internship|training)\b/i.test(text)) return "it";
-  return null;
-}
-
-function stripProgramme(text: string): string {
-  return text
-    .replace(/\bnysc\b/gi, " ")
-    .replace(/\bsiwes\b/gi, " ")
-    .replace(/\bindustrial training\b/gi, " ")
-    .replace(/\bit (?:placement|internship|training)\b/gi, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function splitTrailingPlace(text: string): { rest: string; location: string } {
-  const match = text.match(/^(.*)\s+in\s+(.+)$/i);
-  if (!match?.[1] || !match[2] || !looksLikePlace(match[2])) return { rest: text, location: "" };
-  return { rest: match[1].trim(), location: match[2].trim() };
-}
-
-function looksLikePlace(value: string): boolean {
-  if (isRemoteWord(value)) return true;
-  if (matchPlaceName(value)) return true;
-  return value.split(",").some((part) => matchPlaceName(part.trim()) !== undefined);
-}
-
-function takePlace(tokens: readonly string[], index: number): { name: string; words: number } | null {
-  for (const words of [3, 2, 1]) {
-    const slice = tokens.slice(index, index + words);
-    if (slice.length < words) continue;
-    const name = slice.join(" ");
-    if (matchPlaceName(name)) return { name, words };
-  }
-  return null;
-}
-
-function cleanCompany(value: string): string {
-  return value
-    .replace(/\b(jobs?|internships?|interns?|remote|openings?)\b/gi, " ")
-    .replace(/[.,:;!?]+$/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function isLevelWord(value: string): boolean {
-  switch (value) {
-    case "ond":
-    case "nd":
-    case "hnd":
-    case "bsc":
-    case "bachelor":
-    case "bachelors":
-    case "fresh":
-      return true;
-    default:
-      return false;
-  }
+function stripArticle(value: string): string {
+  return value.replace(/^(?:the|a|an)\s+/i, "").trim();
 }
 
 const NOT_A_COMPANY = new Set([
@@ -468,11 +287,26 @@ const NOT_A_COMPANY = new Set([
   "something",
 ]);
 
-/** A company the student actually named. "any" from "any jobs?" is not one. */
+/**
+ * A role abbreviation stored as the employer. "SWE" next to "data scientist" is two roles,
+ * so it is not a company and must not appear in the remembered search.
+ */
+export function roleShapedCompany(company: string): boolean {
+  const trimmed = company.trim();
+  if (!trimmed || isKnownEmployer(trimmed)) return false;
+  const role = extractSlots(trimmed).role;
+  return Boolean(role && isRolePhrase(role));
+}
+
+/** A company the student actually named. "any" from "any jobs?" and a whole sentence are not one. */
 export function namedCompany(company: string): boolean {
   const needle = company.trim().toLowerCase().replace(/[.,:;!?]+$/g, "");
-  if (needle.length < 2) return false;
-  return !NOT_A_COMPANY.has(needle);
+  if (needle.length < 2 || needle.length > 60) return false;
+  if (NOT_A_COMPANY.has(needle)) return false;
+  if (roleShapedCompany(company)) return false;
+  const words = needle.split(/\s+/);
+  if (words.length > 4) return false;
+  return !words.some((word) => SENTENCE_WORDS.has(word) || SPEECH.has(word));
 }
 
 export function isRolePhrase(role: string): boolean {
@@ -482,7 +316,7 @@ export function isRolePhrase(role: string): boolean {
   return tokensOf(phrase).some((token) => ROLE_WORDS.has(token));
 }
 
-export function normalizeRole(value: string): string {
+function normalizeRole(value: string): string {
   return value
     .toLowerCase()
     .replace(/\bfront[-\s]?end\b/g, "frontend")
@@ -506,10 +340,13 @@ function containsPhrase(haystack: string, phrase: string): boolean {
   return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`, "i").test(haystack);
 }
 
-function looksLikeInternship(text: string): boolean {
-  return /\bintern(?:ship|ships)?\b|\binterns?\b|\bsiwes\b|\bnysc\b|industrial training|placement year/i.test(text);
+/** Student programmes whose titles often omit the word intern, such as Summer Analyst and Early Professional. */
+export function looksLikeInternship(text: string): boolean {
+  return /\bintern(?:ship|ships)?\b|\binterns?\b|\bsiwes\b|\bnysc\b|industrial training|placement year|summer analyst|early professional|off-?cycle|industrial placement/i.test(
+    text,
+  );
 }
 
 function looksLikeOpportunity(text: string): boolean {
-  return /fellowship|scholarship|graduate (?:programme|program|scheme)/i.test(text);
+  return /fellowship|scholarship|graduate|new grad|apprentice|open[\s-]?source|contributor|summer of code|outreachy/i.test(text);
 }

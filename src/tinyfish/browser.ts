@@ -1,0 +1,500 @@
+import { chromium, type Page } from "playwright-core";
+
+import { assertNever } from "../assert-never.js";
+import type { ApplyFiller, CvFile } from "../jobs/apply-browsers.js";
+import { adaptPlaywrightPage, firstPage, uploadFile, type CdpBrowser, type UploadFile } from "../jobs/browser-page.js";
+import { employerUrlFromPages } from "../jobs/linkedin-apply.js";
+import { isImage } from "../jobs/proof.js";
+import { stepFailureText } from "../jobs/apply.js";
+import { fillConfirmedApplication, profileFromTask, submitFilledPage, type FieldAsk, type FillProfile, type SteelPage } from "../steel/fill.js";
+import type { Logger, RunSnapshot } from "../types.js";
+import { backoffMs, BROWSER_SESSION_LIMIT, retryAfterMs, SlotGate } from "./gate.js";
+
+const API_ORIGIN = "https://api.browser.tinyfish.ai";
+/** Creating a session takes 10 to 30 seconds. */
+const CREATE_TIMEOUT_MS = 60_000;
+const CREATE_ATTEMPTS = 4;
+const DELETE_ATTEMPTS = 3;
+/** The session opens its start URL on boot. Attaching mid-navigation can land on a blank page. */
+const CONNECT_SETTLE_MS = 2_000;
+const READ_TIMEOUT_MS = 60_000;
+
+export interface TinyFishBrowserSession {
+  sessionId: string;
+  cdpUrl: string;
+}
+
+interface RunState {
+  status: RunSnapshot["status"];
+  result?: unknown;
+  errorMessage?: string;
+  image: Uint8Array | null;
+}
+
+interface HeldFill {
+  browser: CdpBrowser;
+  page: SteelPage;
+  task: string;
+  startUrl: string;
+  extras: Record<string, string>;
+  cvPath: string;
+  ask: FieldAsk | null;
+  opened: boolean;
+}
+
+type CreateOutcome = { kind: "ready"; session: TinyFishBrowserSession } | { kind: "retry"; waitMs: number } | { kind: "stop" };
+
+/**
+ * TinyFish Browser API. Create a session, drive it with Playwright over cdp_url, then DELETE it.
+ * Fills a confirmed form when the agent run fails, and reads a slow page. Off when the API key is empty.
+ * https://docs.tinyfish.ai/browser-api
+ */
+export class TinyFishBrowser implements ApplyFiller {
+  private readonly runs = new Map<string, RunState>();
+  private readonly jobs = new Map<string, Promise<void>>();
+  private readonly held = new Map<string, HeldFill>();
+  private readonly aborted = new Set<string>();
+  private readonly slots: SlotGate;
+
+  constructor(
+    private readonly options: {
+      apiKey: string;
+      log: Logger;
+      /** APPLY_SESSION_MINUTES, in milliseconds. Sent as timeout_seconds. */
+      timeoutMs: number;
+      fetchImpl?: typeof fetch;
+      sleep?: (ms: number) => Promise<void>;
+      connect?: (cdpUrl: string) => Promise<CdpBrowser>;
+      openPage?: (browser: CdpBrowser, file: UploadFile | null) => SteelPage;
+      captchaWaitMs?: number;
+      sessionLimit?: number;
+    },
+  ) {
+    this.slots = new SlotGate(options.sessionLimit ?? BROWSER_SESSION_LIMIT);
+  }
+
+  /** Tests wait until the background fill has released its session. */
+  async settle(): Promise<void> {
+    await Promise.all([...this.jobs.values()]);
+  }
+
+  holdsBeforeSubmit(): boolean {
+    return true;
+  }
+
+  pendingAsk(sessionId: string): { label: string; options: string[]; kind?: FieldAsk["kind"] } | null {
+    const ask = this.held.get(sessionId)?.ask ?? null;
+    return ask ? { label: ask.label, options: ask.options, ...(ask.kind ? { kind: ask.kind } : {}) } : null;
+  }
+
+  async startApplication(input: {
+    task: string;
+    startUrl: string;
+    cv?: CvFile | null;
+    countryCode?: string | null;
+  }): Promise<{ taskId: string } | null> {
+    if (!this.options.apiKey.trim()) return null;
+    const session = await this.createSession({
+      url: input.startUrl,
+      timeoutMs: this.options.timeoutMs,
+      countryCode: input.countryCode ?? null,
+    });
+    if (!session) return null;
+    this.runs.set(session.sessionId, { status: "RUNNING", image: null });
+    const job = this.drive(session, input).finally(() => {
+      this.jobs.delete(session.sessionId);
+    });
+    this.jobs.set(session.sessionId, job);
+    return { taskId: session.sessionId };
+  }
+
+  async applicationRun(taskId: string): Promise<RunSnapshot | null> {
+    const run = this.runs.get(taskId);
+    if (!run) return null;
+    return {
+      runId: taskId,
+      status: run.status,
+      ...(run.result !== undefined ? { result: run.result } : {}),
+      ...(run.errorMessage ? { errorMessage: run.errorMessage } : {}),
+    };
+  }
+
+  async cancelApplication(taskId: string): Promise<void> {
+    this.aborted.add(taskId);
+    const run = this.runs.get(taskId);
+    if (run && (run.status === "RUNNING" || run.status === "PENDING" || run.status === "COMPLETED")) {
+      this.runs.set(taskId, { status: "CANCELLED", image: null });
+    }
+    await this.dropHeld(taskId);
+  }
+
+  async submitFilled(taskId: string): Promise<RunSnapshot | null> {
+    const held = this.held.get(taskId);
+    if (!held) return null;
+    try {
+      const filled = await submitFilledPage(held.page);
+      const snapshot: RunSnapshot = {
+        runId: taskId,
+        status: filled.submitted ? "COMPLETED" : "FAILED",
+        result: {
+          submitted: filled.submitted,
+          confirmation: filled.confirmation,
+          notes: filled.notes,
+          screenshot: "",
+          step: filled.step,
+        },
+        ...(filled.submitted ? {} : { errorMessage: stepFailureText(filled.step || "submit", filled.notes) }),
+      };
+      this.runs.set(taskId, { status: snapshot.status, result: snapshot.result, errorMessage: snapshot.errorMessage, image: filled.image });
+      return snapshot;
+    } catch {
+      const errorMessage = stepFailureText("submit", "The browser session failed.");
+      this.runs.set(taskId, { status: "FAILED", errorMessage, image: null });
+      this.options.log.warn("TinyFish browser submit failed.");
+      return { runId: taskId, status: "FAILED", errorMessage };
+    } finally {
+      await this.dropHeld(taskId);
+    }
+  }
+
+  async answerHeld(input: { sessionId: string; label: string; value: string }): Promise<"filled" | "ask" | "blocked" | "closed" | "failed"> {
+    const held = this.held.get(input.sessionId);
+    if (!held) return "closed";
+    const label = input.label.trim();
+    const value = input.value.trim();
+    if (!label || !value) return "failed";
+    held.extras[label] = value.slice(0, 500);
+    held.ask = null;
+    return this.pauseFill(input.sessionId, held);
+  }
+
+  async confirmationImage(taskId: string): Promise<Uint8Array | null> {
+    const image = this.runs.get(taskId)?.image ?? null;
+    return image && isImage(image) ? image : null;
+  }
+
+  async readPage(url: string): Promise<string | null> {
+    if (!this.options.apiKey.trim()) return null;
+    const session = await this.createSession({ url, timeoutMs: READ_TIMEOUT_MS, countryCode: null });
+    if (!session) return null;
+    let browser: CdpBrowser | null = null;
+    try {
+      browser = await this.attach(session.cdpUrl);
+      const page = firstPage(browser);
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      return await page.content();
+    } catch {
+      this.options.log.warn("TinyFish browser page read failed.");
+      return null;
+    } finally {
+      await browser?.close().catch(() => undefined);
+      await this.release(session.sessionId);
+    }
+  }
+
+  /**
+   * Open a public LinkedIn job and click Apply. The employer URL is the new tab or the page the click navigates to.
+   */
+  async captureApplyUrl(url: string): Promise<string | null> {
+    if (!this.options.apiKey.trim()) return null;
+    const session = await this.createSession({ url, timeoutMs: READ_TIMEOUT_MS, countryCode: null });
+    if (!session) return null;
+    let browser: CdpBrowser | null = null;
+    try {
+      browser = await this.attach(session.cdpUrl);
+      const page = firstPage(browser);
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
+      const found = new Set<string>([page.url()]);
+      const context = page.context();
+      context.on("page", (next) => {
+        const opened = next.url();
+        if (opened) found.add(opened);
+      });
+      const popup = page.waitForEvent("popup", { timeout: 4_000 }).catch(() => null);
+      await clickPublicApply(page);
+      const popped = await popup;
+      if (popped) found.add(popped.url());
+      await page.waitForTimeout(500).catch(() => undefined);
+      found.add(page.url());
+      for (const extra of context.pages()) found.add(extra.url());
+      return employerUrlFromPages([...found]) || null;
+    } catch {
+      this.options.log.warn("TinyFish browser apply click failed.");
+      return null;
+    } finally {
+      await browser?.close().catch(() => undefined);
+      await this.release(session.sessionId);
+    }
+  }
+
+  private async drive(
+    session: TinyFishBrowserSession,
+    input: { task: string; startUrl: string; cv?: CvFile | null },
+  ): Promise<void> {
+    let browser: CdpBrowser | null = null;
+    const file = input.cv && input.cv.bytes.byteLength > 0 ? uploadFile(input.cv) : null;
+    try {
+      if (this.aborted.has(session.sessionId)) {
+        this.runs.set(session.sessionId, { status: "CANCELLED", image: null });
+        return;
+      }
+      browser = await this.attach(session.cdpUrl);
+      const page = this.options.openPage ? this.options.openPage(browser, file) : adaptPlaywrightPage(browser, file, this.options.log);
+      const held: HeldFill = {
+        browser,
+        page,
+        task: input.task,
+        startUrl: input.startUrl,
+        extras: {},
+        cvPath: file?.name ?? "",
+        ask: null,
+        opened: false,
+      };
+      this.held.set(session.sessionId, held);
+      const outcome = await this.pauseFill(session.sessionId, held);
+      if (this.aborted.has(session.sessionId)) {
+        this.runs.set(session.sessionId, { status: "CANCELLED", image: null });
+        await this.dropHeld(session.sessionId);
+        return;
+      }
+      if (outcome === "filled" || outcome === "ask") return;
+      await this.dropHeld(session.sessionId);
+    } catch {
+      if (!this.aborted.has(session.sessionId)) {
+        this.runs.set(session.sessionId, {
+          status: "FAILED",
+          errorMessage: stepFailureText("open_page", "The browser session failed."),
+          image: null,
+        });
+      }
+      this.options.log.warn("TinyFish browser application failed.");
+      await this.dropHeld(session.sessionId);
+    }
+  }
+
+  /** Fill what we know, then hold the session for a question or a confirm. */
+  private async pauseFill(sessionId: string, held: HeldFill): Promise<"filled" | "ask" | "blocked" | "failed"> {
+    const profile = withExtras(profileFromTask(held.task), held.extras);
+    const stay = held.opened;
+    held.opened = true;
+    const filled = await fillConfirmedApplication(held.page, {
+      startUrl: held.startUrl,
+      profile,
+      cvPath: held.cvPath,
+      captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
+      submit: false,
+      stay,
+    });
+    if (filled.wall === "login" || filled.wall === "account" || filled.wall === "captcha") {
+      this.runs.set(sessionId, {
+        status: "COMPLETED",
+        result: {
+          submitted: false,
+          confirmation: "",
+          notes: filled.notes,
+          screenshot: "",
+          blocker: filled.wall,
+          step: filled.step,
+          fields: filled.filled,
+        },
+        image: filled.image,
+      });
+      return "blocked";
+    }
+    if (filled.asks.length > 0) {
+      held.ask = filled.asks[0] ?? null;
+      this.runs.set(sessionId, {
+        status: "COMPLETED",
+        result: {
+          submitted: false,
+          ready: false,
+          confirmation: "",
+          notes: filled.notes,
+          screenshot: "",
+          step: "screening",
+          asks: filled.asks,
+          fields: filled.filled,
+        },
+        image: filled.image,
+      });
+      return "ask";
+    }
+    if (filled.readyToSubmit) {
+      held.ask = null;
+      this.runs.set(sessionId, {
+        status: "COMPLETED",
+        result: {
+          submitted: false,
+          ready: true,
+          confirmation: filled.confirmation || "Filled. Waiting for confirm.",
+          notes: "",
+          screenshot: "",
+          step: "confirm",
+          fields: filled.filled,
+        },
+        image: filled.image,
+      });
+      return "filled";
+    }
+    this.runs.set(sessionId, {
+      status: "FAILED",
+      errorMessage: stepFailureText(filled.step || "fill_fields", filled.notes || "The form could not be filled."),
+      image: filled.image,
+    });
+    return "failed";
+  }
+
+  private async dropHeld(sessionId: string): Promise<void> {
+    const held = this.held.get(sessionId);
+    this.held.delete(sessionId);
+    await held?.browser.close().catch(() => undefined);
+    await this.release(sessionId);
+  }
+
+  private async createSession(input: { url: string; timeoutMs: number; countryCode: string | null }): Promise<TinyFishBrowserSession | null> {
+    for (let attempt = 0; attempt < CREATE_ATTEMPTS; attempt += 1) {
+      await this.slots.acquire();
+      const outcome = await this.postSession(input, attempt);
+      switch (outcome.kind) {
+        case "ready":
+          this.slots.hold(outcome.session.sessionId);
+          return outcome.session;
+        case "stop":
+          this.slots.abandon();
+          return null;
+        case "retry":
+          this.slots.abandon();
+          await this.sleep(outcome.waitMs);
+          break;
+        default:
+          return assertNever(outcome);
+      }
+    }
+    this.options.log.warn("TinyFish browser session stayed busy. Giving up.");
+    return null;
+  }
+
+  private async postSession(input: { url: string; timeoutMs: number; countryCode: string | null }, attempt: number): Promise<CreateOutcome> {
+    const body: Record<string, unknown> = {
+      url: input.url,
+      timeout_seconds: timeoutSeconds(input.timeoutMs),
+    };
+    if (input.countryCode) body.proxy_config = { enabled: true, country_code: input.countryCode };
+    try {
+      const response = await this.fetch(API_ORIGIN, {
+        method: "POST",
+        headers: {
+          "X-API-Key": this.options.apiKey,
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(CREATE_TIMEOUT_MS),
+      });
+      if (RETRY_CREATE.has(response.status)) {
+        this.options.log.info(`TinyFish browser create busy status=${response.status}`);
+        return { kind: "retry", waitMs: retryAfterMs(response.headers.get("retry-after")) ?? backoffMs(attempt) };
+      }
+      if (!response.ok) {
+        this.options.log.warn(`TinyFish browser create failed status=${response.status}`);
+        return { kind: "stop" };
+      }
+      const record = asRecord((await response.json()) as unknown);
+      const sessionId = record ? stringField(record, "session_id") : "";
+      const cdpUrl = record ? stringField(record, "cdp_url") : "";
+      if (!sessionId || !cdpUrl) {
+        if (sessionId) await this.deleteSession(sessionId);
+        return { kind: "stop" };
+      }
+      return { kind: "ready", session: { sessionId, cdpUrl } };
+    } catch {
+      this.options.log.warn("TinyFish browser create failed status=network");
+      return { kind: "stop" };
+    }
+  }
+
+  private async release(sessionId: string): Promise<void> {
+    if (!sessionId) return;
+    this.slots.finish(sessionId);
+    await this.deleteSession(sessionId);
+  }
+
+  /** DELETE is idempotent. 404 means it is already gone. 409 and 5xx did not confirm, so try again. */
+  private async deleteSession(sessionId: string): Promise<void> {
+    for (let attempt = 0; attempt < DELETE_ATTEMPTS; attempt += 1) {
+      let waitMs = backoffMs(attempt);
+      try {
+        const response = await this.fetch(`${API_ORIGIN}/${encodeURIComponent(sessionId)}`, {
+          method: "DELETE",
+          headers: { "X-API-Key": this.options.apiKey, Accept: "application/json" },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (response.ok || response.status === 404) return;
+        if (!RETRY_DELETE.has(response.status)) {
+          this.options.log.warn(`TinyFish browser delete failed status=${response.status}`);
+          return;
+        }
+        waitMs = retryAfterMs(response.headers.get("retry-after")) ?? waitMs;
+      } catch {
+        this.options.log.info("TinyFish browser delete status=network");
+      }
+      if (attempt < DELETE_ATTEMPTS - 1) await this.sleep(waitMs);
+    }
+    this.options.log.warn("TinyFish browser delete was not confirmed. The inactivity timeout ends it.");
+  }
+
+  private async attach(cdpUrl: string): Promise<CdpBrowser> {
+    const browser = this.options.connect ? await this.options.connect(cdpUrl) : await chromium.connectOverCDP(cdpUrl);
+    await this.sleep(CONNECT_SETTLE_MS);
+    return browser;
+  }
+
+  private fetch(url: string, init: RequestInit): Promise<Response> {
+    return (this.options.fetchImpl ?? fetch)(url, init);
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return (this.options.sleep ?? delay)(ms);
+  }
+}
+
+const RETRY_CREATE = new Set([409, 429, 503, 504]);
+const RETRY_DELETE = new Set([409, 500, 503, 504]);
+
+async function clickPublicApply(page: Page): Promise<void> {
+  const buttons = page.locator("button, a");
+  const count = await buttons.count();
+  for (let index = 0; index < Math.min(count, 40); index += 1) {
+    const item = buttons.nth(index);
+    const name = ((await item.innerText().catch(() => "")) || "").replace(/\s+/g, " ").trim();
+    if (!/^apply(?: now)?$/i.test(name)) continue;
+    await item.click();
+    return;
+  }
+}
+
+/** Browser API inactivity timeout. The API takes 5 to 86400 seconds. */
+export function timeoutSeconds(timeoutMs: number): number {
+  const seconds = Math.ceil(Math.max(0, timeoutMs) / 1000);
+  return Math.min(86_400, Math.max(5, seconds));
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+  return null;
+}
+
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function withExtras(profile: FillProfile, extras: Record<string, string>): FillProfile {
+  return { ...profile, extras: { ...profile.extras, ...extras } };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}

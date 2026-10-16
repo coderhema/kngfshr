@@ -1,6 +1,7 @@
 const PLACE_TO_COUNTRY: Record<string, string> = {
   ng: "NG",
   nigeria: "NG",
+  "nigéria": "NG",
   lagos: "NG",
   abuja: "NG",
   ibadan: "NG",
@@ -37,12 +38,21 @@ const PLACE_TO_COUNTRY: Record<string, string> = {
   england: "GB",
   london: "GB",
   manchester: "GB",
+  londres: "GB",
+  "reino unido": "GB",
+  "royaume uni": "GB",
+  angleterre: "GB",
   fr: "FR",
   france: "FR",
   paris: "FR",
   de: "DE",
   germany: "DE",
   berlin: "DE",
+  munich: "DE",
+  "münchen": "DE",
+  deutschland: "DE",
+  allemagne: "DE",
+  alemania: "DE",
   nl: "NL",
   netherlands: "NL",
   amsterdam: "NL",
@@ -56,9 +66,14 @@ const PLACE_TO_COUNTRY: Record<string, string> = {
   es: "ES",
   spain: "ES",
   madrid: "ES",
+  "españa": "ES",
+  espana: "ES",
+  espagne: "ES",
+  barcelona: "ES",
   pt: "PT",
   portugal: "PT",
   lisbon: "PT",
+  lisboa: "PT",
   be: "BE",
   belgium: "BE",
   brussels: "BE",
@@ -89,8 +104,17 @@ const PLACE_TO_COUNTRY: Record<string, string> = {
   us: "US",
   usa: "US",
   "united states": "US",
+  "estados unidos": "US",
+  "etats unis": "US",
+  "états unis": "US",
   "new york": "US",
   "san francisco": "US",
+  "bay area": "US",
+  "the bay area": "US",
+  "sf bay": "US",
+  "sf bay area": "US",
+  "san francisco bay": "US",
+  "san francisco bay area": "US",
   ca: "CA",
   canada: "CA",
   toronto: "CA",
@@ -133,12 +157,6 @@ const COUNTRY_NAMES: Record<string, string> = {
   JP: "Japan",
   IN: "India",
 };
-
-export const EMEA_COUNTRIES = new Set([
-  "NG", "GH", "KE", "ZA", "EG", "MA", "TN", "RW", "UG", "TZ", "SN", "CI", "CM", "ET",
-  "GB", "FR", "DE", "NL", "IE", "IT", "ES", "PT", "BE", "SE", "NO", "DK", "FI", "PL",
-  "AT", "CH", "AE", "QA", "SA", "GR", "CZ", "HU", "RO",
-]);
 
 export function normalizeCountryCode(value: string): string | undefined {
   const code = value.trim().toUpperCase();
@@ -237,6 +255,17 @@ const COUNTRY_QUERY_KEYS = new Set([
   "india",
 ]);
 
+/** City and country names that belong to one ISO code. Short ambiguous words such as "in" stay out. */
+export function placeNamesForCountry(code: string): string[] {
+  const names: string[] = [];
+  for (const [name, country] of Object.entries(PLACE_TO_COUNTRY)) {
+    if (country !== code) continue;
+    if (name.length < 3 && name !== "uk" && name !== "us") continue;
+    names.push(name);
+  }
+  return names;
+}
+
 export function countryName(code: string): string {
   if (!code) return "";
   return COUNTRY_NAMES[code] ?? code;
@@ -255,6 +284,34 @@ export function isRemoteWord(value: string): boolean {
 
 /** Two-letter codes that are also ordinary words. "it" is industrial training, not Italy, unless they write Italy. */
 const AMBIGUOUS_PLACE = new Set(["it", "in", "no", "be", "at", "is"]);
+
+const BAY_AREA_NAMES = [
+  "san francisco bay area",
+  "bay area",
+  "san francisco",
+  "oakland",
+  "berkeley",
+  "palo alto",
+  "san jose",
+  "mountain view",
+  "sunnyvale",
+  "silicon valley",
+] as const;
+
+const REGION_ALIASES: Record<string, readonly string[]> = {
+  "bay area": BAY_AREA_NAMES,
+  "the bay area": BAY_AREA_NAMES,
+  "sf bay": BAY_AREA_NAMES,
+  "sf bay area": BAY_AREA_NAMES,
+  "san francisco bay": BAY_AREA_NAMES,
+  "san francisco bay area": BAY_AREA_NAMES,
+};
+
+/** Names that count as this place. The Bay Area includes its cities, not every US listing. */
+export function placeMatchNames(place: string): readonly string[] {
+  const key = place.trim().toLowerCase();
+  return REGION_ALIASES[key] ?? [key];
+}
 
 /** A city, country, or region name from the place list. Undefined for ordinary words. */
 export function matchPlaceName(phrase: string): string | undefined {

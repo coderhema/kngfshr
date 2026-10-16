@@ -2,10 +2,12 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-import { dashboardHtml, dashboardJson } from "../stats/page.js";
+import { handleGoogleOauth, type GoogleOauthHooks } from "../outreach/http.js";
+
+import { dashboardHtml, dashboardJson, publicStatsJson } from "../stats/page.js";
 import type { TrafficSnapshot } from "../stats/traffic.js";
 import { landingHtml, requestOrigin } from "../web/landing.js";
-import { heroWebp, logoPng, markWebp } from "../web/logo.js";
+import { brandIcon, heroWebp, markWebp, stickerWebp, tinyfishLogo, webManifest } from "../web/logo.js";
 import { faviconSvg, ogImage } from "../web/og.js";
 import { cvTokenFromPath } from "./files.js";
 
@@ -46,9 +48,17 @@ export function startCvHost(options: {
   dashboard?: () => TrafficSnapshot;
   attempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  google?: GoogleOauthHooks;
 }): Promise<{ server: Server; port: number }> {
   const pair = options.pair ?? new PairBoard();
   const server = createServer((request, response) => {
+    const url = requestUrl(request.url);
+    if (url && options.google && (url.pathname === "/oauth/google/start" || url.pathname === "/oauth/google/callback")) {
+      void handleGoogleOauth(request, response, url, options.google).catch(() => {
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+      return;
+    }
     handleHttp(request, response, {
       resolveFile: options.resolve,
       pairToken: options.pairToken ?? "",
@@ -85,8 +95,19 @@ function handleHttp(
     writeLanding(response, request);
     return;
   }
-  if (url.pathname === "/favicon.png") {
-    writeAsset(response, logoPng(), "image/png");
+  const icon = brandIcon(url.pathname);
+  if (icon) {
+    writeAsset(response, icon.body, icon.type);
+    return;
+  }
+  if (url.pathname === "/site.webmanifest") {
+    const body = webManifest();
+    response.writeHead(200, {
+      "Content-Type": "application/manifest+json; charset=utf-8",
+      "Cache-Control": "public, max-age=86400",
+      "X-Content-Type-Options": "nosniff",
+    });
+    response.end(body);
     return;
   }
   if (url.pathname === "/favicon.svg") {
@@ -109,6 +130,18 @@ function handleHttp(
   }
   if (url.pathname === "/fischer-mark.webp") {
     writeAsset(response, markWebp(), "image/webp");
+    return;
+  }
+  if (url.pathname === "/tinyfish-logo.svg") {
+    writeAsset(response, tinyfishLogo(), "image/svg+xml");
+    return;
+  }
+  if (url.pathname.startsWith("/stickers/")) {
+    writeAsset(response, stickerWebp(url.pathname.slice("/stickers/".length)), "image/webp");
+    return;
+  }
+  if (url.pathname === "/stats.json") {
+    writePublicStats(response, options.dashboard);
     return;
   }
   if (url.pathname === "/pair") {
@@ -158,9 +191,29 @@ function writeLanding(response: ServerResponse, request: IncomingMessage): void 
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Content-Security-Policy":
-      "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; img-src 'self'; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net; script-src 'unsafe-inline'; connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'",
   });
   response.end(html);
+}
+
+function writePublicStats(response: ServerResponse, dashboard: (() => TrafficSnapshot) | undefined): void {
+  if (!dashboard) {
+    response.writeHead(404).end();
+    return;
+  }
+  let body = "";
+  try {
+    body = publicStatsJson(dashboard());
+  } catch {
+    response.writeHead(404).end();
+    return;
+  }
+  response.writeHead(200, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "public, max-age=60",
+    "X-Content-Type-Options": "nosniff",
+  });
+  response.end(body);
 }
 
 function writePair(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { emptyCvFields } from "./cv/extract.js";
-import { cvSavedMessage, formatListingEntry, formatListingMessages, LISTINGS_PER_MESSAGE, PREVIEW_CARD_LIMIT, previewCards } from "./messages.js";
+import { cvSavedMessage, formatJobDetails, formatListingEntry, formatListingMessages, guidedApplyMessage, LISTINGS_PER_MESSAGE, PREVIEW_CARD_LIMIT, previewCards, signInMessage } from "./messages.js";
 import type { Listing, Profile } from "./types.js";
 
 function listing(rank: number, extra: Partial<Listing> = {}): Listing {
@@ -23,12 +23,28 @@ function listing(rank: number, extra: Partial<Listing> = {}): Listing {
   };
 }
 
+describe("formatJobDetails", () => {
+  it("expands one quoted job and does not submit it", () => {
+    const text = formatJobDetails(listing(2, { summary: "Ward shifts for students", deadline: "June" }));
+    expect(text).toContain("2. Role 2");
+    expect(text).toContain("Kuda");
+    expect(text).toContain("Deadline: June");
+    expect(text).toContain("Ward shifts for students");
+    expect(text).toContain("https://jobs.example/role-2");
+    expect(text).toContain("Nothing is submitted until you confirm.");
+  });
+});
+
 describe("formatListingMessages", () => {
   it("puts the index, place, deadline, and full URL on a bullet", () => {
     const [page] = formatListingMessages([listing(1), listing(2)]);
     expect(page).toContain("• *1. Role 1* — Kuda, Lagos, Nigeria");
-    expect(page).toContain("  Posted: unknown");
+    expect(page).not.toContain("Posted: unknown");
     expect(page).toContain("  Deadline: 2026-11-12");
+    const jobFacts = formatListingEntry(listing(3, { commitment: "job", workplace: "on-site", deadline: "" }));
+    expect(jobFacts).not.toContain("Posted:");
+    expect(jobFacts).not.toMatch(/(?:^|\n)\s+job(?:\s|·|$)/);
+    expect(jobFacts).toContain("on-site");
     expect(page).toContain("  https://jobs.example/role-1");
     expect(page).toContain("• *2. Role 2* — Kuda, Remote");
     const remoteBlock = page?.split("• *2. Role 2*")[1] ?? "";
@@ -133,3 +149,87 @@ describe("cvSavedMessage", () => {
     expect(text).toContain("confirm");
   });
 });
+
+describe("login wall messages", () => {
+  it("asks the student to sign in on the live page and never includes a password", () => {
+    const text = signInMessage("Ward nurse", "https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true");
+    expect(text).toBe(
+      "*Ward nurse* needs an account. Tap here to sign in or create one (use your own email): https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true. I'll notice when you're in and keep filling. Reply *done* if I don't.",
+    );
+    expect(text.toLowerCase()).not.toContain("password");
+  });
+
+  it("copies the saved answers and says whether the CV file is attached", () => {
+    const text = guidedApplyMessage(
+      "Ward nurse",
+      "https://apply.workable.com/j/nurse",
+      profile(),
+      { "Right to work": "Nigeria" },
+      true,
+      "closed",
+    );
+    expect(text).toContain("I closed the sign-in page for *Ward nurse*");
+    expect(text).toContain("https://apply.workable.com/j/nurse");
+    expect(text).toContain("Name: Ada Lovelace");
+    expect(text).toContain("Email: ada@university.edu");
+    expect(text).toContain("Phone: +2348012345678");
+    expect(text).toContain("School: Unilag");
+    expect(text).toContain("Course: nursing");
+    expect(text).toContain("Graduation year: 2026");
+    expect(text).toContain("Location: Lagos");
+    expect(text).toContain("Right to work: Nigeria");
+    expect(text).toContain("Your CV is attached.");
+    expect(text).toContain("Nothing was submitted.");
+    expect(guidedApplyMessage("Ward nurse", "https://jobs.example", profile(), {}, false, "failed")).toContain("couldn't open a sign-in page");
+    const blocked = guidedApplyMessage("Software Engineer", "https://nvidia.wd5.myworkdayjobs.com/job/1", profile(), {}, false, "blocked");
+    expect(blocked).toContain("Steel was blocked (HTTP 403)");
+    expect(blocked).toContain("https://nvidia.wd5.myworkdayjobs.com/job/1");
+    expect(blocked).toContain("Nothing was submitted.");
+    expect(blocked).not.toMatch(/api[_-]?key|steel_test|secret/i);
+    const linkedIn = guidedApplyMessage("Software Engineer Intern", "https://www.linkedin.com/jobs/view/1", profile(), {}, false, "linkedin");
+    expect(linkedIn).toContain("This posting needs a LinkedIn login");
+    expect(linkedIn).not.toContain("couldn't open a sign-in page");
+    const glued = guidedApplyMessage(
+      "Business Analyst",
+      "https://ie.linkedin.com/jobs/view/1",
+      { ...profile(), name: "Tolulope Olugbemi email: olugbemiopedepo@gmail.com", email: "", phone: "" },
+      {},
+      false,
+      "offsite",
+    );
+    expect(glued).toContain("This posting applies on the company's site");
+    expect(glued).toContain("Name: Tolulope Olugbemi");
+    expect(glued).toContain("Email: olugbemiopedepo@gmail.com");
+    expect(glued).toContain("Reply with your phone number");
+    expect(glued).not.toContain("+2348012345678");
+    expect(glued).not.toContain("Olugbemi email");
+    expect(glued).not.toContain("needs a LinkedIn login");
+  });
+});
+
+function profile(): Profile {
+  return {
+    userJid: "u",
+    name: "Ada Lovelace",
+    email: "ada@university.edu",
+    phone: "+2348012345678",
+    cvUrl: "",
+    skills: "python, sql",
+    education: "bsc",
+    studyYear: null,
+    field: "nursing",
+    basedCountry: "NG",
+    nationality: "NG",
+    workAuth: "unknown",
+    wantsRemote: null,
+    experience: "",
+    cvToken: "",
+    cvFileName: "Ada.pdf",
+    cvMime: "application/pdf",
+    school: "Unilag",
+    graduationYear: 2026,
+    city: "Lagos",
+    links: "",
+    updatedAt: 0,
+  };
+}

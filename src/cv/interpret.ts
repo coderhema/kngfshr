@@ -1,3 +1,4 @@
+import { stripThink } from "../chat/client.js";
 import type { ChatClient } from "../chat/types.js";
 import { parseEducation } from "../opportunities/student.js";
 import type { EducationLevel } from "../opportunities/types.js";
@@ -28,7 +29,7 @@ const CV_SCHEMA: Record<string, unknown> = {
   required: ["name", "email", "phone", "location", "school", "course", "level", "gradYear", "skills", "experience", "links"],
 };
 
-/** gpt-oss-120b first, with a strict schema. Regex fills any email, phone, or link the model left blank. */
+/** Cerebras first, with a strict schema. Regex fills any email, phone, or link the model left blank. */
 export async function interpretCvText(text: string, chat: ChatClient | null): Promise<CvFields> {
   const cleaned = cleanCvText(text);
   const local = extractCvFields(cleaned);
@@ -73,11 +74,12 @@ function mergeFields(local: CvFields, content: string, source: string): CvFields
 }
 
 function jsonObject(content: string): Record<string, unknown> | null {
-  const start = content.indexOf("{");
-  const end = content.lastIndexOf("}");
+  const cleaned = stripThink(content);
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
   if (start === -1 || end <= start) return null;
   try {
-    const parsed = JSON.parse(content.slice(start, end + 1)) as unknown;
+    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     return parsed as Record<string, unknown>;
   } catch {
@@ -122,9 +124,14 @@ function groundedLevel(value: string, source: string): EducationLevel | null {
 function educationHint(source: string): EducationLevel | null {
   const value = source.toLowerCase();
   if (/fresh graduate|recent graduate|\bnysc\b/.test(value)) return "fresh_grad";
+  if (/\bmaster(?:'s|s)\b|\bmaster of\b|\bm\.?\s?sc\b|\bmba\b/.test(value)) return "masters";
   if (/\bb\.?\s?sc\b|bachelor|undergraduate/.test(value)) return "bsc";
+  if (/\bboot\s?camps?\b/.test(value)) return "bootcamp";
+  if (/\bassociate(?:'s)? degree\b/.test(value)) return "associate";
+  if (/\bhigh school\b|\bsecondary school\b|\ba-?levels?\b/.test(value)) return "high_school";
   if (/\bhnd\b|higher national diploma/.test(value)) return "hnd";
-  if (/\bond\b|ordinary national diploma/.test(value)) return "ond";
+  if (/\bond\b|ordinary national diploma|\bnational diploma\b/.test(value)) return "ond";
+  if (/\bdiploma\b/.test(value)) return "diploma";
   return null;
 }
 

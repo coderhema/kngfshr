@@ -17,37 +17,110 @@ describe("landing page", () => {
       expect(home.headers.get("content-security-policy")).toContain("default-src 'none'");
       const html = await home.text();
       expect(html).toContain("Chat on WhatsApp");
-      expect(html).toContain("https://wa.me/2348023008587?text=Hi%20kngfshr");
+      expect(html).toContain("https://wa.me/2348023008587?text=Hi%20kngfshr%20%F0%9F%91%8B");
+      expect(html.split("Chat on WhatsApp").length - 1).toBeGreaterThanOrEqual(3);
       expect(html).toContain("Add to your group");
       expect(html).toContain("!join");
       expect(html).toContain("!delete");
       expect(html).toContain("Two confirmed applications a day");
       expect(html).toContain("Proof screenshot");
-      expect(html).toContain("Pidgin and French");
+      expect(html).toContain("for students everywhere");
+      expect(html).toContain("Your language");
+      expect(html).toContain("Students everywhere, from high school");
+      expect(html).not.toContain("students in EMEA");
+      expect(html).not.toContain("Nigeria is home");
       expect(html).toContain("Voice notes");
       expect(html).toContain('property="og:image" content="https://kngfshr.example/og.png"');
-      expect(html).toContain('rel="icon" href="/favicon.png"');
+      expect(html).toContain('rel="icon" href="/favicon.ico?v=2"');
+      expect(html).toContain('rel="icon" href="/favicon.png?v=2" type="image/png" sizes="32x32"');
+      expect(html).toContain('rel="apple-touch-icon" href="/apple-touch-icon.png?v=2"');
+      expect(html).toContain('rel="manifest" href="/site.webmanifest?v=2"');
+      expect(html).not.toContain("favicon.svg");
       expect(html).toContain('src="/fischer-mark.webp"');
       expect(html).toContain('src="/fischer.webp"');
       expect(html).toContain("Meet Fischer, your career guide");
       expect(html).toContain('alt="Fischer, a yellow and blue kingfisher"');
-      expect(html).toContain("#FFD94A");
-      expect(html).toContain("#2856c0");
-      expect(html.toLowerCase()).not.toContain("<script");
-      expect(html.toLowerCase()).not.toContain("google");
+      expect(html).toContain("#4d49fc");
+      expect(html).toContain("#e2e2e2");
+      expect(html).toContain("#595959");
+      expect(html).toContain("#e4ff97");
+      expect(html).toContain("#33dfdf");
+      expect(html).toContain("#b98e01");
+      expect(html).toContain("JetBrains Mono");
+      expect(html).toContain("font-weight: 320");
+      expect(html).toContain("box-shadow: 0 24px 70px rgba(0,0,0,.1)");
+      expect(html.match(/box-shadow/g)?.length).toBe(1);
+      expect(html).not.toContain("#0075de");
+      expect(html).not.toContain("#02093a");
+      expect(html).not.toContain("Source Serif");
+      expect(html).toContain("ph-duotone");
+      expect(html).toContain("ph-fill ph-whatsapp-logo");
+      expect(html).not.toContain("ph-duotone ph-whatsapp-logo");
+      expect(html.split("ph-fill ph-whatsapp-logo").length - 1).toBe(4);
+      expect(html).toContain("/src/fill/style.css");
+      expect(html).toContain("drag me");
+      expect(html).toContain("touch-action: none");
+      expect(html).toContain("ArrowLeft");
+      expect(html).toContain("fonts.googleapis.com");
+      expect(html).toContain("frontend internship in Lagos");
+      expect(html).toContain("Free · No signup · Replies in seconds");
+      expect(html).toContain('id="stats"');
+      expect(html).toContain('hidden');
+      expect(html).toContain('"/stats.json"');
+      expect(html).not.toMatch(/<script\b[^>]*\ssrc=/i);
       expect(html.toLowerCase()).not.toContain("analytics");
+      expect(html.toLowerCase()).not.toContain("googletagmanager");
 
       const icon = await fetch(`http://127.0.0.1:${hosted.port}/favicon.png`);
       expect(icon.status).toBe(200);
       expect(icon.headers.get("content-type")).toContain("image/png");
       const logo = Buffer.from(await icon.arrayBuffer());
       expect(logo.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-      expect(logo.readUInt32BE(16)).toBe(64);
-      expect(logo.readUInt32BE(20)).toBe(64);
+      expect(pngSize(logo)).toEqual({ width: 32, height: 32 });
+
+      const ico = await fetch(`http://127.0.0.1:${hosted.port}/favicon.ico`);
+      expect(ico.status).toBe(200);
+      expect(ico.headers.get("content-type")).toContain("image/x-icon");
+      const icoBytes = Buffer.from(await ico.arrayBuffer());
+      expect(icoBytes.readUInt16LE(0)).toBe(0);
+      expect(icoBytes.readUInt16LE(2)).toBe(1);
+      expect(icoBytes.readUInt16LE(4)).toBe(3);
+      expect([6, 22, 38].map((offset) => icoBytes[offset])).toEqual([16, 32, 48]);
+
+      const touch = await fetch(`http://127.0.0.1:${hosted.port}/apple-touch-icon.png`);
+      expect(touch.status).toBe(200);
+      expect(pngSize(Buffer.from(await touch.arrayBuffer()))).toEqual({ width: 180, height: 180 });
+      const icon192 = await fetch(`http://127.0.0.1:${hosted.port}/icon-192.png`);
+      expect(pngSize(Buffer.from(await icon192.arrayBuffer()))).toEqual({ width: 192, height: 192 });
+      const icon512 = await fetch(`http://127.0.0.1:${hosted.port}/icon-512.png`);
+      expect(pngSize(Buffer.from(await icon512.arrayBuffer()))).toEqual({ width: 512, height: 512 });
+
+      const manifest = await fetch(`http://127.0.0.1:${hosted.port}/site.webmanifest`);
+      expect(manifest.status).toBe(200);
+      expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
+      const manifestBody = (await manifest.json()) as { icons: Array<{ src: string; sizes: string }> };
+      expect(manifestBody.icons.map((item) => item.src)).toEqual(["/icon-192.png?v=2", "/icon-512.png?v=2"]);
+      expect(manifestBody.icons.map((item) => item.sizes)).toEqual(["192x192", "512x512"]);
 
       const svg = await fetch(`http://127.0.0.1:${hosted.port}/favicon.svg`);
       expect(svg.status).toBe(200);
       expect(svg.headers.get("content-type")).toContain("image/svg+xml");
+
+      const powered = html.match(/<a class="powered[^"]*"[^>]*>.*?<\/a>/g) ?? [];
+      expect(powered).toHaveLength(2);
+      for (const badge of powered) {
+        expect(badge).toContain('href="https://www.tinyfish.ai"');
+        expect(badge).toContain('rel="noopener noreferrer"');
+        expect(badge).toContain('src="/tinyfish-logo.svg"');
+        expect(badge).toContain('alt="TinyFish"');
+        expect(badge).toContain("Powered by");
+      }
+      const tinyfish = await fetch(`http://127.0.0.1:${hosted.port}/tinyfish-logo.svg`);
+      expect(tinyfish.status).toBe(200);
+      expect(tinyfish.headers.get("content-type")).toBe("image/svg+xml");
+      const tinyfishSvg = await tinyfish.text();
+      expect(tinyfishSvg).toMatch(/^<svg[^>]*viewBox="0 0 731 166"/);
+      expect(tinyfishSvg).not.toMatch(/<script|href=/i);
 
       const image = await fetch(`http://127.0.0.1:${hosted.port}/og.png`);
       expect(image.status).toBe(200);
@@ -69,6 +142,11 @@ describe("landing page", () => {
       expect(mark.status).toBe(200);
       expect(mark.headers.get("content-type")).toBe("image/webp");
 
+      const sticker = await fetch(`http://127.0.0.1:${hosted.port}/stickers/ready-for-work.webp`);
+      expect(sticker.status).toBe(200);
+      expect(sticker.headers.get("content-type")).toBe("image/webp");
+      expect((await fetch(`http://127.0.0.1:${hosted.port}/stickers/../.env`)).status).toBe(404);
+
       expect((await fetch(`http://127.0.0.1:${hosted.port}/healthz`)).status).toBe(200);
       expect((await fetch(`http://127.0.0.1:${hosted.port}/pair`)).status).toBe(404);
       expect((await fetch(`http://127.0.0.1:${hosted.port}/dashboard`)).status).toBe(404);
@@ -83,7 +161,8 @@ describe("landing page", () => {
       requestOrigin({ headers: { host: 'evil.example/"><script>' } } as never),
     );
     expect(html).toContain('content="/og.png"');
-    expect(html).not.toContain("<script");
+    expect(html).not.toContain("evil.example");
+    expect(html.match(/<script/gi)?.length).toBe(1);
     const preview = ogImage();
     expect(preview).not.toBeNull();
     if (!preview) return;
@@ -94,6 +173,10 @@ describe("landing page", () => {
     expect(pixels[2]).toBe(74);
   });
 });
+
+function pngSize(png: Buffer): { width: number; height: number } {
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+}
 
 function decodePngRgb(png: Buffer): Buffer {
   const idats: Buffer[] = [];

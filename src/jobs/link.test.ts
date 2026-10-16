@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Store } from "../store.js";
-import { TinyFishError, type JobPage, type TinyFish } from "../tinyfish/client.js";
+import { TinyFishError, type FetchedPage, type JobPage, type TinyFish } from "../tinyfish/client.js";
 import { checkJobLink, jobLinkNextStep, jobLinkRequest, linkReportText, needLinkReport } from "./link.js";
 
 describe("jobLinkRequest", () => {
@@ -46,11 +46,11 @@ describe("linkReportText", () => {
         company: "Kuda",
         location: "Lagos",
         remote: "hybrid",
-        verdict: { reason: "The posting looks open to OND through BSc students in EMEA." },
+        verdict: { reason: "The posting looks open to students." },
       }),
     );
     expect(spoken).toContain("Data intern at Kuda");
-    expect(spoken).toContain("OND through BSc");
+    expect(spoken).toContain("open to students");
     expect(spoken).toContain("Nothing is submitted until you confirm");
     expect(spoken).not.toContain("1. Confirm");
   });
@@ -150,6 +150,64 @@ describe("checkJobLink", () => {
     store.close();
   });
 
+  it("tries Fetch before the agent when the fast read misses", async () => {
+    const store = Store.open(":memory:");
+    const order: string[] = [];
+    const report = await checkJobLink({
+      tinyfish: linkTinyFish(
+        async () => {
+          order.push("agent");
+          return samplePage("https://jobs.example/slow");
+        },
+        async () => {
+          order.push("fetch");
+          return null;
+        },
+      ),
+      store,
+      userJid: "user",
+      url: "https://jobs.example/slow",
+      now: 1_700_000_000_000,
+      audience: "dm",
+      profile: null,
+      fetchImpl: async () => {
+        throw new Error("no network");
+      },
+    });
+    expect(order).toEqual(["fetch", "agent"]);
+    expect(report).toContain("Data intern");
+    store.close();
+  });
+
+  it("does not start an agent run when Fetch already read the posting", async () => {
+    const store = Store.open(":memory:");
+    const order: string[] = [];
+    const report = await checkJobLink({
+      tinyfish: linkTinyFish(
+        async () => {
+          order.push("agent");
+          return samplePage("https://jobs.example/slow");
+        },
+        async () => {
+          order.push("fetch");
+          return fetchedPosting("https://www.linkedin.com/jobs/view/data-intern?utm_source=wa");
+        },
+      ),
+      store,
+      userJid: "user",
+      url: "https://www.linkedin.com/jobs/view/data-intern?utm_source=wa",
+      now: 1_700_000_000_000,
+      audience: "dm",
+      profile: null,
+      fetchImpl: async () => new Response("<title>Just a moment...</title>", { status: 200 }),
+    });
+    expect(order).toEqual(["fetch"]);
+    expect(report).toContain("Data intern");
+    expect(report).toContain("https://boards.greenhouse.io/acme/jobs/9");
+    expect(report).not.toContain("utm_source");
+    store.close();
+  });
+
   it("asks TinyFish to inspect when the fast fetch is a challenge page", async () => {
     const store = Store.open(":memory:");
     let inspected = 0;
@@ -211,7 +269,20 @@ function samplePage(url: string): JobPage {
   };
 }
 
-function linkTinyFish(inspectJob: TinyFish["inspectJob"]): TinyFish {
+function fetchedPosting(url: string): FetchedPage {
+  return {
+    url,
+    finalUrl: url,
+    title: "Data intern",
+    description: "Excel and SQL for students in Lagos, Nigeria.",
+    text: "# Data intern\n\nExcel and SQL. Open to BSc students in Lagos, Nigeria.",
+    publishedDate: "2026-03-02",
+    links: ["https://boards.greenhouse.io/acme/jobs/9"],
+    iframeLinks: [],
+  };
+}
+
+function linkTinyFish(inspectJob: TinyFish["inspectJob"], readPosting?: TinyFish["readPosting"]): TinyFish {
   return {
     async search() {
       return [];
@@ -222,6 +293,7 @@ function linkTinyFish(inspectJob: TinyFish["inspectJob"]): TinyFish {
     async scrapeListings() {
       return "";
     },
+    ...(readPosting ? { readPosting } : {}),
     inspectJob,
     async inspectApplication(url) {
       return { ...samplePage(url), blocker: "none", blockerNote: "", fields: [] };

@@ -10,7 +10,7 @@ function listing(input: Parameters<typeof posting>[0]) {
 }
 
 describe("toCatalogListing", () => {
-  it("keeps an EMEA role and a remote or sponsored role outside EMEA", () => {
+  it("keeps student roles in Nigeria, Japan, and Australia", () => {
     const lagos = listing({
       sourceId: "workable:kuda",
       externalId: "1",
@@ -45,7 +45,7 @@ describe("toCatalogListing", () => {
       url: "https://boards.greenhouse.io/gitlab/jobs/3",
       locationText: "Sydney, Australia",
     });
-    expect(sydney.studentEligible).toBe(false);
+    expect(sydney.studentEligible).toBe(true);
   });
 
   it("keeps Nigerian and African board posts even when the city is missing", () => {
@@ -83,6 +83,30 @@ describe("toCatalogListing", () => {
       description: "PhD required.",
     });
     expect(phd.studentEligible).toBe(false);
+
+    const masters = listing({
+      sourceId: "ashby:openai",
+      externalId: "ms",
+      title: "Research intern",
+      organisation: "OpenAI",
+      url: "https://jobs.ashbyhq.com/openai/ms",
+      locationText: "San Francisco",
+      description: "Master's degree required.",
+    });
+    expect(masters.studentEligible).toBe(true);
+    expect(masters.educationLevels).toContain("masters");
+
+    const school = listing({
+      sourceId: "greenhouse:stripe",
+      externalId: "hs",
+      title: "Finance intern",
+      organisation: "Stripe",
+      url: "https://boards.greenhouse.io/stripe/jobs/hs",
+      locationText: "Singapore",
+      employmentType: "Internship",
+    });
+    expect(school.educationLevels).toContain("high_school");
+    expect(school.educationLevels).toContain("bootcamp");
 
     const europe = listing({
       sourceId: "board:gradcracker",

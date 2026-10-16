@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { GroupQueue } from "./group-queue.js";
-import type { InboundMessage, Reply } from "./types.js";
+import type { InboundMessage } from "./types.js";
 
 const GROUP = "120363999@g.us";
 const OTHER = "120363888@g.us";

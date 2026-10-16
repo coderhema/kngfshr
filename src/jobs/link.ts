@@ -8,6 +8,7 @@ import type { Store } from "../store.js";
 import { explainTinyFish, TinyFishError, type JobPage, type TinyFish } from "../tinyfish/client.js";
 import type { Profile } from "../types.js";
 import { jobPageFromContent, pageFromPartial, readJobPageFast } from "./page.js";
+import { readPostingWithFetch } from "./read-posting.js";
 
 const LINK_CHECK = /\bcheck (?:this|that|the) job\b/i;
 const URL_PATTERN = /https?:\/\/[^\s<>"']+/gi;
@@ -33,13 +34,14 @@ export async function checkJobLink(input: {
   audience: "dm" | "group";
   profile: Profile | null;
   fetchImpl?: typeof fetch;
-  /** Steel, when a posting is too slow for the fast read and for TinyFish. */
+  /** A TinyFish browser session, when a posting is too slow for the fast read and the agent. */
   pageBackup?: { readPage?(url: string): Promise<string | null> } | null;
   /** Sends the "still reading" note while TinyFish keeps going. Typing should stay on around this call. */
   onStillReading?: (text: string) => void | Promise<void>;
 }): Promise<string> {
   const fast = await readJobPageFast(input.url, input.fetchImpl);
   let page: JobPage | null = fast?.page ?? null;
+  if (!page) page = await readPostingWithFetch(input.tinyfish, input.url);
   if (!page) {
     try {
       page = await input.tinyfish.inspectJob(input.url, {
@@ -214,13 +216,13 @@ export function verdictFor(listing: CatalogListing, profile: Profile | null): { 
   if (!listing.studentEligible) {
     return {
       verdict: "no",
-      reason: "The page does not clearly welcome OND to BSc students from EMEA, or it asks for more experience than a student role usually does.",
+      reason: "The page does not clearly welcome students, or it asks for more experience than a student role usually does.",
     };
   }
   if (!profile) {
     return {
       verdict: "unclear",
-      reason: "The posting looks open to OND through BSc students in EMEA. A personal verdict needs their saved level, in a private chat.",
+      reason: "The posting looks open to students. A personal verdict needs their saved level, in a private chat.",
     };
   }
   if (listing.educationLevels.length > 0 && !listing.educationLevels.includes(profile.education)) {

@@ -3,290 +3,30 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
 import { startOfLagosDay } from "./jobs/apply-queue.js";
-import { KngfshrBot } from "./bot.js";
-import type { BrowserApplyClient } from "./steel/client.js";
+import { emptyDraft } from "./jobs/search-draft.js";
+import { CareerGuide } from "./chat/converse.js";
+import type { ChatWireMessage } from "./chat/types.js";
+import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { loadStickerPack } from "./stickers/pack.js";
 import { emptyCvFields } from "./cv/extract.js";
 import { PresenceController } from "./presence.js";
-import { configForTests } from "./config.js";
-import { CvVault } from "./cv/files.js";
-import type { JobSearchRequest } from "./jobs/search.js";
 import { toCatalogListing } from "./opportunities/normalize.js";
-import { RuleRanker } from "./rank/rule-ranker.js";
-import { RateLimiter } from "./rate-limit.js";
 import { posting } from "./sources/posting.js";
-import { Store } from "./store.js";
-import { TinyFishError, type ApplicationForm, type InspectHooks, type JobPage, type TinyFish } from "./tinyfish/client.js";
-import { silentLogger, type InboundMessage, type Logger, type Reply, type RunSnapshot, type SearchHit } from "./types.js";
-
-const NOW = 1_700_000_000_000;
-const USER = "15550002222@s.whatsapp.net";
-const GROUP = "120363999@g.us";
-const BOT = ["15550001111:1@s.whatsapp.net"];
-
-class FakeTinyFish implements TinyFish {
-  searches: JobSearchRequest[] = [];
-  started: Array<{ url: string; goal: string }> = [];
-  cancelled: string[] = [];
-  inspected: string[] = [];
-  inspectWait: Promise<void> | null = null;
-  job: JobPage = {
-    title: "Data intern",
-    company: "Kuda",
-    location: "Lagos, Nigeria",
-    remote: "hybrid",
-    deadline: "30 June",
-    requirements: "Excel and a student ID",
-    eligibility: "OND to BSc. Open to applicants in Nigeria and the rest of EMEA.",
-    salary: "",
-    applyUrl: "https://jobs.example/data-intern/apply",
-    pageUrl: "https://jobs.example/data-intern",
-  };
-  hits: SearchHit[] = [
-    {
-      title: "Ward nurse",
-      siteName: "greenhouse",
-      url: "https://boards.greenhouse.io/acme/jobs/9",
-      snippet: "Ward nurse. Apply today in Lagos",
-    },
-  ];
-  runId = "run-1";
-  snapshot: RunSnapshot = { runId: "run-1", status: "RUNNING" };
-  failInspect: TinyFishError | null = null;
-  failStart: TinyFishError | null = null;
-  failGet: TinyFishError | null = null;
-  onInspect: ((hooks?: InspectHooks) => Promise<void> | void) | null = null;
-
-  async search(request: JobSearchRequest): Promise<SearchHit[]> {
-    this.searches.push(request);
-    return this.hits;
-  }
-
-  async fetchPage(): Promise<string> {
-    return "";
-  }
-
-  async scrapeListings(): Promise<string> {
-    return "";
-  }
-
-  async inspectJob(url: string): Promise<JobPage> {
-    this.inspected.push(url);
-    if (this.inspectWait) await this.inspectWait;
-    return { ...this.job, pageUrl: url };
-  }
-
-  form: ApplicationForm = {
-    title: "Data intern",
-    company: "Kuda",
-    location: "Lagos, Nigeria",
-    remote: "hybrid",
-    deadline: "30 June",
-    requirements: "Excel and a student ID",
-    eligibility: "OND to BSc. Open to applicants in Nigeria and the rest of EMEA.",
-    salary: "",
-    applyUrl: "https://jobs.example/data-intern/apply",
-    pageUrl: "https://jobs.example/data-intern",
-    blocker: "none",
-    blockerNote: "",
-    fields: [
-      { key: "name", label: "name" },
-      { key: "email", label: "email" },
-      { key: "phone", label: "phone" },
-      { key: "cv", label: "CV" },
-    ],
-  };
-
-  async inspectApplication(url: string, hooks?: InspectHooks): Promise<ApplicationForm> {
-    this.inspected.push(url);
-    if (this.onInspect) await this.onInspect(hooks);
-    if (this.failInspect) throw this.failInspect;
-    if (this.inspectWait) await this.inspectWait;
-    return { ...this.form, pageUrl: url, applyUrl: this.form.applyUrl || `${url}/apply` };
-  }
-
-  async startApplication(input: { url: string; goal: string }): Promise<{ runId: string }> {
-    this.started.push(input);
-    if (this.failStart) throw this.failStart;
-    return { runId: this.runId };
-  }
-
-  async getRun(): Promise<RunSnapshot> {
-    if (this.failGet) throw this.failGet;
-    return this.snapshot;
-  }
-
-  async cancelRun(runId: string): Promise<void> {
-    this.cancelled.push(runId);
-  }
-
-  proof: Uint8Array | null = null;
-
-  async confirmationImage(): Promise<Uint8Array | null> {
-    return this.proof;
-  }
-}
-
-function message(overrides: Partial<InboundMessage> & Pick<InboundMessage, "id" | "text">): InboundMessage {
-  return {
-    chatJid: USER,
-    senderJid: USER,
-    mentionedJids: [],
-    isGroup: false,
-    fromMe: false,
-    timestamp: NOW,
-    document: null,
-    audio: null,
-    forwarded: false,
-    replyTo: null,
-    ...overrides,
-  };
-}
-
-function browserFiller(initial: RunSnapshot | null = { runId: "browser-1", status: "RUNNING" }): {
-  browser: BrowserApplyClient;
-  tasks: string[];
-  files: Array<{ bytes: number; name: string } | null>;
-  cancelled: string[];
-  setRun: (next: RunSnapshot | null) => void;
-} {
-  let run = initial;
-  const tasks: string[] = [];
-  const files: Array<{ bytes: number; name: string } | null> = [];
-  const cancelled: string[] = [];
-  const browser: BrowserApplyClient = {
-    async startApplication(input) {
-      tasks.push(input.task);
-      files.push(input.cv ? { bytes: input.cv.bytes.byteLength, name: input.cv.fileName } : null);
-      return { taskId: "browser-1" };
-    },
-    async applicationRun() {
-      return run;
-    },
-    async cancelApplication(taskId) {
-      cancelled.push(taskId);
-    },
-  };
-  return {
-    browser,
-    tasks,
-    files,
-    cancelled,
-    setRun(next) {
-      run = next;
-    },
-  };
-}
-
-function seedCatalog(store: Store): void {
-  store.upsertCatalog([
-    toCatalogListing(
-      posting({
-        sourceId: "workable:kuda",
-        externalId: "nurse-1",
-        title: "Ward nurse",
-        organisation: "Kuda",
-        url: "https://apply.workable.com/j/nurse",
-        locationText: "Lagos, Nigeria",
-        description: "Entry-level ward nurse. Bachelor degree.",
-        department: "Health",
-        educationText: "BSc",
-      }),
-      NOW,
-    ),
-  ]);
-}
-
-function setup(
-  overrides: Parameters<typeof configForTests>[0] = {},
-  options: {
-    catalog?: boolean;
-    cvText?: string;
-    failDownload?: boolean;
-    decisions?: ConstructorParameters<typeof KngfshrBot>[0]["decisions"];
-    chat?: ConstructorParameters<typeof KngfshrBot>[0]["chat"];
-    router?: ConstructorParameters<typeof KngfshrBot>[0]["router"];
-    deliverNow?: (replies: Reply[]) => void | Promise<void>;
-    sleep?: (ms: number) => Promise<void>;
-    presence?: PresenceController;
-    log?: Logger;
-    fetchImpl?: typeof fetch;
-    extractCv?: ConstructorParameters<typeof KngfshrBot>[0]["extractCv"];
-    browser?: BrowserApplyClient | null;
-    transcribeVoice?: ConstructorParameters<typeof KngfshrBot>[0]["transcribeVoice"];
-    stickers?: ConstructorParameters<typeof KngfshrBot>[0]["stickers"];
-    random?: () => number;
-    now?: () => number;
-  } = {},
-) {
-  const tinyfish = new FakeTinyFish();
-  const store = Store.open(":memory:");
-  if (options.catalog !== false) seedCatalog(store);
-  const joined: string[] = [];
-  const downloads: string[] = [];
-  const vault = new CvVault(mkdtempSync(join(tmpdir(), "kngfshr-cv-")));
-  const bot = new KngfshrBot({
-    store,
-    tinyfish,
-    ranker: new RuleRanker(),
-    limiter: new RateLimiter(),
-    clock: { now: options.now ?? (() => NOW) },
-    config: configForTests(overrides),
-    log: options.log ?? silentLogger,
-    acceptInvite: async (code) => {
-      joined.push(code);
-    },
-    downloadDocument: async (messageId) => {
-      downloads.push(messageId);
-      if (options.failDownload) throw new Error("expired");
-      return new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
-    },
-    browser: options.browser,
-    transcribeVoice: options.transcribeVoice,
-    stickers: options.stickers,
-    random: options.random,
-    readCvText: async () => options.cvText ?? SAMPLE_CV,
-    extractCv: options.extractCv,
-    vault,
-    decisions: options.decisions,
-    chat: options.chat,
-    router: options.router,
-    deliverNow: options.deliverNow,
-    fetchImpl:
-      options.fetchImpl ??
-      (async () => {
-        throw new Error("no network in tests");
-      }),
-    sleep: options.sleep,
-    presence: options.presence,
-  });
-  return { bot, tinyfish, store, joined, downloads, vault };
-}
-
-const SAMPLE_CV = [
-  "Ada Lovelace",
-  "ada@university.edu",
-  "+234 801 234 5678",
-  "Education",
-  "BSc Computer Science",
-  "Skills",
-  "Python, SQL",
-  "Experience",
-  "Intern, City Hospital",
-  "Supported the ward team with patient records for a semester.",
-].join("\n");
-
-async function saveProfile(bot: KngfshrBot): Promise<void> {
-  await bot.handle(
-    message({
-      id: "profile",
-      text: "!profile name: Ada Lovelace | email: ada@university.edu | phone: +2348012345678 | cv: https://example.com/ada.pdf | skills: python, sql",
-    }),
-    BOT,
-  );
-}
+import { TinyFishError } from "./tinyfish/client.js";
+import type { Reply } from "./types.js";
+import {
+  BOT,
+  GROUP,
+  NOW,
+  USER,
+  browserFiller,
+  message,
+  saveProfile,
+  saveRichProfile,
+  setup,
+  signInBrowser,
+} from "./testing/bot-harness.js";
 
 describe("KngfshrBot", () => {
   it("ignores group chatter, self messages, and stale history", async () => {
@@ -298,13 +38,32 @@ describe("KngfshrBot", () => {
     ).toEqual([]);
   });
 
+  it("offers a poll after a Bloomberg miss and yes pls searches UK finance and tech", async () => {
+    const { bot, store } = setup();
+    const first = await bot.handle(message({ id: "bb-1", text: "Bloomberg internships in the UK" }), BOT);
+    const miss = first[0]?.text ?? "";
+    expect(miss).toMatch(/Bloomberg internships in the UK/);
+    expect(first[0]?.prompt?.allowPoll).toBe(true);
+    const ids = first[0]?.prompt?.sections.flatMap((section) => section.choices.map((choice) => choice.id)) ?? [];
+    expect(ids[0]).toBe("other uk finance and tech firms");
+    const second = await bot.handle(message({ id: "bb-2", text: "Yes pls" }), BOT);
+    expect(second[0]?.text ?? "").not.toBe(miss);
+    expect(second[0]?.text ?? "").not.toMatch(/open Bloomberg internships/);
+    const draft = store.getSearchDraft(USER, NOW);
+    expect(draft?.industry).toBe("finance and tech");
+    expect(draft?.company).toBe("");
+    const repeated = await bot.handle(message({ id: "bb-3", text: "Bloomberg internships in the UK" }), BOT);
+    const again = await bot.handle(message({ id: "bb-4", text: "Bloomberg internships in the UK" }), BOT);
+    expect(again[0]?.text ?? "").not.toBe(repeated[0]?.text ?? "");
+  });
+
   it("searches in the chat that asked and keeps the profile out of that reply", async () => {
     const { bot, tinyfish } = setup();
     const replies = await bot.handle(
       message({ id: "s1", text: "!jobs nurse in Lagos", chatJid: GROUP, senderJid: USER, isGroup: true }),
       BOT,
     );
-    expect(tinyfish.searches).toHaveLength(1);
+    expect(tinyfish.searches.length).toBeGreaterThan(1);
     expect(tinyfish.searches[0]?.query.toLowerCase()).toContain("nurse");
     expect(tinyfish.searches[0]?.countryCode).toBe("NG");
     expect(replies[0]?.jid).toBe(GROUP);
@@ -314,10 +73,12 @@ describe("KngfshrBot", () => {
     expect(replies[0]?.text).toContain("https://apply.workable.com/j/nurse");
     expect(replies[0]?.text).toContain("https://boards.greenhouse.io/acme/jobs/9");
     expect(replies[0]?.text).toContain("Reply with a number to apply");
-    const cards = replies.filter((reply) => reply.previewUrl);
-    expect(cards[0]?.previewUrl).toBe("https://apply.workable.com/j/nurse");
-    expect(cards.at(-1)?.previewUrl).toBe("https://boards.greenhouse.io/acme/jobs/9");
-    expect(cards.at(-1)?.text.startsWith("https://boards.greenhouse.io/acme/jobs/9")).toBe(true);
+    const choiceIds = replies.at(-1)?.prompt?.sections.flatMap((section) => section.choices.map((choice) => choice.id)) ?? [];
+    expect(choiceIds).toEqual(expect.arrayContaining(["apply 1", "more like this", "new search"]));
+    expect(replies.at(-1)?.prompt?.allowPoll).toBe(true);
+    expect(replies.filter((reply) => reply.previewUrl)).toHaveLength(1);
+    expect(replies[0]?.previewUrl).toBe("https://apply.workable.com/j/nurse");
+    expect(replies.some((reply) => reply.text.trim().startsWith("https://"))).toBe(false);
     expect(replies[0]?.mentions).toEqual([USER]);
     expect(replies[0]?.quote).toMatchObject({ id: "s1", senderJid: USER });
     expect(replies[0]?.text).not.toContain("ada@university.edu");
@@ -352,12 +113,12 @@ describe("KngfshrBot", () => {
     const body = replies.map((reply) => reply.text).join("\n");
     expect(replies.length).toBeGreaterThan(1);
     expect(replies[0]?.text.match(/^- \*\d+\. /gm)).toHaveLength(10);
-    const cards = replies.filter((reply) => reply.previewUrl);
-    expect(cards).toHaveLength(5);
-    for (const card of cards) expect(card.text.startsWith(`${card.previewUrl}\n`)).toBe(true);
-    expect(replies.slice(0, -cards.length).at(-1)?.text).toContain("Reply with a number to apply");
-    expect(body).toContain("- *1. Intern 01* — Kuda, Lagos, Nigeria");
-    expect(body).toContain("- *12. Intern 02* — Kuda, Remote");
+    expect(replies.filter((reply) => reply.previewUrl)).toHaveLength(1);
+    expect(replies[0]?.previewUrl).toBe("https://jobs.example/intern-2");
+    expect(replies.every((reply) => !reply.text.trim().startsWith("http"))).toBe(true);
+    expect(replies.at(-1)?.text).toContain("Reply with a number to apply");
+    expect(body).toContain("- *1. Intern 02* — Kuda, Remote");
+    expect(body).toContain("Intern 01");
     expect(body).toContain("Deadline: 2026-11-20");
     expect(body).toContain("Remote");
     for (let n = 1; n <= 12; n += 1) expect(body).toContain(`https://jobs.example/intern-${n}`);
@@ -376,13 +137,13 @@ describe("KngfshrBot", () => {
   it("fills a thin catalog from TinyFish and still filters a miss", async () => {
     const { bot, tinyfish } = setup();
     const missed = await bot.handle(message({ id: "s2", text: "!jobs type:internship country:fr" }), BOT);
-    expect(tinyfish.searches).toHaveLength(1);
+    expect(tinyfish.searches.length).toBeGreaterThan(1);
     expect(tinyfish.searches[0]?.query.toLowerCase()).toContain("internship");
     expect(tinyfish.searches[0]?.countryCode).toBe("FR");
-    expect(missed[0]?.text.toLowerCase()).toContain("nothing in the catalog");
+    expect(missed[0]?.text.toLowerCase()).toContain("i couldn't find");
     const empty = setup({}, { catalog: false });
     const waiting = await empty.bot.handle(message({ id: "s3", text: "!jobs nurse" }), BOT);
-    expect(empty.tinyfish.searches).toHaveLength(1);
+    expect(empty.tinyfish.searches.length).toBeGreaterThan(1);
     const body = waiting.map((reply) => reply.text).join("\n");
     expect(body).toContain("*1. Ward nurse*");
     expect(body).toContain("https://boards.greenhouse.io/acme/jobs/9");
@@ -526,6 +287,126 @@ describe("KngfshrBot", () => {
     const again = await bot.handle(message({ id: "c2", text: "confirm" }), BOT);
     expect(tinyfish.started).toHaveLength(1);
     expect(again[0]?.text).toContain("Nothing is waiting");
+  });
+
+  it("stops a browser fill before submit and submits only when the owner confirms", async () => {
+    const submitted: string[] = [];
+    const proofDir = mkdtempSync(join(tmpdir(), "kngfshr-held-"));
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x00, 0x00, 0xd9]);
+    const { bot, tinyfish, store } = setup(
+      { proofDir },
+      {
+        browser: {
+          holdsBeforeSubmit: () => true,
+          async startApplication() {
+            return { taskId: "browser-1" };
+          },
+          async applicationRun() {
+            return {
+              runId: "browser-1",
+              status: "COMPLETED",
+              result: { submitted: false, ready: true, confirmation: "Filled. Waiting for confirm.", notes: "", step: "confirm" },
+            };
+          },
+          async cancelApplication() {},
+          async confirmationImage() {
+            return jpeg;
+          },
+          async submitFilled(taskId) {
+            submitted.push(taskId);
+            return {
+              runId: taskId,
+              status: "COMPLETED",
+              result: { submitted: true, confirmation: "Application received", notes: "", screenshot: "" },
+            };
+          },
+        },
+      },
+    );
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    const started = await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    expect(started[0]?.text).toContain("stop before submit");
+    expect(tinyfish.started).toHaveLength(0);
+    const paused = await bot.refreshApplications();
+    expect(paused[0]?.text.toLowerCase()).toContain("confirm");
+    expect(paused[0]?.imagePath).toContain(proofDir);
+    expect(paused[0]?.prompt?.sections[0]?.choices.map((choice) => choice.id)).toEqual(["confirm", "cancel"]);
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
+    expect(submitted).toEqual([]);
+    const done = await bot.handle(message({ id: "c2", text: "confirm" }), BOT);
+    expect(submitted).toEqual(["browser-1"]);
+    expect(done.map((reply) => reply.text).join("\n")).toContain("Application received");
+    expect(store.latestByStatus(USER, "submitted")?.summary).toContain("Application received");
+  });
+
+  it("asks one screening question at a time and continues after the answer", async () => {
+    const answers: string[] = [];
+    let phase: "ask" | "ready" = "ask";
+    const { bot, store } = setup(
+      {},
+      {
+        browser: {
+          holdsBeforeSubmit: () => true,
+          async startApplication() {
+            return { taskId: "browser-1" };
+          },
+          async applicationRun() {
+            return phase === "ask"
+              ? {
+                  runId: "browser-1",
+                  status: "COMPLETED",
+                  result: { submitted: false, asks: [{ label: "Work authorization", options: ["Yes", "No"] }], notes: "asked" },
+                }
+              : {
+                  runId: "browser-1",
+                  status: "COMPLETED",
+                  result: { submitted: false, ready: true, confirmation: "Filled. Waiting for confirm.", notes: "" },
+                };
+          },
+          async cancelApplication() {},
+          pendingAsk: () => ({ label: "Work authorization", options: ["Yes", "No"] }),
+          async answerHeld(input) {
+            answers.push(`${input.label}:${input.value}`);
+            phase = "ready";
+            return "filled";
+          },
+        },
+      },
+    );
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    const asked = await bot.refreshApplications();
+    expect(asked[0]?.text).toContain("Work authorization");
+    expect(asked[0]?.text).toContain("one question at a time");
+    expect(asked[0]?.prompt?.allowPoll).toBe(true);
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("hq:browser-1");
+    const next = await bot.handle(message({ id: "q1", text: "Yes" }), BOT);
+    expect(answers).toEqual(["Work authorization:Yes"]);
+    expect(next[0]?.text.toLowerCase()).toContain("confirm");
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
+  });
+
+  it("names the step that failed and retries it", async () => {
+    const { bot, tinyfish } = setup();
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "The form requires a CV file.", step: "upload_cv" },
+    };
+    const failed = await bot.refreshApplications();
+    expect(failed[0]?.text).toContain("Uploading the CV failed");
+    expect(failed[0]?.text).toContain("Reply retry");
+    const again = await bot.handle(message({ id: "r1", text: "retry" }), BOT);
+    expect(again[0]?.text.toLowerCase()).toContain("submitting");
+    expect(tinyfish.started).toHaveLength(2);
   });
 
   it("moves status to a DM and reports the TinyFish result later", async () => {
@@ -836,7 +717,7 @@ describe("KngfshrBot", () => {
       ),
     ]);
     const replies = await bot.handle(message({ id: "dup", text: "!jobs nurse in Lagos" }), BOT);
-    const pages = replies.filter((reply) => !reply.previewUrl).map((reply) => reply.text).join("\n");
+    const pages = replies.map((reply) => reply.text).join("\n");
     const keptWorkable = pages.includes("https://apply.workable.com/j/nurse");
     const keptBoard = pages.includes("jobberman.com");
     expect(keptWorkable !== keptBoard).toBe(true);
@@ -988,6 +869,235 @@ describe("KngfshrBot", () => {
     expect(filler.files[0]).toEqual({ bytes: 4, name: "Ada.pdf" });
   });
 
+  it("asks once for missing Workable answers, keeps the CV, and continues the same try", async () => {
+    const { bot, tinyfish, store } = setup();
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    expect(tinyfish.started[0]?.goal).toContain("https://example.com/ada.pdf");
+    expect(tinyfish.started[0]?.url).toBe("https://apply.workable.com/j/nurse");
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: {
+        submitted: false,
+        confirmation: "",
+        notes:
+          "Per the task instructions, no CV file or link is available. The form requires a phone, an address, a salary, and a notice period.",
+        screenshot: "",
+      },
+    };
+    const asked = await bot.refreshApplications();
+    const text = asked[0]?.text ?? "";
+    const ask = text.split("What I filled:")[0] ?? "";
+    expect(text).toContain("Before I fill");
+    expect(ask).toContain("1. Address");
+    expect(ask).toContain("2. Salary");
+    expect(ask).toContain("3. Notice period");
+    expect(ask).not.toContain("Phone");
+    expect(ask).not.toContain("CV");
+    expect(text).not.toContain("Per the task");
+    expect(text.toLowerCase()).not.toContain("no cv file or link is available");
+    expect(text).toContain("What I filled:");
+    expect(text).toContain("Phone: +2348012345678");
+    expect(text).toContain("I couldn't take a screenshot of the page.");
+    expect(text).toContain("1 of 2 left today");
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("na:");
+    expect(store.latestByStatus(USER, "running")?.summary).toBe("need:Address|Salary|Notice period");
+
+    const continued = await bot.handle(
+      message({
+        id: "ans",
+        text: "Address: 12 Broad Street, Lagos | Salary: 200000 | Notice period: 2 weeks",
+      }),
+      BOT,
+    );
+    expect(tinyfish.started).toHaveLength(2);
+    expect(tinyfish.started[1]?.goal).toContain("https://example.com/ada.pdf");
+    expect(tinyfish.started[1]?.goal).toContain("Address: 12 Broad Street, Lagos");
+    expect(tinyfish.started[1]?.goal).toContain("Salary: 200000");
+    expect(tinyfish.started[1]?.goal).toContain("Notice period: 2 weeks");
+    expect(continued[0]?.text).toContain("1 of 2 left today");
+    expect(continued[0]?.text).not.toContain("Per the task");
+    const running = store.latestByStatus(USER, "running");
+    expect(running?.runId).toBe("run-1");
+    expect(store.applyTicket(running?.id ?? "")?.extras).toEqual({
+      Address: "12 Broad Street, Lagos",
+      Salary: "200000",
+      "Notice period": "2 weeks",
+    });
+  });
+
+  async function waitingOnWorkable(options: Parameters<typeof setup>[1] = {}) {
+    const harness = setup({}, options);
+    await saveProfile(harness.bot);
+    await harness.bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await harness.bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await harness.bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    harness.tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: {
+        submitted: false,
+        confirmation: "",
+        notes:
+          "Per the task instructions, no CV file or link is available. The form requires a phone, an address, a salary, and a notice period.",
+        screenshot: "",
+      },
+    };
+    await harness.bot.refreshApplications();
+    expect(harness.store.latestByStatus(USER, "running")?.summary).toBe("need:Address|Salary|Notice period");
+    return harness;
+  }
+
+  const neverJev = (calls: string[]) => ({
+    async decide(text: string) {
+      calls.push(text);
+      throw new Error("Jev must not see a missing-field answer");
+    },
+    async extract(text: string) {
+      calls.push(text);
+      return null;
+    },
+  });
+
+  for (const [kind, reply] of [
+    ["dash list", "- 12 Broad Street, Lagos\n- 200000\n- 2 weeks"],
+    ["numbered list", "1. 12 Broad Street, Lagos\n2. 200000\n3) 2 weeks"],
+    ["one answer per line", "12 Broad Street, Lagos\n200000\n2 weeks"],
+    ["inline numbered list", "1. 12 Broad Street, Lagos 2. 200000 3. 2 weeks"],
+  ] as const) {
+    it(`reads missing-field answers given as a ${kind}, in order, without asking Jev`, async () => {
+      const jevCalls: string[] = [];
+      const { bot, tinyfish, store } = await waitingOnWorkable({ jev: neverJev(jevCalls) as never });
+      await bot.handle(message({ id: `ans-${kind}`, text: reply }), BOT);
+      expect(jevCalls).toEqual([]);
+      expect(tinyfish.started).toHaveLength(2);
+      const running = store.latestByStatus(USER, "running");
+      expect(store.applyTicket(running?.id ?? "")?.extras).toEqual({
+        Address: "12 Broad Street, Lagos",
+        Salary: "200000",
+        "Notice period": "2 weeks",
+      });
+    });
+  }
+
+  it("saves partial answers and re-asks only for the rest, as a numbered list", async () => {
+    const jevCalls: string[] = [];
+    const { bot, tinyfish, store } = await waitingOnWorkable({ jev: neverJev(jevCalls) as never });
+    const first = await bot.handle(message({ id: "p1", text: "- 12 Broad Street, Lagos\n- skip\n- 2 weeks" }), BOT);
+    expect(jevCalls).toEqual([]);
+    expect(tinyfish.started).toHaveLength(1);
+    const running = store.latestByStatus(USER, "running");
+    expect(running?.summary).toBe("need:Salary");
+    expect(store.applyTicket(running?.id ?? "")?.extras).toEqual({ Address: "12 Broad Street, Lagos", "Notice period": "2 weeks" });
+    expect(first[0]?.text).toContain("1. Salary");
+    expect(first[0]?.text).not.toContain("Address");
+
+    await bot.handle(message({ id: "p2", text: "200000" }), BOT);
+    expect(tinyfish.started).toHaveLength(2);
+    const next = store.latestByStatus(USER, "running");
+    expect(store.applyTicket(next?.id ?? "")?.extras).toEqual({
+      Address: "12 Broad Street, Lagos",
+      Salary: "200000",
+      "Notice period": "2 weeks",
+    });
+  });
+
+  it("falls back to the chat model for a reply the list parser can't line up, keeping only grounded answers", async () => {
+    const jevCalls: string[] = [];
+    const reads: Array<{ text: string; labels: readonly string[] }> = [];
+    const { bot, store } = await waitingOnWorkable({
+      jev: neverJev(jevCalls) as never,
+      readAnswers: async (text, labels) => {
+        reads.push({ text, labels });
+        return { Address: "12 Broad Street, Lagos", "Notice period": "2 weeks" };
+      },
+    });
+    const reply = await bot.handle(message({ id: "m1", text: "I live at 12 Broad Street, Lagos and can start in 2 weeks" }), BOT);
+    expect(jevCalls).toEqual([]);
+    expect(reads).toEqual([{ text: "I live at 12 Broad Street, Lagos and can start in 2 weeks", labels: ["Address", "Salary", "Notice period"] }]);
+    const running = store.latestByStatus(USER, "running");
+    expect(running?.summary).toBe("need:Salary");
+    expect(reply[0]?.text).toContain("1. Salary");
+  });
+
+  it("re-asks instead of searching when the answer reader fails", async () => {
+    const jevCalls: string[] = [];
+    const { bot, store } = await waitingOnWorkable({
+      jev: neverJev(jevCalls) as never,
+      readAnswers: async () => {
+        throw new Error("HTTP 402");
+      },
+    });
+    const reply = await bot.handle(message({ id: "f1", text: "find me software jobs in lagos" }), BOT);
+    expect(jevCalls).toEqual([]);
+    expect(store.latestByStatus(USER, "running")?.summary).toBe("need:Address|Salary|Notice period");
+    expect(reply[0]?.text).toContain("1. Address");
+  });
+
+  it("asks for Workable fields the posting left out before a fill starts", async () => {
+    const { bot, tinyfish } = setup();
+    await saveProfile(bot);
+    tinyfish.readPosting = async () => ({
+      url: "https://apply.workable.com/j/nurse",
+      finalUrl: "https://apply.workable.com/j/nurse",
+      title: "Ward nurse",
+      description: "Ward nurse at Kuda in Lagos. A bachelor degree is required.",
+      text: "Ward nurse at Kuda in Lagos. A bachelor degree is required. Apply on this page today.",
+      publishedDate: "",
+      links: [],
+      iframeLinks: [],
+    });
+    tinyfish.form = {
+      ...tinyfish.form,
+      title: "Ward nurse",
+      company: "Kuda",
+      applyUrl: "https://apply.workable.com/j/nurse",
+      fields: [
+        { key: "name", label: "name" },
+        { key: "email", label: "email" },
+        { key: "phone", label: "phone" },
+        { key: "cv", label: "CV" },
+        { key: "other", label: "Address" },
+        { key: "other", label: "Salary" },
+        { key: "other", label: "Notice period" },
+      ],
+    };
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    const asked = await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    const text = asked.map((reply) => reply.text).join("\n");
+    expect(tinyfish.inspected).toContain("https://apply.workable.com/j/nurse");
+    expect(tinyfish.started).toHaveLength(0);
+    expect(text).toContain("1. Address");
+    expect(text).toContain("2. Salary");
+    expect(text).toContain("3. Notice period");
+    expect(text).not.toContain("- Phone");
+    expect(text).not.toContain("- CV");
+    expect(text).not.toContain("Per the task");
+  });
+
+  it("sends the field summary and screenshot when a running fill is cancelled", async () => {
+    const proofDir = mkdtempSync(join(tmpdir(), "kngfshr-cancel-"));
+    const jpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x00, 0x00, 0xd9]);
+    const { bot, tinyfish, store } = setup({ proofDir });
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.proof = jpeg;
+    const stopped = await bot.handle(message({ id: "x1", text: "cancel" }), BOT);
+    expect(tinyfish.cancelled).toEqual(["run-1"]);
+    expect(stopped[0]?.text).toContain("I asked TinyFish to stop");
+    expect(stopped[0]?.text).toContain("What I filled:");
+    expect(stopped[0]?.text).toContain("Ada Lovelace");
+    expect(stopped[0]?.text).toContain("2 of 2 left today");
+    expect(stopped[0]?.imagePath).toContain(proofDir);
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(store.latestByStatus(USER, "cancelled")).not.toBeNull();
+  });
+
   it("shows a Steel result on !status", async () => {
     const filler = browserFiller();
     const { bot, tinyfish, store } = setup({}, { browser: filler.browser });
@@ -1050,7 +1160,393 @@ describe("KngfshrBot", () => {
     const updates = await bot.refreshApplications();
     expect(filler.tasks).toEqual([]);
     expect(updates[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(updates[0]?.text).toContain("Name: Ada Lovelace");
+    expect(updates[0]?.text).toContain("2 of 2 left today");
     expect(store.listApplications(USER, 1)[0]?.status).toBe("failed");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+  });
+
+  it("opens a live sign-in page, fills after done, and spends a try only when it submits", async () => {
+    const session = signInBrowser();
+    const proofDir = mkdtempSync(join(tmpdir(), "kngfshr-proof-"));
+    const { bot, tinyfish, store } = setup({ proofDir }, { browser: session.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const live = await bot.refreshApplications();
+    const link = "https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true";
+    expect(session.opened).toEqual(["https://apply.workable.com/j/nurse"]);
+    expect(live[0]?.text).toBe(
+      `*Ward nurse* needs an account. Tap here to sign in or create one (use your own email): ${link}. I'll notice when you're in and keep filling. Reply *done* if I don't.`,
+    );
+    expect(live[0]?.text).not.toMatch(/api[_-]?key|password|token|secret/i);
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("si:live-1");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(session.closed).toEqual([]);
+
+    const early = await bot.handle(message({ id: "d0", text: "done" }), BOT);
+    expect(early[0]?.text).toContain("still see a sign-in page");
+    expect(session.filled).toEqual([]);
+    expect(session.submitted).toEqual([]);
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+
+    const tooSoon = await bot.handle(message({ id: "y0", text: "confirm" }), BOT);
+    expect(tooSoon[0]?.text).toContain("reply done");
+    expect(session.submitted).toEqual([]);
+
+    session.wall.value = "ready";
+    const preview = await bot.handle(message({ id: "d1", text: "done" }), BOT);
+    expect(preview[0]?.text).toContain("Reply confirm to submit");
+    expect(preview[0]?.text).toContain("Nothing is sent until you confirm");
+    expect(preview[0]?.text).toContain("ada@university.edu");
+    expect(preview[0]?.text).toContain("2 of 2 left today");
+    expect(session.filled[0]).toContain("ada@university.edu");
+    expect(session.filled[0]?.toLowerCase()).not.toContain("hunter2");
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("sf:live-1");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+
+    const again = await bot.handle(message({ id: "d2", text: "done" }), BOT);
+    expect(again[0]?.text).toContain("Reply confirm to submit");
+    expect(session.submitted).toEqual([]);
+
+    const finished = await bot.handle(message({ id: "y1", text: "confirm" }), BOT);
+    expect(finished[0]?.text).toContain("Application received");
+    expect(finished[0]?.text).toContain("1 of 2 left today");
+    expect(finished[0]?.imagePath).toContain(proofDir);
+    expect(session.submitted).toEqual(["live-1"]);
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(1);
+    expect(store.latestByStatus(USER, "submitted")).not.toBeNull();
+  });
+
+  it("fills the same session when the login wall disappears before done", async () => {
+    const session = signInBrowser();
+    const { bot, tinyfish, store } = setup({}, { browser: session.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    await bot.refreshApplications();
+    const waiting = await bot.refreshApplications();
+    expect(waiting).toEqual([]);
+    session.wall.value = "ready";
+    const preview = await bot.refreshApplications();
+    expect(preview[0]?.text).toContain("Reply confirm to submit");
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("sf:live-1");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(session.submitted).toEqual([]);
+  });
+
+  it("closes a quiet sign-in after 10 minutes and attaches the CV with the saved answers", async () => {
+    const session = signInBrowser();
+    let now = NOW;
+    const { bot, tinyfish, store, vault } = setup({ applySessionMinutes: 10 }, { browser: session.browser, now: () => now });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    const intake = store.getIntake(USER);
+    expect(intake).not.toBeNull();
+    if (!intake) return;
+    store.saveIntake({ ...intake, extras: { "Right to work": "Nigeria" } });
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "Please create an account", notes: "", screenshot: "" },
+    };
+    const live = await bot.refreshApplications();
+    expect(live[0]?.text).toContain("Reply *done*");
+    const profile = store.getProfile(USER);
+    expect(profile).not.toBeNull();
+    if (!profile) return;
+    const stored = vault.save({
+      previousToken: "",
+      bytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      fileName: "Ada.pdf",
+      kind: "pdf",
+    });
+    store.saveProfile({ ...profile, cvToken: stored.token, cvFileName: stored.fileName, cvMime: stored.mime, updatedAt: now });
+    now = NOW + 10 * 60_000;
+    const handed = await bot.refreshApplications();
+    expect(session.closed).toEqual(["live-1"]);
+    expect(handed[0]?.text).toContain("I closed the sign-in page");
+    expect(handed[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(handed[0]?.text).toContain("Name: Ada Lovelace");
+    expect(handed[0]?.text).toContain("Email: ada@university.edu");
+    expect(handed[0]?.text).toContain("Phone: +2348012345678");
+    expect(handed[0]?.text).toContain("School: Unilag");
+    expect(handed[0]?.text).toContain("Course: nursing");
+    expect(handed[0]?.text).toContain("Graduation year: 2026");
+    expect(handed[0]?.text).toContain("Right to work: Nigeria");
+    expect(handed[0]?.text).toContain("Your CV is attached.");
+    expect(handed[0]?.text).toContain("Nothing was submitted.");
+    expect(handed[0]?.text).toContain("2 of 2 left today");
+    expect(handed[0]?.text).not.toContain("sessionId=live-1");
+    expect(handed[0]?.documentPath).toBe(vault.fileFor(stored.token)?.path);
+    expect(handed[0]?.documentName).toBe("Ada.pdf");
+    expect(handed[0]?.documentMime).toBe("application/pdf");
+    expect(store.applyUsesSince(USER, startOfLagosDay(now))).toBe(0);
+    expect(store.latestByStatus(USER, "failed")?.status).toBe("failed");
+    expect(session.submitted).toEqual([]);
+  });
+
+  it("sends the copy block when the live session cannot be opened, and does not count a try", async () => {
+    const missing = signInBrowser({ open: "null" });
+    const { bot, tinyfish, store } = setup({}, { browser: missing.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const handed = await bot.refreshApplications();
+    expect(handed[0]?.text).toContain("couldn't open a sign-in page");
+    expect(handed[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(handed[0]?.text).toContain("School: Unilag");
+    expect(handed[0]?.text).toContain("2 of 2 left today");
+    expect(handed[0]?.documentPath).toBeUndefined();
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(store.latestByStatus(USER, "running")).toBeNull();
+
+    const warnings: string[] = [];
+    const broken = signInBrowser({ open: "throw" });
+    const leaked = setup(
+      {},
+      {
+        browser: broken.browser,
+        log: {
+          info() {},
+          warn(message) {
+            warnings.push(message);
+          },
+          error(message) {
+            warnings.push(message);
+          },
+        },
+      },
+    );
+    await saveRichProfile(leaked.bot);
+    await leaked.bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await leaked.bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await leaked.bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    leaked.tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const failed = await leaked.bot.refreshApplications();
+    expect(failed[0]?.text).toContain("couldn't open a sign-in page");
+    expect(failed[0]?.text).not.toContain("hunter2");
+    expect(warnings.join("\n")).toBe("Steel sign-in skipped: session create error.");
+    expect(leaked.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+
+    const dirty = signInBrowser({ liveUrl: "https://viewer.steel.dev/s/live-1?apiKey=steel_test" });
+    const secret = setup({}, { browser: dirty.browser });
+    await saveRichProfile(secret.bot);
+    await secret.bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await secret.bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await secret.bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    secret.tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const hidden = await secret.bot.refreshApplications();
+    expect(hidden[0]?.text).not.toContain("apiKey");
+    expect(hidden[0]?.text).not.toContain("steel_test");
+    expect(hidden[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(secret.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+  });
+
+  it("sends the guided handoff on a login wall when STEEL_API_KEY is empty", async () => {
+    const filler = browserFiller();
+    const browser = new ApplyBrowsers(
+      {
+        startApplication: (input) => filler.browser.startApplication(input),
+        applicationRun: (taskId) => filler.browser.applicationRun(taskId),
+        cancelApplication: (taskId) => filler.browser.cancelApplication(taskId),
+        confirmationImage: async () => null,
+        readPage: async () => null,
+      },
+      null,
+    );
+    const { bot, tinyfish, store } = setup({}, { browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const handed = await bot.refreshApplications();
+    expect(handed[0]?.text).toContain("couldn't open a sign-in page");
+    expect(handed[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(handed[0]?.text).toContain("Name: Ada Lovelace");
+    expect(handed[0]?.text).toContain("2 of 2 left today");
+    expect(filler.tasks).toEqual([]);
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(store.latestByStatus(USER, "running")).toBeNull();
+  });
+
+  it("tells the student Steel was blocked when LinkedIn sign-in hits Cloudflare", async () => {
+    const session = signInBrowser({ open: "null", blockReason: "Cloudflare 403" });
+    const { bot, tinyfish, store } = setup({}, { browser: session.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const handed = await bot.refreshApplications();
+    expect(handed[0]?.text).toContain("Steel was blocked (HTTP 403)");
+    expect(handed[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(handed[0]?.text).not.toContain("cf-browser-verification");
+    expect(handed[0]?.text).not.toContain("Just a moment");
+    expect(handed[0]?.text).toContain("1 of 2 left today");
+    expect(handed[0]?.text).toContain("What I filled:");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(1);
+    expect(store.latestByStatus(USER, "running")).toBeNull();
+  });
+
+  it("keeps a captcha on the old link and does not open a live session", async () => {
+    const session = signInBrowser();
+    const { bot, tinyfish, store } = setup({}, { browser: session.browser });
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "Please solve the captcha", notes: "", screenshot: "" },
+    };
+    const updates = await bot.refreshApplications();
+    expect(session.opened).toEqual([]);
+    expect(updates[0]?.text.toLowerCase()).toContain("captcha");
+    expect(updates[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(updates[0]?.text).not.toContain("Copy these answers");
+    expect(updates[0]?.text).toContain("1 of 2 left today");
+    expect(updates[0]?.text).toContain("What I filled:");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(1);
+    expect(store.latestByStatus(USER, "failed")?.status).toBe("failed");
+  });
+
+  it("opens a live page when the browser filler stops on a login wall", async () => {
+    const session = signInBrowser();
+    const { bot, tinyfish, store } = setup({}, { browser: session.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = { runId: "run-1", status: "FAILED", errorMessage: "Page timed out" };
+    const switched = await bot.refreshApplications();
+    expect(switched[0]?.text.toLowerCase()).toContain("another way");
+    expect(session.started).toEqual(["https://apply.workable.com/j/nurse"]);
+    session.run.current = {
+      runId: "browser-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    const live = await bot.refreshApplications();
+    expect(session.opened).toEqual(["https://apply.workable.com/j/nurse"]);
+    expect(live[0]?.text).toContain("Reply *done*");
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("si:live-1");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+  });
+
+  it("closes the sign-in session on cancel or delete and does not count a try", async () => {
+    const cancelled = signInBrowser();
+    const { bot, tinyfish, store } = setup({}, { browser: cancelled.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    await bot.refreshApplications();
+    const stopped = await bot.handle(message({ id: "x1", text: "cancel" }), BOT);
+    expect(cancelled.closed).toEqual(["live-1"]);
+    expect(stopped[0]?.text).toContain("Cancelled");
+    expect(stopped[0]?.text).toContain("2 of 2 left today");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(store.latestByStatus(USER, "cancelled")).not.toBeNull();
+
+    const erased = signInBrowser();
+    const wipe = setup({}, { browser: erased.browser });
+    await saveRichProfile(wipe.bot);
+    await wipe.bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await wipe.bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await wipe.bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    wipe.tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    await wipe.bot.refreshApplications();
+    const deleted = await wipe.bot.handle(message({ id: "del", text: "!delete confirm" }), BOT);
+    expect(erased.closed).toEqual(["live-1"]);
+    expect(deleted[0]?.text.toLowerCase()).toContain("deleted");
+    expect(wipe.store.getProfile(USER)).toBeNull();
+    expect(wipe.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+  });
+
+  it("does not count a sign-in submit that never reaches a confirmation page", async () => {
+    const session = signInBrowser();
+    session.submitResult.submitted = false;
+    const { bot, tinyfish, store } = setup({}, { browser: session.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: false, confirmation: "", notes: "Login wall", screenshot: "" },
+    };
+    await bot.refreshApplications();
+    session.wall.value = "ready";
+    await bot.handle(message({ id: "d1", text: "done" }), BOT);
+    const finished = await bot.handle(message({ id: "y1", text: "confirm" }), BOT);
+    expect(finished[0]?.text).toContain("https://apply.workable.com/j/nurse");
+    expect(finished[0]?.text).toContain("Nothing was submitted.");
+    expect(finished[0]?.imagePath).toBeUndefined();
+    expect(finished[0]?.text).toContain("2 of 2 left today");
+    expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(session.closed).toEqual(["live-1"]);
+  });
+
+  it("asks for done in the private chat when it arrives in a group", async () => {
+    const session = signInBrowser();
+    const { bot } = setup({}, { browser: session.browser });
+    await saveRichProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
+    const replies = await bot.handle(message({ id: "gdone", text: "!done", chatJid: GROUP, isGroup: true }), BOT);
+    expect(replies.some((reply) => reply.jid === USER && reply.text.toLowerCase().includes("private chat"))).toBe(true);
+    expect(session.submitted).toEqual([]);
+    expect(session.filled).toEqual([]);
   });
 
   it("cancels a Steel submission without asking TinyFish", async () => {
@@ -1121,8 +1617,8 @@ describe("KngfshrBot", () => {
     expect(dm.map((reply) => reply.text).join("\n")).toContain("https://apply.workable.com/j/nurse");
     expect(dm.map((reply) => reply.text).join("\n")).toContain("Reply with a number to apply");
     expect(dm.map((reply) => reply.text).join("\n")).not.toContain("nursing roles");
-    expect(seen[0]?.language).toBe("pcm");
-    expect(seen[0]?.text).toContain("nursing");
+    // The role was read locally, so the search ran without the model improvising around it.
+    expect(seen).toEqual([]);
 
     const quiet = setup();
     const missed = await quiet.bot.handle(message({ id: "d2", text: "how far" }), BOT);
@@ -1139,7 +1635,7 @@ describe("KngfshrBot", () => {
     const hello = await bot.handle(message({ id: "d6", text: "Hello" }), BOT);
     expect(hello[0]?.text).toContain("Hey");
     expect(hello.map((reply) => reply.text).join("\n")).not.toContain("http");
-    expect(seen).toHaveLength(1);
+    expect(seen).toEqual([]);
 
     const moved = await quiet.bot.handle(
       message({ id: "g2", text: "!show my profile", chatJid: GROUP, senderJid: USER, isGroup: true }),
@@ -1292,6 +1788,36 @@ describe("KngfshrBot", () => {
     expect(text).not.toContain("Ward nurse");
   });
 
+  it("reads a chatty frontend ask, drops an old sentence company, and takes yes as remote", async () => {
+    const { bot, store } = setup();
+    const stale = emptyDraft(NOW);
+    stale.company = "I said Bloomberg Go their boards their open";
+    stale.role = "frontend";
+    stale.asked = true;
+    store.saveSearchDraft(USER, stale, NOW);
+
+    const asked = await bot.handle(
+      message({ id: "chatty", text: "i am looking for a frontend developer internship in lagos" }),
+      BOT,
+    );
+    const askedText = asked.map((reply) => reply.text).join("\n");
+    expect(askedText).toContain("a frontend developer internship in lagos");
+    expect(askedText).toContain("Want remote?");
+    expect(askedText).not.toMatch(/i am|Bloomberg|said/i);
+    expect(store.getSearchDraft(USER, NOW)?.company).toBe("");
+
+    const yes = await bot.handle(message({ id: "yes", text: "yes" }), BOT);
+    const yesText = yes.map((reply) => reply.text).join("\n");
+    expect(yesText).not.toContain("Nothing is waiting for confirm");
+    expect(yesText).toContain("a frontend developer internship remote");
+    expect(store.getSearchDraft(USER, NOW)?.remote).toBe(true);
+
+    const again = await bot.handle(message({ id: "new", text: "look for new jobs" }), BOT);
+    const againText = again.map((reply) => reply.text).join("\n");
+    expect(againText).toContain("a frontend developer job");
+    expect(againText).not.toMatch(/at new|i am/i);
+  });
+
   it("asks one question for a vague jobs request and does not list openings", async () => {
     const { bot, tinyfish } = setup();
     const replies = await bot.handle(message({ id: "any", text: "any jobs?" }), BOT);
@@ -1416,7 +1942,7 @@ describe("KngfshrBot", () => {
     expect(repeat).toEqual([]);
     expect(dm[0]?.text).toContain("kngfshr");
     expect(dm[0]?.mentions).toBeUndefined();
-    expect(dm[0]?.quote).toBeUndefined();
+    expect(dm[0]?.quote).toMatchObject({ id: "q4", senderJid: USER });
     expect(order).toEqual([USER]);
     expect(early).toHaveLength(1);
     expect(early[0]?.text).toContain("@15550003333 got you, you're #2 in line");
@@ -1479,7 +2005,7 @@ describe("KngfshrBot", () => {
         chatJid: GROUP,
         senderJid: USER,
         isGroup: true,
-        replyTo: { id: "bot-msg", senderJid: "15550001111@s.whatsapp.net" },
+        replyTo: { id: "bot-msg", senderJid: "15550001111@s.whatsapp.net", text: "" },
       }),
       BOT,
     );
@@ -1494,7 +2020,7 @@ describe("KngfshrBot", () => {
         chatJid: GROUP,
         senderJid: USER,
         isGroup: true,
-        replyTo: { id: "student-msg", senderJid: "15550009999@s.whatsapp.net" },
+        replyTo: { id: "student-msg", senderJid: "15550009999@s.whatsapp.net", text: "" },
       }),
       BOT,
     );
@@ -1511,6 +2037,7 @@ describe("KngfshrBot", () => {
     expect(preview?.text).toContain("- *1. Confirm*");
     expect(preview?.text).toContain("- *2. Cancel*");
     expect(preview?.prompt?.kind).toBe("buttons");
+    expect(preview?.prompt?.allowPoll).toBe(true);
     expect(preview?.prompt?.sections[0]?.choices.map((choice) => choice.id)).toEqual(["confirm", "cancel"]);
 
     const cancelled = await bot.handle(message({ id: "n2", text: "2" }), BOT);
@@ -1524,6 +2051,7 @@ describe("KngfshrBot", () => {
     expect(confirmed[0]?.text).toContain("Submitting");
 
     const kept = await bot.handle(message({ id: "d1", text: "!delete" }), BOT);
+    expect(kept[0]?.prompt?.allowPoll).toBe(false);
     expect(kept[0]?.prompt?.sections[0]?.choices.map((choice) => choice.label)).toEqual(["Yes", "No"]);
     const no = await bot.handle(message({ id: "d2", text: "No" }), BOT);
     expect(no[0]?.text).toContain("Nothing was deleted");
@@ -1536,7 +2064,7 @@ describe("KngfshrBot", () => {
     expect(replies[0]?.prompt?.allowPoll).toBe(true);
     expect(replies[0]?.mentions).toEqual([USER]);
     const internships = await bot.handle(message({ id: "f2", text: "Internships", chatJid: GROUP, senderJid: USER, isGroup: true }), BOT);
-    expect(internships[0]?.text.toLowerCase()).toContain("nothing in the catalog");
+    expect(internships[0]?.text.toLowerCase()).toContain("i couldn't find");
   });
 
   it("opens a job link into an application and asks only for missing fields", async () => {
@@ -2095,7 +2623,7 @@ describe("KngfshrBot", () => {
         chatJid: GROUP,
         senderJid: USER,
         isGroup: true,
-        replyTo: { id: "old-bot", senderJid: lid },
+        replyTo: { id: "old-bot", senderJid: lid, text: "" },
       }),
       withLid,
     );
@@ -2110,7 +2638,7 @@ describe("KngfshrBot", () => {
         chatJid: GROUP,
         senderJid: USER,
         isGroup: true,
-        replyTo: { id: "sent-9", senderJid: "" },
+        replyTo: { id: "sent-9", senderJid: "", text: "" },
       }),
       BOT,
     );
@@ -2259,7 +2787,7 @@ describe("KngfshrBot", () => {
       text: "",
       chatJid: GROUP,
       isGroup: true,
-      replyTo: { id: "bot-msg", senderJid: "15550001111@s.whatsapp.net" },
+      replyTo: { id: "bot-msg", senderJid: "15550001111@s.whatsapp.net", text: "" },
       audio: { mimetype: "audio/ogg; codecs=opus", seconds: 2 },
     }), BOT);
     expect(downloads).toContain("voice-reply");
@@ -2403,8 +2931,9 @@ describe("KngfshrBot", () => {
     };
     const handed = await captcha.bot.refreshApplications();
     expect(handed[0]?.text.toLowerCase()).toContain("captcha");
-    expect(handed[0]?.text).toContain("2 of 2 left today");
-    expect(captcha.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
+    expect(handed[0]?.text).toContain("1 of 2 left today");
+    expect(handed[0]?.text).not.toContain("https://apply.workable.com/j/nurse\nhttps://");
+    expect(captcha.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(1);
 
     const stopped = setup();
     await saveProfile(stopped.bot);
@@ -2541,6 +3070,520 @@ describe("KngfshrBot", () => {
     expect(hired[0]?.stickerPath).toContain("hired.webp");
     const quiet = await bot.handle(message({ id: "iv2", text: "more interview tips" }), BOT);
     expect(quiet[0]?.stickerPath).toBeUndefined();
+  });
+
+  it("applies and expands the quoted list, not the latest one", async () => {
+    const { bot, store, tinyfish } = setup();
+    await saveProfile(bot);
+    const older = store.saveSearch({
+      userJid: USER,
+      role: "nurse",
+      location: "Lagos",
+      query: "older",
+      createdAt: NOW - 1_000,
+      listings: [
+        { title: "Older one", siteName: "A", url: "https://jobs.example/older-1", snippet: "one", summary: "Morning ward" },
+        { title: "Older two", siteName: "A", url: "https://jobs.example/older-2", snippet: "two", summary: "Night ward" },
+      ],
+    });
+    store.saveSearch({
+      userJid: USER,
+      role: "data",
+      location: "Lagos",
+      query: "newer",
+      createdAt: NOW,
+      listings: [
+        { title: "Newer one", siteName: "B", url: "https://jobs.example/newer-1", snippet: "one" },
+        { title: "Newer two", siteName: "B", url: "https://jobs.example/newer-2", snippet: "two" },
+      ],
+    });
+    store.rememberOutbound({
+      messageId: "list-old",
+      chatJid: USER,
+      kind: "results",
+      searchId: older.id,
+      applicationId: "",
+      now: NOW,
+    });
+    const picked = await bot.handle(
+      message({
+        id: "pick-old",
+        text: "2",
+        replyTo: { id: "list-old", senderJid: "", text: "• *1. Older one*\n• *2. Older two*" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.inspected).toEqual(["https://jobs.example/older-2"]);
+    expect(picked[0]?.quote).toMatchObject({ id: "pick-old" });
+
+    tinyfish.inspected.length = 0;
+    const applied = await bot.handle(
+      message({
+        id: "apply-bullet",
+        text: "apply",
+        replyTo: { id: "list-old", senderJid: "", text: "- *2. Older two* — A\nhttps://jobs.example/older-2" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.inspected).toEqual(["https://jobs.example/older-2"]);
+    expect(applied.map((reply) => reply.text).join("\n")).not.toContain("newer-2");
+
+    tinyfish.inspected.length = 0;
+    const details = await bot.handle(
+      message({
+        id: "details-bullet",
+        text: "more details",
+        replyTo: { id: "list-old", senderJid: "", text: "• *2. Older two* — A, Lagos" },
+      }),
+      BOT,
+    );
+    const detailText = details.map((reply) => reply.text).join("\n");
+    expect(tinyfish.inspected).toEqual([]);
+    expect(detailText).toContain("Older two");
+    expect(detailText).toContain("Night ward");
+    expect(detailText).toContain("https://jobs.example/older-2");
+    expect(detailText).toContain("Nothing is submitted until you confirm.");
+    expect(details[0]?.quote).toMatchObject({ id: "details-bullet" });
+  });
+
+  it("confirms the quoted summary and leaves a replaced one alone", async () => {
+    const { bot, store, tinyfish } = setup();
+    await saveProfile(bot);
+    const firstSearch = store.saveSearch({
+      userJid: USER,
+      role: "nurse",
+      location: "Lagos",
+      query: "first",
+      createdAt: NOW - 1_000,
+      listings: [{ title: "First role", siteName: "A", url: "https://jobs.example/first", snippet: "" }],
+    });
+    const secondSearch = store.saveSearch({
+      userJid: USER,
+      role: "data",
+      location: "Lagos",
+      query: "second",
+      createdAt: NOW,
+      listings: [{ title: "Second role", siteName: "B", url: "https://jobs.example/second", snippet: "" }],
+    });
+    const first = store.createPendingApplication({
+      userJid: USER,
+      listingId: firstSearch.listings[0]?.id ?? "",
+      now: NOW,
+      expiresAt: NOW + 60_000,
+    });
+    const second = store.createPendingApplication({
+      userJid: USER,
+      listingId: secondSearch.listings[0]?.id ?? "",
+      now: NOW,
+      expiresAt: NOW + 60_000,
+    });
+    store.rememberOutbound({
+      messageId: "sum-old",
+      chatJid: USER,
+      kind: "summary",
+      searchId: firstSearch.id,
+      applicationId: first.id,
+      now: NOW,
+    });
+    store.rememberOutbound({
+      messageId: "sum-new",
+      chatJid: USER,
+      kind: "summary",
+      searchId: secondSearch.id,
+      applicationId: second.id,
+      now: NOW,
+    });
+    const refused = await bot.handle(
+      message({
+        id: "yes-old",
+        text: "yes",
+        replyTo: { id: "sum-old", senderJid: BOT[0] ?? "", text: "Reply confirm to submit the first role" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.started).toEqual([]);
+    expect(refused.map((reply) => reply.text).join("\n")).toContain("no longer waiting");
+    expect(store.getApplication(second.id)?.status).toBe("awaiting_confirm");
+    expect(refused[0]?.quote).toMatchObject({ id: "yes-old" });
+
+    const accepted = await bot.handle(
+      message({
+        id: "yes-new",
+        text: "yes",
+        replyTo: { id: "sum-new", senderJid: BOT[0] ?? "", text: "Reply confirm to submit the second role" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.started.map((item) => item.url)).toEqual(["https://jobs.example/second"]);
+    expect(accepted.map((reply) => reply.text).join("\n")).toContain("Submitting");
+    expect(accepted[0]?.quote).toMatchObject({ id: "yes-new" });
+  });
+
+  it("accepts a confirm vote from the owner's device and not from someone else", async () => {
+    const { bot, store, tinyfish } = setup();
+    await saveProfile(bot);
+    const search = store.saveSearch({
+      userJid: USER,
+      role: "nurse",
+      location: "Lagos",
+      query: "nurse",
+      createdAt: NOW,
+      listings: [{ title: "Ward nurse", siteName: "A", url: "https://jobs.example/ward", snippet: "" }],
+    });
+    const application = store.createPendingApplication({
+      userJid: USER,
+      listingId: search.listings[0]?.id ?? "",
+      now: NOW,
+      expiresAt: NOW + 60_000,
+    });
+    store.rememberOutbound({
+      messageId: "sum-owner",
+      chatJid: USER,
+      kind: "summary",
+      searchId: search.id,
+      applicationId: application.id,
+      now: NOW,
+    });
+    const group = await bot.handle(
+      message({
+        id: "yes-group",
+        text: "confirm",
+        chatJid: GROUP,
+        senderJid: USER,
+        isGroup: true,
+        replyTo: { id: "sum-owner", senderJid: BOT[0] ?? "", text: "Reply confirm" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.started).toEqual([]);
+    expect(group.map((reply) => reply.text).join("\n")).toMatch(/private chat/i);
+    expect(store.getApplication(application.id)?.status).toBe("awaiting_confirm");
+
+    const stranger = await bot.handle(
+      message({
+        id: "yes-stranger",
+        text: "yes",
+        chatJid: USER,
+        senderJid: "15550003333@s.whatsapp.net",
+        replyTo: { id: "sum-owner", senderJid: BOT[0] ?? "", text: "Reply confirm" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.started).toEqual([]);
+    expect(stranger.map((reply) => reply.text).join("\n")).toContain("isn't yours");
+
+    const device = await bot.handle(
+      message({
+        id: "yes-device",
+        text: "yes",
+        chatJid: USER,
+        senderJid: "15550002222:4@s.whatsapp.net",
+        replyTo: { id: "sum-owner", senderJid: BOT[0] ?? "", text: "Reply confirm" },
+      }),
+      BOT,
+    );
+    expect(tinyfish.started.map((item) => item.url)).toEqual(["https://jobs.example/ward"]);
+    expect(device.map((reply) => reply.text).join("\n")).toContain("Submitting");
+  });
+
+  it("stores a per-chat polls switch and keeps numbers when the bot switch is off", async () => {
+    const { bot, store } = setup();
+    const off = await bot.handle(message({ id: "polls-off", text: "!polls off" }), BOT);
+    expect(off[0]?.text).toMatch(/Reply with a number/);
+    expect(store.chatPollsEnabled(USER)).toBe(false);
+    const on = await bot.handle(message({ id: "polls-on", text: "!polls on" }), BOT);
+    expect(on[0]?.text).toMatch(/still reply with a number/i);
+    expect(store.chatPollsEnabled(USER)).toBe(true);
+
+    const { bot: blocked, store: blockedStore } = setup({ polls: false });
+    const stayed = await blocked.handle(message({ id: "polls-blocked", text: "!polls on" }), BOT);
+    expect(stayed[0]?.text).toMatch(/POLLS is off/);
+    expect(blockedStore.chatPollsEnabled(USER)).toBe(true);
+  });
+
+  it("passes the quoted message to the model and still ignores group chatter", async () => {
+    const batches: ChatWireMessage[][] = [];
+    const guide = new CareerGuide({
+      client: {
+        async complete(input) {
+          batches.push(input.messages);
+          return { content: "That was the nurse list.", toolCalls: [] };
+        },
+      },
+      system: "persona",
+    });
+    const { bot, store } = setup({}, { chat: guide });
+    const saved = store.saveSearch({
+      userJid: USER,
+      role: "nurse",
+      location: "Lagos",
+      query: "nurse",
+      createdAt: NOW,
+      listings: [{ title: "Ward nurse", siteName: "Kuda", url: "https://jobs.example/nurse", snippet: "" }],
+    });
+    store.rememberOutbound({
+      messageId: "list-g",
+      chatJid: GROUP,
+      kind: "results",
+      searchId: saved.id,
+      applicationId: "",
+      now: NOW,
+    });
+    const chatter = await bot.handle(
+      message({ id: "chatter", text: "hello", chatJid: GROUP, senderJid: USER, isGroup: true }),
+      BOT,
+    );
+    expect(chatter).toEqual([]);
+    const addressed = await bot.handle(
+      message({
+        id: "quoted-bot",
+        text: "hello",
+        chatJid: GROUP,
+        senderJid: USER,
+        isGroup: true,
+        replyTo: { id: "list-g", senderJid: "", text: "• *1. Ward nurse*" },
+      }),
+      BOT,
+    );
+    expect(addressed.length).toBeGreaterThan(0);
+    expect(addressed[0]?.quote).toMatchObject({ id: "quoted-bot" });
+
+    await bot.handle(
+      message({
+        id: "ask-quote",
+        text: "what does this mean",
+        replyTo: { id: "bot-1", senderJid: BOT[0] ?? "", text: 'She said "apply"' },
+      }),
+      BOT,
+    );
+    const user = batches.flat().find((item) => item.role === "user");
+    expect(user?.content).toContain(`User is replying to: "She said 'apply'"`);
+    expect(user?.content).toContain("That message is yours.");
+  });
+
+  it("replays a Goldman Sachs search without refusing, widening, or repeating junk", async () => {
+    const calls: string[] = [];
+    const { bot, tinyfish } = setup({}, {
+      chat: {
+        async reply(_userJid, text) {
+          calls.push(text);
+          return {
+            text: "I can't pull a list without a specific function. One moment… Which city?",
+            privateNotes: [],
+            searched: false,
+          };
+        },
+      },
+    });
+    tinyfish.hits = [
+      {
+        title: "Data Analytics Intern - All Locations Dashboard",
+        siteName: "Goldman Sachs",
+        url: "https://ring.com/all-locations",
+        snippet: "Internship. Data analytics. Apply now.",
+      },
+      {
+        title: "Data Analytics Intern Georgia",
+        siteName: "Goldman Sachs",
+        url: "https://georgiawildlife.com/licenses",
+        snippet: "Internship. Data analytics.",
+      },
+      {
+        title: "Data Analytics Intern Pilot",
+        siteName: "Goldman Sachs",
+        url: "https://pilotflyingj.com/locations",
+        snippet: "Internship. Data analytics store locator.",
+      },
+      {
+        title: "Data Analytics Intern",
+        siteName: "Goldman Sachs",
+        url: "https://higher.gs.com/roles/data-analytics-intern",
+        snippet: "Internship. Data analytics. Apply now.",
+      },
+    ];
+    const lines = [
+      "internships at Goldman Sachs",
+      "Any role",
+      "Just pick all that match",
+      "Okay do that",
+      "1",
+      "Search all locations",
+    ];
+    const refusal = /can'?t pull|without a specific function|one moment/i;
+    const seen: string[] = [];
+    let lastReplies: Reply[] = [];
+    for (const [index, text] of lines.entries()) {
+      const replies = await bot.handle(message({ id: `gs-${index}`, text }), BOT);
+      lastReplies = replies;
+      const body = replies.map((reply) => reply.text).join("\n");
+      seen.push(body);
+      expect(body).not.toMatch(refusal);
+      expect(replies.some((reply) => reply.text.trim().startsWith("http"))).toBe(false);
+    }
+    expect(calls).toEqual([]);
+    const menu = seen[3] ?? "";
+    expect(menu).toMatch(/1\.\s*Data analytics/i);
+    const last = tinyfish.searches.at(-1);
+    expect(last?.query).toMatch(/goldman sachs/i);
+    expect(last?.query).toMatch(/data analytics/i);
+    expect(last?.query).not.toMatch(/all locations|any role|\bsearch\b/i);
+    expect(last?.countryCode).toBeUndefined();
+    for (const search of tinyfish.searches) {
+      expect(search.query).not.toMatch(/all locations|any role/i);
+    }
+    const transcript = seen.join("\n");
+    expect(transcript).not.toContain("ring.com");
+    expect(transcript).not.toContain("georgiawildlife.com");
+    expect(transcript).not.toContain("pilotflyingj.com");
+    expect(transcript).not.toContain("Posted: unknown");
+    expect(transcript).not.toContain("default student profile");
+    expect(transcript.match(/Set your level and field/g) ?? []).toHaveLength(1);
+    expect(lastReplies).toHaveLength(1);
+    expect(lastReplies[0]?.text).toContain("https://higher.gs.com/roles/data-analytics-intern");
+    expect(lastReplies[0]?.previewUrl).toBe("https://higher.gs.com/roles/data-analytics-intern");
+    expect(lastReplies[0]?.text).not.toMatch(/(?:^|\n)\s+job(?:\s|·|$)/);
+  });
+
+  it("shows the profile tip once even after the search draft expires", async () => {
+    let now = NOW;
+    const { bot, store } = setup({}, { now: () => now });
+    const first = await bot.handle(message({ id: "tip-1", text: "!jobs nurse in Lagos", timestamp: now }), BOT);
+    expect(first.map((reply) => reply.text).join("\n")).toContain("Set your level and field");
+    now += 7 * 60 * 60 * 1000;
+    const second = await bot.handle(message({ id: "tip-2", text: "!jobs nurse in Lagos", timestamp: now }), BOT);
+    const secondText = second.map((reply) => reply.text).join("\n");
+    expect(secondText).toContain("Ward nurse");
+    expect(secondText).not.toContain("Set your level and field");
+    store.deleteStudent(USER);
+    now += 60_000;
+    const third = await bot.handle(message({ id: "tip-3", text: "!jobs nurse in Lagos", timestamp: now }), BOT);
+    expect(third.map((reply) => reply.text).join("\n")).toContain("Set your level and field");
+  });
+
+  it("sends one deadline card and one office pin, then lists and cancels reminders", async () => {
+    const queries: string[] = [];
+    const { bot, store } = setup({}, {
+      geocode: async (query) => {
+        queries.push(query);
+        if (query.toLowerCase().includes("nowhere")) return null;
+        return { latitude: 6.45, longitude: 3.4, name: "Lagos", address: "Lagos, Nigeria", confidence: 0.7 };
+      },
+    });
+    await saveProfile(bot);
+    const search = store.saveSearch({
+      userJid: USER,
+      role: "nurse",
+      location: "Lagos",
+      query: "deadline",
+      createdAt: NOW,
+      listings: [
+        {
+          title: "Ward nurse",
+          siteName: "Kuda",
+          url: "https://jobs.example/ward",
+          snippet: "Night ward",
+          place: "Lagos, Nigeria",
+          deadline: "2026-11-20",
+          workplace: "on-site",
+        },
+        {
+          title: "Remote nurse",
+          siteName: "Kuda",
+          url: "https://jobs.example/remote",
+          snippet: "Home",
+          place: "Lagos, Nigeria",
+          deadline: "2026-11-20",
+          workplace: "remote",
+        },
+      ],
+    });
+    store.rememberOutbound({
+      messageId: "list-deadline",
+      chatJid: USER,
+      kind: "results",
+      searchId: search.id,
+      applicationId: "",
+      now: NOW,
+    });
+    const details = await bot.handle(
+      message({
+        id: "details-pin",
+        text: "more details",
+        replyTo: { id: "list-deadline", senderJid: "", text: "• *1. Ward nurse* — Kuda, Lagos" },
+      }),
+      BOT,
+    );
+    const card = details.find((reply) => reply.event);
+    expect(card?.text).toContain("day before the deadline");
+    expect(card?.event?.name).toContain("Deadline: Ward nurse");
+    expect(card?.jid).toBe(USER);
+    const pin = details.find((reply) => reply.location);
+    expect(pin?.location).toMatchObject({ latitude: 6.45, longitude: 3.4, name: "Kuda", address: "Lagos, Nigeria" });
+    expect(queries).toEqual(["Lagos, Nigeria"]);
+    expect(details.some((reply) => reply.prompt)).toBe(false);
+
+    const again = await bot.handle(
+      message({
+        id: "details-again",
+        text: "more details",
+        replyTo: { id: "list-deadline", senderJid: "", text: "• *1. Ward nurse* — Kuda, Lagos" },
+      }),
+      BOT,
+    );
+    expect(again.some((reply) => reply.location || reply.event)).toBe(false);
+    expect(queries).toEqual(["Lagos, Nigeria"]);
+
+    const remote = await bot.handle(
+      message({
+        id: "details-remote",
+        text: "more details 2",
+        replyTo: { id: "list-deadline", senderJid: "", text: "• *2. Remote nurse* — Kuda" },
+      }),
+      BOT,
+    );
+    expect(remote.some((reply) => reply.location)).toBe(false);
+    expect(remote.some((reply) => reply.event?.name.includes("Remote nurse"))).toBe(true);
+    expect(queries).toEqual(["Lagos, Nigeria"]);
+
+    const listed = await bot.handle(message({ id: "rem-list", text: "!reminders" }), BOT);
+    expect(listed[0]?.text).toContain("Deadline: Ward nurse");
+    expect(listed[0]?.text).toContain("Deadline: Remote nurse");
+    const off = await bot.handle(message({ id: "rem-off", text: "!reminders off" }), BOT);
+    expect(off[0]?.text).toContain("Cancelled 2");
+    const empty = await bot.handle(message({ id: "rem-empty", text: "!reminders" }), BOT);
+    expect(empty[0]?.text).toContain("No reminders");
+  });
+
+  it("follows up a week after applying and treats a typed number as done", async () => {
+    let now = NOW;
+    const { bot, tinyfish } = setup({}, { now: () => now });
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse in Lagos", timestamp: now }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1", timestamp: now }), BOT);
+    await bot.handle(message({ id: "c1", text: "confirm", timestamp: now }), BOT);
+    tinyfish.snapshot = {
+      runId: "run-1",
+      status: "COMPLETED",
+      result: { submitted: true, confirmation: "Application received", notes: "" },
+    };
+    const done = await bot.refreshApplications();
+    const card = done.find((reply) => reply.event);
+    expect(card?.text).toContain("follow up");
+    expect(card?.event?.name).toContain("Follow up: Ward nurse");
+    expect(done.some((reply) => reply.location)).toBe(false);
+    now = Date.UTC(2023, 10, 22, 10, 0, 0);
+    const fired = await bot.refreshApplications();
+    const nudge = fired.find((reply) => reply.text.includes("week"));
+    expect(nudge?.prompt?.allowPoll).toBe(true);
+    expect(nudge?.prompt?.sections[0]?.choices.map((choice) => choice.id)).toEqual([
+      "reminder done",
+      "remind me later",
+      "reminders off",
+    ]);
+    const tapped = await bot.handle(message({ id: "rem-done", text: "1", timestamp: now }), BOT);
+    expect(tapped[0]?.text).toContain("Marked done");
+    const later = await bot.handle(message({ id: "rem-later", text: "remind me later", timestamp: now }), BOT);
+    expect(later.some((reply) => reply.event?.name.includes("Follow up"))).toBe(true);
   });
 });
 

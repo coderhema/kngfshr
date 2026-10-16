@@ -1,5 +1,6 @@
+import { looksLikeInternship } from "../jobs/constraints.js";
 import { oneLineSummary } from "../sources/posted.js";
-import { countryCodeFor, countryName, EMEA_COUNTRIES, normalizeCountryCode } from "./places.js";
+import { countryCodeFor, countryName, normalizeCountryCode } from "./places.js";
 import type {
   AccessFlag,
   CatalogListing,
@@ -31,7 +32,6 @@ export function toCatalogListing(posting: IngestedPosting, now: number): Catalog
   const finalYearOnly = /final[- ]year|penultimate|graduating student/.test(blob.toLowerCase());
   const senior = isSenior(posting);
   const postgradOnly = requiresPostgrad(`${posting.educationText}\n${posting.description.slice(0, 800)}`);
-  const accessible = isEmeaAccessible({ country, remote, visa, international, hint: posting.audienceHint });
   const deadlineAt = parseDeadline(posting.deadlineText);
   const type = posting.typeHint ?? detectType(posting.title, posting.employmentType, blob);
   const postedAt = finitePosted(posting.postedAt);
@@ -56,7 +56,7 @@ export function toCatalogListing(posting: IngestedPosting, now: number): Catalog
     international,
     educationLevels,
     finalYearOnly,
-    studentEligible: accessible && !senior && !postgradOnly,
+    studentEligible: !senior && !postgradOnly,
     deadlineAt,
     postedAt,
     commitment: commitmentLabel(type, posting.employmentType),
@@ -65,35 +65,6 @@ export function toCatalogListing(posting: IngestedPosting, now: number): Catalog
     active: deadlineAt === null || deadlineAt >= now,
     fetchedAt: now,
   };
-}
-
-export function isEmeaAccessible(input: {
-  country: string;
-  remote: RemoteMode;
-  visa: AccessFlag;
-  international: AccessFlag;
-  hint: IngestedPosting["audienceHint"];
-}): boolean {
-  if (boardIsOpen(input.hint)) return true;
-  if (input.remote === "remote") return true;
-  if (input.visa === "yes" || input.international === "yes") return true;
-  if (input.country && EMEA_COUNTRIES.has(input.country)) return true;
-  return false;
-}
-
-function boardIsOpen(hint: IngestedPosting["audienceHint"]): boolean {
-  switch (hint) {
-    case "nigeria-board":
-    case "africa-opportunity":
-    case "emea-board":
-      return true;
-    case "general":
-      return false;
-    default: {
-      const neverHint: never = hint;
-      return neverHint;
-    }
-  }
 }
 
 function detectRemote(location: string, workplace: string, blob: string): RemoteMode {
@@ -127,35 +98,58 @@ function detectInternational(blob: string, visa: AccessFlag): AccessFlag {
   return "unknown";
 }
 
+const STUDENT_BAND: readonly EducationLevel[] = [
+  "high_school",
+  "diploma",
+  "associate",
+  "ond",
+  "hnd",
+  "bsc",
+  "masters",
+  "bootcamp",
+  "fresh_grad",
+];
+
 function detectEducation(text: string): EducationLevel[] {
   const value = text.toLowerCase();
   const levels = new Set<EducationLevel>();
-  if (/\bond\b|ordinary national diploma|\bnational diploma\b/.test(value)) levels.add("ond");
-  if (/\bhnd\b|higher national diploma/.test(value)) levels.add("hnd");
-  if (/\bbsc\b|\bb\.sc\b|bachelor|undergraduate/.test(value)) levels.add("bsc");
+  if (/\bhigh school\b|\bsecondary school\b|\ba-?levels?\b/.test(value)) levels.add("high_school");
+  if (/\bond\b|\bordinary national diploma\b/.test(value)) levels.add("ond");
+  if (/\bhnd\b|\bhigher national diploma\b/.test(value)) levels.add("hnd");
+  else if (/\bnational diploma\b/.test(value)) levels.add("ond");
+  if (/\bdiploma\b/.test(value) && !/\bnational diploma\b/.test(value)) levels.add("diploma");
+  if (/\bassociate(?:'s)? degree\b/.test(value)) levels.add("associate");
+  if (/\bbsc\b|\bb\.sc\b|\bbachelor/.test(value) || /\bundergraduate\b/.test(value)) levels.add("bsc");
+  if (/\bmaster(?:'s|s)\b|\bmaster of\b|\bm\.?\s?sc\b|\bmba\b/.test(value)) levels.add("masters");
+  if (/\bboot\s?camps?\b/.test(value)) levels.add("bootcamp");
   if (/fresh graduate|recent graduate|graduate (?:programme|program|scheme)|entry[- ]level|nysc|0-2 years/.test(value)) {
     levels.add("fresh_grad");
     levels.add("bsc");
   }
   if (/\bintern/.test(value)) {
-    levels.add("ond");
-    levels.add("hnd");
-    levels.add("bsc");
+    if (levels.size === 0) {
+      for (const level of STUDENT_BAND) levels.add(level);
+    } else {
+      levels.add("ond");
+      levels.add("hnd");
+      levels.add("bsc");
+    }
   }
-  return [...levels];
+  return STUDENT_BAND.filter((level) => levels.has(level));
 }
 
 function requiresPostgrad(text: string): boolean {
   const value = text.toLowerCase();
-  const required = /master'?s degree required|msc required|mba required|phd required|doctorate required/.test(value);
-  const allowsStudentBand = /bachelor|\bbsc\b|\bhnd\b|\bond\b|undergraduate/.test(value);
-  return required && !allowsStudentBand;
+  const doctorate = /phd required|doctorate required/.test(value);
+  if (!doctorate) return false;
+  const allowsStudentBand = /bachelor|\bbsc\b|\bhnd\b|\bond\b|undergraduate|master/.test(value);
+  return !allowsStudentBand;
 }
 
 function isSenior(posting: IngestedPosting): boolean {
   const title = posting.title.toLowerCase();
   const experience = posting.experienceText.toLowerCase();
-  const friendly = /intern|graduate|junior|entry[- ]level|trainee|nysc|siwes/.test(title);
+  const friendly = /intern|graduate|junior|entry[- ]level|trainee|nysc|siwes|summer analyst|early professional/.test(title);
   if (friendly) return false;
   if (/mid-senior|director|principal|head of|\bvp\b|vice president|staff engineer/.test(title)) return true;
   if (/^senior\b|\bsenior\b/.test(title)) return true;
@@ -182,7 +176,8 @@ function finitePosted(value: number | null): number | null {
 
 function detectType(title: string, employment: string, blob: string): OpportunityType {
   const text = `${title}\n${employment}\n${blob.slice(0, 400)}`.toLowerCase();
-  if (/\bintern(?:ship|ships)?\b|\binterns?\b|industrial training|siwes|\bnysc\b|placement year/.test(text)) return "internship";
+  const seniorTitle = /\b(?:senior|director|principal|head of|vice president|\bvp\b)\b/.test(title.toLowerCase());
+  if (looksLikeInternship(text) && !seniorTitle) return "internship";
   if (/fellowship|scholarship|graduate (?:programme|program|scheme)|leadership programme|call for applications/.test(text)) {
     return "opportunity";
   }

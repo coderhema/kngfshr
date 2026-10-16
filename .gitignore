@@ -1,6 +1,12 @@
 node_modules/
+eval-artifacts/
 dist/
-data/
+data/*
+!data/eval/
+data/eval/*
+!data/eval/tuning-queries.json
+!data/eval/heldout-queries.json
+artifacts/
 .env
 auth/
 auth.logout-*/

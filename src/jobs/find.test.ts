@@ -7,7 +7,7 @@ import { RuleRanker } from "../rank/rule-ranker.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
 import type { SearchHit } from "../types.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { FetchedPage, TinyFish } from "../tinyfish/client.js";
 import { dedupeRanked, findRankedListings } from "./find.js";
 
 const NOW = 1_700_000_000_000;
@@ -98,7 +98,7 @@ describe("dedupeRanked", () => {
     ]);
   });
 
-  it("sorts a fresher posting ahead of an equal score and keeps a higher score first", () => {
+  it("sorts the newest posting first, then the higher score", () => {
     const older = toCatalogListing(
       posting({
         sourceId: "workable:kuda",
@@ -151,8 +151,8 @@ describe("dedupeRanked", () => {
       NOW,
     );
     expect(dedupeRanked([hit(newer, 10), hit(stronger, 40)], NOW).map((item) => item.listing.externalId)).toEqual([
-      "strong",
       "new",
+      "strong",
     ]);
   });
 
@@ -210,7 +210,7 @@ describe("findRankedListings", () => {
       student: signalsFromProfile(null),
       now: NOW,
     });
-    expect(searches).toHaveLength(1);
+    expect(searches.length).toBeGreaterThan(1);
     expect(found.catalogEmpty).toBe(false);
     expect(found.ranked.map((item) => item.listing.url)).toEqual(["https://boards.greenhouse.io/acme/jobs/9"]);
     expect(found.ranked[0]?.listing.remote).toBe("remote");
@@ -309,13 +309,89 @@ describe("findRankedListings", () => {
       student: signalsFromProfile(null),
       now: NOW,
     });
-    expect(searches).toHaveLength(1);
+    expect(searches.length).toBeGreaterThan(1);
     expect(found.ranked.map((item) => item.listing.url)).toEqual(["https://boards.greenhouse.io/acme/jobs/react"]);
     expect(found.ranked[0]?.listing.city.toLowerCase()).toContain("lagos");
     expect(found.ranked[0]?.listing.remote).not.toBe("remote");
     store.close();
   });
+
+  it("reads a live posting with Fetch and does not start an agent run", async () => {
+    const store = Store.open(":memory:");
+    const order: string[] = [];
+    const linkedIn = "https://www.linkedin.com/jobs/view/react-developer-123?utm_source=wa&fbclid=abc";
+    const tinyfish = fakeTinyfish([
+      {
+        title: "React developer",
+        siteName: "Acme",
+        url: linkedIn,
+        snippet: "Frontend React role in Lagos",
+      },
+    ]);
+    tinyfish.readPosting = async (url) => {
+      order.push(`fetch:${url}`);
+      return fetchedLive(url);
+    };
+    const inspect = tinyfish.inspectJob.bind(tinyfish);
+    tinyfish.inspectJob = async (url) => {
+      order.push(`agent:${url}`);
+      return inspect(url);
+    };
+    const found = await findRankedListings({
+      store,
+      ranker: new RuleRanker(),
+      tinyfish,
+      query: { role: "frontend", location: "Lagos", type: null, country: "NG", level: null, remoteOnly: false, company: "", programme: null },
+      student: signalsFromProfile(null),
+      now: NOW,
+    });
+    expect(order).toEqual([`fetch:${linkedIn}`]);
+    expect(found.ranked.map((item) => item.listing.url)).toEqual(["https://boards.greenhouse.io/acme/jobs/react"]);
+    store.close();
+  });
+
+  it("still fetches a LinkedIn posting when the site name is LinkedIn", async () => {
+    const store = Store.open(":memory:");
+    const linkedIn = "https://www.linkedin.com/jobs/view/react-developer-123";
+    const reads: string[] = [];
+    const tinyfish = fakeTinyfish([
+      {
+        title: "React developer",
+        siteName: "LinkedIn",
+        url: linkedIn,
+        snippet: "Frontend React role in Lagos",
+      },
+    ]);
+    tinyfish.readPosting = async (url) => {
+      reads.push(url);
+      return fetchedLive(url);
+    };
+    const found = await findRankedListings({
+      store,
+      ranker: new RuleRanker(),
+      tinyfish,
+      query: { role: "frontend", location: "Lagos", type: null, country: "NG", level: null, remoteOnly: false, company: "", programme: null },
+      student: signalsFromProfile(null),
+      now: NOW,
+    });
+    expect(reads).toEqual([linkedIn]);
+    expect(found.ranked.map((item) => item.listing.url)).toEqual(["https://boards.greenhouse.io/acme/jobs/react"]);
+    store.close();
+  });
 });
+
+function fetchedLive(url: string): FetchedPage {
+  return {
+    url,
+    finalUrl: url,
+    title: "React developer",
+    description: "Frontend React role in Lagos for students.",
+    text: "# React developer\n\nFrontend React role in Lagos. Open to students who know JavaScript.",
+    publishedDate: "",
+    links: ["https://boards.greenhouse.io/acme/jobs/react"],
+    iframeLinks: [],
+  };
+}
 
 function fakeTinyfish(hits: SearchHit[], searches: string[] = []): TinyFish {
   return {

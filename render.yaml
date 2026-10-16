@@ -50,6 +50,10 @@ services:
         sync: false
       - key: CEREBRAS_API_KEY
         sync: false
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: NVIDIA_MODEL
+        sync: false
       - key: JEV_API_KEY
         sync: false
       - key: OPENROUTER_API_KEY
@@ -60,3 +64,19 @@ services:
         sync: false
       - key: DASHBOARD_TOKEN
         generateValue: true
+  # Search eval only. This cron does not start the bot, so it does not open a second WhatsApp session.
+  - type: cron
+    name: kngfshr-harness-nightly
+    runtime: node
+    schedule: "0 6 * * *"
+    buildCommand: npm ci && npm run build
+    startCommand: npm run harness:nightly
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: CEREBRAS_MODEL
+        value: qwen-3.8-27b
+      - key: CEREBRAS_API_KEY
+        sync: false
+      - key: TINYFISH_API_KEY
+        sync: false

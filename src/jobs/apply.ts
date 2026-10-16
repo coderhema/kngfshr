@@ -3,21 +3,60 @@ import type { CvDelivery } from "../cv/files.js";
 import { educationLabel } from "../opportunities/student.js";
 import type { ApplicationRecord, ApplicationStatus, Profile, RunSnapshot } from "../types.js";
 
+export interface ScreeningAsk {
+  label: string;
+  options: string[];
+}
+
 export interface ApplicationResult {
   submitted?: boolean;
   confirmation: string;
   notes: string;
   screenshot: string;
+  blocker?: "none" | "login" | "captcha" | "account" | "closed";
+  /** The form is filled and the submit click is waiting. */
+  ready?: boolean;
+  /** Named step when the run stopped. */
+  step?: string;
+  asks?: ScreeningAsk[];
+  /** Labels and values the filler wrote before it stopped. */
+  fields?: Array<{ label: string; value: string }>;
 }
 
 export type RunOutcome =
   | { kind: "pending" }
+  | { kind: "ready"; summary: string }
+  | { kind: "ask"; label: string; options: string[] }
+  | { kind: "needs"; labels: string[]; summary: string }
   | { kind: "done"; status: Extract<ApplicationStatus, "submitted" | "failed" | "cancelled">; summary: string };
+
+const STEP_NAMES: Record<string, string> = {
+  open_page: "Opening the apply page",
+  click_apply: "Clicking Apply",
+  fill_fields: "Filling the form",
+  upload_cv: "Uploading the CV",
+  screening: "A screening question",
+  sign_in: "Sign-in",
+  submit: "Submitting",
+  confirm: "The confirm step",
+  captcha: "The captcha check",
+};
+
+/** Names the step that failed and tells the student they can retry it. */
+export function stepFailureText(step: string, detail: string): string {
+  const name = STEP_NAMES[step] ?? "That step";
+  const body = detail.trim();
+  return body ? `${name} failed. ${body} Reply retry to try that step again.` : `${name} failed. Reply retry to try that step again.`;
+}
 
 export function applicationGoal(
   profile: Profile,
   job: { title: string; url: string },
-  delivery: CvDelivery | null = profile.cvUrl ? { mode: "link", url: profile.cvUrl } : null,
+  delivery: CvDelivery | null = profile.cvUrl
+    ? { mode: "link", url: profile.cvUrl }
+    : profile.cvToken
+      ? { mode: "local" }
+      : null,
   extras: Readonly<Record<string, string>> = {},
   options: { uploadField?: boolean } = {},
 ): string {
@@ -47,12 +86,24 @@ export function applicationGoal(
     cvInstructions(delivery, options.uploadField === true),
     "",
     "Steps:",
-    "1. If this is a listing, open the application form (Apply or the equivalent).",
-    "2. Fill required fields from the details above.",
-    "3. Do not invent a work history, a password, or a file. Do not create an account. If the form needs a login, a captcha, or a new account, stop and say so.",
-    "4. Otherwise submit the form and read the confirmation on the next page. Include a screenshot URL when the run provides one.",
+    "1. Wait for the page to fully load. Close any cookie or consent banner.",
+    "2. If this is a listing, click the Apply button once to open the application form. If the form opens in a frame or a new step, continue there.",
+    "3. Fill the required fields from the details above. Optional fields stay empty unless a detail above answers them.",
+    "4. If the form has several pages, click Next or Continue after each page and keep going until the final Submit button.",
+    "5. Click Submit once, then wait for the confirmation page to load.",
+    "6. Note the confirmation message and any reference number shown. You will need them for the answer.",
     "",
-    "Return JSON with submitted (boolean), confirmation (string), notes (string), and screenshot (string, empty if none).",
+    "Rules:",
+    "- Do not invent a work history, an answer, a password, or a file.",
+    "- Do not create an account, log in, or sign up for job alerts or newsletters.",
+    "- Ashby, Greenhouse, and Lever do not need an account. A header Sign in link is not a login wall.",
+    "- A reCAPTCHA script or badge is not a blocker. Fill the form first. Set blocker to captcha only when a challenge blocks confirm or submit.",
+    '- If the form needs a login, a CAPTCHA challenge, or a new account, stop without submitting and set blocker to "login", "captcha", or "account".',
+    '- If the page says the role is closed or no longer accepting applications, stop and set blocker to "closed".',
+    "- If required questions cannot be answered from the details above, stop without submitting. Put each missing label in asks. Do not explain your reasoning, and do not write 'Per the task instructions'.",
+    "",
+    'Return JSON like {"submitted": true, "confirmation": "Thank you for applying. Reference APP-1234.", "notes": "", "screenshot": "", "blocker": "none"}.',
+    'submitted is false whenever you stopped before a confirmation page appeared. screenshot is an empty string unless the run gives a URL.',
   ]
     .filter((line) => line !== "")
     .join("\n");
@@ -81,9 +132,10 @@ function cvInstructions(delivery: CvDelivery | null, uploadField: boolean): stri
       ].join("\n");
     case "local":
       return [
-        "The student has a CV saved on the bot, but it is not reachable from the internet.",
-        "Do not invent a file or a URL.",
-        "If the site requires a resume upload or a CV link, stop without submitting.",
+        "The student's CV file is saved and is attached to this fill as a file upload.",
+        "Upload that file to the resume or CV file input.",
+        "Do not say that no CV file or link is available.",
+        "If you cannot attach the file, keep filling the other fields and add CV to asks.",
       ].join("\n");
     default: {
       const neverDelivery: never = delivery;
@@ -99,8 +151,20 @@ export const APPLICATION_OUTPUT_SCHEMA = {
     confirmation: { type: "string" },
     notes: { type: "string" },
     screenshot: { type: "string" },
+    blocker: { type: "string", enum: ["none", "login", "captcha", "account", "closed"] },
+    asks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          label: { type: "string" },
+          options: { type: "array", items: { type: "string" } },
+        },
+        required: ["label"],
+      },
+    },
   },
-  required: ["submitted", "confirmation", "notes", "screenshot"],
+  required: ["submitted", "confirmation", "notes", "screenshot", "blocker"],
 } as const;
 
 export function interpretRun(snapshot: RunSnapshot): RunOutcome {
@@ -110,12 +174,16 @@ export function interpretRun(snapshot: RunSnapshot): RunOutcome {
       return { kind: "pending" };
     case "CANCELLED":
       return { kind: "done", status: "cancelled", summary: "Cancelled before it finished." };
-    case "FAILED":
+    case "FAILED": {
+      const raw = snapshot.errorMessage || "The application run failed.";
+      const labels = missingAnswerLabels(raw);
+      if (labels.length > 0) return { kind: "needs", labels, summary: missingFieldsLine(labels) };
       return {
         kind: "done",
         status: "failed",
-        summary: snapshot.errorMessage || "The application run failed.",
+        summary: studentStopText(raw),
       };
+    }
     case "COMPLETED":
       return interpretCompleted(snapshot.result);
     default:
@@ -138,11 +206,22 @@ export function formatRunOutcome(application: Pick<ApplicationRecord, "title">, 
 
 function interpretCompleted(result: unknown): RunOutcome {
   const parsed = readApplicationResult(result);
+  if (parsed.submitted === false && parsed.ready === true) {
+    return { kind: "ready", summary: parsed.confirmation || "Filled. Waiting for confirm." };
+  }
+  const ask = parsed.asks?.[0];
+  if (parsed.submitted !== true && ask) {
+    return { kind: "ask", label: ask.label, options: ask.options };
+  }
   if (parsed.submitted === false) {
+    const raw = parsed.confirmation || parsed.notes || "The site did not accept the application.";
+    const labels = applyBlocker(parsed) ? [] : missingAnswerLabels(raw);
+    if (labels.length > 0) return { kind: "needs", labels, summary: missingFieldsLine(labels) };
+    const detail = studentStopText(raw);
     return {
       kind: "done",
       status: "failed",
-      summary: parsed.confirmation || parsed.notes || "The site did not accept the application.",
+      summary: parsed.step ? stepFailureText(parsed.step, detail) : detail,
     };
   }
   if (parsed.submitted === true) {
@@ -164,11 +243,81 @@ function interpretCompleted(result: unknown): RunOutcome {
 
 /** A finished filler stopped because the site wants a login, a captcha, or a new account. */
 export function applyBlocker(result: ApplicationResult): "login" | "captcha" | "account" | null {
+  switch (result.blocker) {
+    case "login":
+    case "captcha":
+    case "account":
+      return result.blocker;
+    case "closed":
+    case "none":
+    case undefined:
+      break;
+    default:
+      return assertNever(result.blocker);
+  }
   const text = `${result.confirmation}\n${result.notes}`.toLowerCase();
   if (/\bcaptcha\b/.test(text)) return "captcha";
   if (/\b(create an account|account creation|sign up|register an account)\b/.test(text)) return "account";
   if (/\b(log ?in|sign ?in)\b/.test(text)) return "login";
   return null;
+}
+
+/** Ashby, Greenhouse, and Lever application pages do not need a student sign-in. */
+export function skipsSignIn(url: string): boolean {
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return false;
+  }
+  return (
+    host === "jobs.ashbyhq.com" ||
+    host.endsWith(".ashbyhq.com") ||
+    host === "greenhouse.io" ||
+    host.endsWith(".greenhouse.io") ||
+    host === "lever.co" ||
+    host.endsWith(".lever.co")
+  );
+}
+
+const INTERNAL_REASONING = /per the task|task instructions|do not invent|no cv file or link|not reachable from the internet/i;
+
+const MISSING_LABELS: Array<[RegExp, string]> = [
+  [/\bphones?\b/i, "Phone"],
+  [/\baddress\b/i, "Address"],
+  [/\bsalary\b/i, "Salary"],
+  [/\bnotice period\b/i, "Notice period"],
+  [/\b(cv|resume)\b/i, "CV"],
+];
+
+/** Labels a filler said it could not answer. Empty when the text is not about missing fields. */
+export function missingAnswerLabels(text: string): string[] {
+  const internal = INTERNAL_REASONING.test(text);
+  if (!internal && !/\b(missing|still need|cannot be answered|isn't in the profile|is not in the profile)\b/i.test(text)) return [];
+  const labels: string[] = [];
+  for (const [pattern, label] of MISSING_LABELS) {
+    if (pattern.test(text)) labels.push(label);
+  }
+  for (const match of text.matchAll(/\b(?:asked for|requires|required)\s+([A-Za-z][^,.;\n]{1,40})/gi)) {
+    const label = (match[1] ?? "").replace(/^(?:a|an|the)\s+/i, "").replace(/\b(field|question|input)\b/gi, "").trim();
+    if (label.length < 2 || label.length > 40) continue;
+    if (labels.some((item) => item.toLowerCase() === label.toLowerCase())) continue;
+    if (MISSING_LABELS.some(([pattern]) => pattern.test(label))) continue;
+    labels.push(label);
+  }
+  return labels;
+}
+
+/** Student-facing stop text. Internal filler reasoning becomes a short field list. */
+export function studentStopText(text: string): string {
+  const labels = missingAnswerLabels(text);
+  if (labels.length > 0) return missingFieldsLine(labels);
+  if (INTERNAL_REASONING.test(text)) return "I still need a few answers before I can fill this form.";
+  return text.trim();
+}
+
+export function missingFieldsLine(labels: readonly string[]): string {
+  return [`I still need answers for:`, ...labels.map((label) => `- ${label}`)].join("\n");
 }
 
 export function blockerSentence(kind: "login" | "captcha" | "account"): string {
@@ -199,7 +348,63 @@ export function readApplicationResult(result: unknown): ApplicationResult {
         ? source.screenshot_url
         : "";
   const submitted = typeof source.submitted === "boolean" ? source.submitted : undefined;
-  return submitted === undefined ? { confirmation, notes, screenshot } : { submitted, confirmation, notes, screenshot };
+  const blocker = readBlocker(source.blocker);
+  const ready = source.ready === true ? true : undefined;
+  const step = typeof source.step === "string" && source.step.trim() ? source.step.trim() : undefined;
+  const asks = readAsks(source.asks);
+  const fields = readFilled(source.fields);
+  const base: ApplicationResult = {
+    confirmation,
+    notes,
+    screenshot,
+    ...(blocker ? { blocker } : {}),
+    ...(ready ? { ready } : {}),
+    ...(step ? { step } : {}),
+    ...(asks.length > 0 ? { asks } : {}),
+    ...(fields.length > 0 ? { fields } : {}),
+  };
+  return submitted === undefined ? base : { submitted, ...base };
+}
+
+function readFilled(value: unknown): Array<{ label: string; value: string }> {
+  if (!Array.isArray(value)) return [];
+  const fields: Array<{ label: string; value: string }> = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record || typeof record.label !== "string" || typeof record.value !== "string") continue;
+    const label = record.label.trim();
+    const filled = record.value.trim();
+    if (!label || !filled) continue;
+    fields.push({ label, value: filled });
+  }
+  return fields;
+}
+
+function readAsks(value: unknown): ScreeningAsk[] {
+  if (!Array.isArray(value)) return [];
+  const asks: ScreeningAsk[] = [];
+  for (const item of value) {
+    const record = asRecord(item);
+    if (!record || typeof record.label !== "string" || !record.label.trim()) continue;
+    const options = Array.isArray(record.options)
+      ? record.options.filter((option): option is string => typeof option === "string" && option.trim().length > 0).map((option) => option.trim()).slice(0, 12)
+      : [];
+    asks.push({ label: record.label.trim(), options });
+  }
+  return asks;
+}
+
+function readBlocker(value: unknown): ApplicationResult["blocker"] {
+  switch (value) {
+    case "none":
+    case "login":
+    case "captcha":
+    case "account":
+    case "closed":
+      return value;
+    default:
+      return undefined;
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
