@@ -8,7 +8,7 @@ const PURPOSE =
 export class HttpSourceClient implements SourceClient {
   private readonly fetchImpl: typeof fetch;
 
-  constructor(private readonly options: { tinyfish: TinyFish; fetchImpl?: typeof fetch }) {
+  constructor(private readonly options: { tinyfish?: TinyFish; fetchImpl?: typeof fetch }) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
@@ -31,14 +31,17 @@ export class HttpSourceClient implements SourceClient {
   }
 
   fetchPage(url: string): Promise<string> {
+    if (!this.options.tinyfish) throw new Error("TinyFish is off for background refresh");
     return this.options.tinyfish.fetchPage(url);
   }
 
   scrapeListings(url: string): Promise<string> {
+    if (!this.options.tinyfish) throw new Error("TinyFish is off for background refresh");
     return this.options.tinyfish.scrapeListings(url);
   }
 
   searchWeb(query: string, countryCode?: string): Promise<SearchHit[]> {
+    if (!this.options.tinyfish) throw new Error("TinyFish is off for background refresh");
     return this.options.tinyfish.search({
       query: query.slice(0, 2000),
       purpose: PURPOSE,

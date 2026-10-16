@@ -185,7 +185,7 @@ async function main(): Promise<void> {
   };
   const refresher = new CatalogRefresher({
     store,
-    client: new HttpSourceClient({ tinyfish }),
+    client: new HttpSourceClient(process.env.BACKGROUND_TINYFISH === "on" ? { tinyfish } : {}),
     sources,
     log,
     clock: { now: () => Date.now() },
@@ -205,7 +205,7 @@ async function main(): Promise<void> {
   refreshTimer = config.refreshMs > 0 ? setInterval(runRefresh, config.refreshMs) : undefined;
   slowRefresh = startMetaCacheRefresh({
     file: metaCacheFile(config.dataDir),
-    scrape: config.tinyFishApiKey ? (url) => tinyfish.scrapeMetaJobs(url) : null,
+    scrape: config.tinyFishApiKey && process.env.BACKGROUND_TINYFISH === "on" ? (url) => tinyfish.scrapeMetaJobs(url) : null,
     log,
   });
 
