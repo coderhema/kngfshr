@@ -1,4 +1,5 @@
 import { assertNever } from "../assert-never.js";
+import type { FillFirst } from "../store.js";
 import type { BrowserApplyClient } from "./apply-browsers.js";
 import type { ProxyCountry } from "../config.js";
 import { cvDelivery, type CvVault } from "../cv/files.js";
@@ -48,11 +49,13 @@ export async function beginQueuedApplication(input: {
   profile: Profile;
   extras?: Readonly<Record<string, string>>;
   uploadField?: boolean;
+  /** Fill without submitting and wait for the student's ok on a screenshot. */
+  fillFirst?: FillFirst;
   vault?: CvVault | null;
   tinyfish: TinyFish | null;
   browser: BrowserApplyClient | null;
 }): Promise<ApplyStart> {
-  const active = input.store.activeApply(input.application.userJid);
+  const active = input.store.activeApply(input.application.userJid, input.now);
   if (active && active.applicationId !== input.application.id) {
     input.store.markApplication(input.application.id, "cancelled", "One application at a time.", input.now);
     const current = input.store.getApplication(active.applicationId);
@@ -76,6 +79,7 @@ export async function beginQueuedApplication(input: {
     input.now,
     input.extras ?? {},
     Boolean(input.uploadField),
+    input.fillFirst ?? "off",
   );
   input.store.markApplication(input.application.id, "running", "Queued.", input.now);
   const started = await pumpApplyQueue(input);
@@ -114,10 +118,14 @@ export async function pumpApplyQueue(input: {
     const delivery = cvDelivery(profile, input.settings.publicBase);
     const localCv = delivery?.mode === "local" && Boolean(profile.cvToken && input.vault?.bytesFor(profile.cvToken));
     const run = await startFill({
-      providers: orderedProviders(input.store, input.now, available, input.browser, {
-        url: application.url,
-        localCv,
-      }),
+      // A fill-first run must never reach a filler that submits on its own.
+      providers:
+        ticket && ticket.fillFirst !== "off"
+          ? holdingProviders(available, input.browser)
+          : orderedProviders(input.store, input.now, available, input.browser, {
+              url: application.url,
+              localCv,
+            }),
       application,
       profile,
       extras: ticket?.extras ?? {},
@@ -172,6 +180,8 @@ export async function switchApplyProvider(input: {
 }): Promise<{ runId: string; provider: ApplyProviderName } | null> {
   const ticket = input.store.applyTicket(input.application.id);
   if (!ticket || ticket.fallbackUsed) return null;
+  // The TinyFish agent submits by itself, so it is never the backup for a fill-first run.
+  if (ticket.fillFirst !== "off") return null;
   const current: ApplyProviderName = ticket.provider === "browser" || isBrowserRun(input.store.getApplication(input.application.id)?.runId) ? "browser" : "tinyfish";
   const next = fallbackProvider(current, availableProviders(input.tinyfish, input.browser));
   if (!next) return null;
@@ -311,6 +321,16 @@ function orderedProviders(
   if (!primary) return [];
   const next = fallbackProvider(primary, available);
   return next ? [primary, next] : [primary];
+}
+
+/** Fillers that stop before submit, for fill-first runs. */
+function holdingProviders(available: readonly ApplyProviderName[], browser: BrowserApplyClient | null): ApplyProviderName[] {
+  return available.includes("browser") && browser?.holdsBeforeSubmit?.() === true ? ["browser"] : [];
+}
+
+/** True when this deployment can fill a form and hold it for a screenshot check. */
+export function canFillFirst(tinyfish: TinyFish | null, browser: BrowserApplyClient | null): boolean {
+  return holdingProviders(availableProviders(tinyfish, browser), browser).length > 0;
 }
 
 function availableProviders(tinyfish: TinyFish | null, browser: BrowserApplyClient | null): ApplyProviderName[] {

@@ -33,6 +33,19 @@ import type {
 } from "./types.js";
 
 /** Saved searches and chat filters belong to one JID and are ignored after this. */
+/**
+ * Fill-first applications: "await" fills the form and waits for the student's ok on a
+ * screenshot; "approved" means the student already said yes, so a re-fill submits.
+ */
+export type FillFirst = "off" | "await" | "approved";
+const FILL_FIRST_CODE: Record<FillFirst, number> = { off: 0, await: 1, approved: 2 };
+function fillFirstFrom(value: unknown): FillFirst {
+  const code = Number(value ?? 0);
+  return code === 1 ? "await" : code === 2 ? "approved" : "off";
+}
+
+/** A running application with no update for this long no longer holds the one-at-a-time slot. */
+const STALE_APPLY_LOCK_MS = 3 * 60 * 60 * 1000;
 const SAVED_STATE_TTL_MS = 6 * 60 * 60 * 1000;
 /** Sent list and summary ids stay lookupable for a week. */
 const OUTBOUND_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -672,14 +685,15 @@ export class Store {
     now: number,
     extras: Readonly<Record<string, string>> = {},
     uploadField = false,
+    fillFirst: FillFirst = "off",
   ): void {
     this.db
       .prepare(
-        `INSERT INTO apply_queue (application_id, user_jid, enqueued_at, started_at, provider, fallback_used, extras_json, upload_cv)
-         VALUES (?, ?, ?, NULL, '', 0, ?, ?)
+        `INSERT INTO apply_queue (application_id, user_jid, enqueued_at, started_at, provider, fallback_used, extras_json, upload_cv, fill_first)
+         VALUES (?, ?, ?, NULL, '', 0, ?, ?, ?)
          ON CONFLICT(application_id) DO NOTHING`,
       )
-      .run(applicationId, userJid, now, JSON.stringify(extras), uploadField ? 1 : 0);
+      .run(applicationId, userJid, now, JSON.stringify(extras), uploadField ? 1 : 0, FILL_FIRST_CODE[fillFirst]);
   }
 
   noteApplyUse(userJid: string, applicationId: string, now: number): void {
@@ -708,10 +722,28 @@ export class Store {
     return row ? integer(row, "total") : 0;
   }
 
-  activeApply(userJid: string): { applicationId: string } | null {
-    const row = this.db.prepare("SELECT application_id FROM apply_queue WHERE user_jid = ? LIMIT 1").get(userJid);
-    if (!row) return null;
-    return { applicationId: text(row, "application_id") };
+  /**
+   * The student's one live apply slot. A queue row whose application already ended
+   * (cancelled, failed, submitted, or gone) is a stale lock: drop it instead of blocking.
+   */
+  activeApply(userJid: string, now: number = Date.now()): { applicationId: string } | null {
+    const rows = this.db
+      .prepare(
+        `SELECT q.application_id AS application_id, a.status AS status, a.updated_at AS updated_at
+         FROM apply_queue q LEFT JOIN applications a ON a.id = q.application_id
+         WHERE q.user_jid = ? ORDER BY q.enqueued_at ASC`,
+      )
+      .all(userJid) as Array<Record<string, SQLOutputValue>>;
+    for (const row of rows) {
+      const id = text(row, "application_id");
+      const status = row.status === null || row.status === undefined ? "" : String(row.status);
+      const updatedAt = typeof row.updated_at === "number" ? row.updated_at : Number(row.updated_at ?? 0);
+      const live = status === "running" || status === "awaiting_confirm";
+      if (live && now - updatedAt < STALE_APPLY_LOCK_MS) return { applicationId: id };
+      if (live) this.markApplication(id, "failed", "Stopped: no progress for hours.", now);
+      this.finishApply(id);
+    }
+    return null;
   }
 
   applyTicket(applicationId: string): {
@@ -722,6 +754,7 @@ export class Store {
     fallbackUsed: boolean;
     extras: Record<string, string>;
     uploadField: boolean;
+    fillFirst: FillFirst;
   } | null {
     const row = this.db.prepare("SELECT * FROM apply_queue WHERE application_id = ?").get(applicationId);
     if (!row) return null;
@@ -734,6 +767,7 @@ export class Store {
       fallbackUsed: integer(row, "fallback_used") === 1,
       extras: parseStringMap(text(row, "extras_json")),
       uploadField: integer(row, "upload_cv") === 1,
+      fillFirst: fillFirstFrom(row.fill_first),
     };
   }
 
@@ -763,6 +797,10 @@ export class Store {
     this.db
       .prepare("UPDATE apply_queue SET started_at = ?, provider = ?, fallback_used = ? WHERE application_id = ?")
       .run(now, provider, fallbackUsed ? 1 : 0, applicationId);
+  }
+
+  setFillFirst(applicationId: string, fillFirst: FillFirst): void {
+    this.db.prepare("UPDATE apply_queue SET fill_first = ? WHERE application_id = ?").run(FILL_FIRST_CODE[fillFirst], applicationId);
   }
 
   finishApply(applicationId: string): void {
@@ -1936,6 +1974,7 @@ function positiveTime(value: number | null): number | null {
 
 function migrateApplyQueue(db: DatabaseSync): void {
   addColumn(db, "apply_queue", "extras_json", "TEXT NOT NULL DEFAULT '{}'");
+  addColumn(db, "apply_queue", "fill_first", "INTEGER NOT NULL DEFAULT 0");
   addColumn(db, "apply_queue", "upload_cv", "INTEGER NOT NULL DEFAULT 0");
 }
 

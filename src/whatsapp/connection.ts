@@ -33,6 +33,9 @@ import { nextReconnectDelay, shouldReconnect, statusCodeFrom } from "./reconnect
  */
 const PAIRING_SETTLE_MS = 2_000;
 
+/** Inbound older than this at delivery is a reconnect replay, not a new message. */
+export const STALE_INBOUND_MS = 10 * 60_000;
+
 /**
  * WhatsApp answers companion_hello with rate-overlimit after too many codes.
  * Every new request extends the block, so wait before asking again.
@@ -470,6 +473,12 @@ async function bindSocket(
         }
         const inbound = normalizeMessage(raw, deps.now());
         if (!inbound) continue;
+        // After a relink WhatsApp can hand over old messages again. Acting on them replays
+        // finished confirms and stale prompts, so anything this old is ignored.
+        if (inbound.timestamp > 0 && deps.now() - inbound.timestamp > STALE_INBOUND_MS) {
+          deps.onLog("info", "Skipped an old message delivered after reconnect.");
+          continue;
+        }
         acceptInbound(inbound, raw);
       }
     });

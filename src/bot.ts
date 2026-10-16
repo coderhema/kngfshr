@@ -4,7 +4,7 @@ import { isSkipAnswer, type AnswerReader } from "./jobs/missing-answers.js";
 import { assertNever } from "./assert-never.js";
 import { announcementAudience, announcementBody, announceGapMs, latestAnnouncement } from "./announce/changelog.js";
 import { draftIsEmpty, mergeProfile, rememberFields } from "./commands/profile.js";
-import { activatedText, commandFingerprint, decideInbound, parseCommand, parseProfileFields, type Command, type JobsCommand } from "./commands/parse.js";
+import { activatedText, commandFingerprint, decideInbound, isApproval, isExplicitCancel, isExplicitConfirm, parseCommand, parseFieldEdit, parseProfileFields, type Command, type JobsCommand } from "./commands/parse.js";
 import type { ChatReply, ChatTurn } from "./chat/converse.js";
 import { explicitSubmit, hasSearchIntent, isGreeting, isSensitiveIntent, isVagueOpportunityAsk, routeWithRules, type IntentRoute } from "./chat/intent.js";
 import { announcesSearch, asksForSlot, planTurn, planUnderstood, type TurnFacts } from "./chat/turn.js";
@@ -35,7 +35,7 @@ import { isDecisionAuthError } from "./decision/parse.js";
 import type { SteerDecision } from "./decision/steer.js";
 import { applicationGoal, applyBlocker, blockerSentence, formatRunOutcome, interpretRun, readApplicationResult, skipsSignIn, stepFailureText, type RunOutcome } from "./jobs/apply.js";
 import { proofCaption, startOfZonedDay, triesLeftLine, unconfirmedText } from "./jobs/apply-queue.js";
-import { beginQueuedApplication, pumpApplyQueue, switchApplyProvider, type ApplySessionSettings } from "./jobs/apply-session.js";
+import { beginQueuedApplication, canFillFirst, pumpApplyQueue, switchApplyProvider, type ApplySessionSettings } from "./jobs/apply-session.js";
 import { imageFromSource, isImage, saveProof } from "./jobs/proof.js";
 import {
   browserFallbackMessage,
@@ -172,7 +172,7 @@ import { profileSecrets, textIfSafe } from "./privacy.js";
 import { DuplicateFilter, RateLimiter } from "./rate-limit.js";
 import type { ApplyIntake, Store } from "./store.js";
 import { TinyFishError, explainTinyFish, type ApplicationForm, type TinyFish } from "./tinyfish/client.js";
-import type { Clock, InboundMessage, Listing, Logger, Profile, ProfileDraft, Reply, ReplyBind, ReplyPrompt, RunSnapshot } from "./types.js";
+import type { ApplicationRecord, Clock, InboundMessage, Listing, Logger, Profile, ProfileDraft, Reply, ReplyBind, ReplyPrompt, RunSnapshot } from "./types.js";
 import { toWhatsAppMarkdown } from "./whatsapp/format.js";
 import { ChoiceBook, flattenChoices, isUnsupportedNotice, withNumbers, type RenderBook } from "./whatsapp/interactive.js";
 import { quotedRank, wantsQuotedApply, wantsQuotedDetails } from "./whatsapp/quote.js";
@@ -243,6 +243,8 @@ export class KngfshrBot {
   private readonly senders = new SenderKeys();
   /** After HTTP 402 or 429, Jev and the slot reader stay off until this time. */
   private jevPausedUntil = 0;
+  /** Fields the filler reported for each held session, for the confirm list. */
+  private readonly heldFields = new Map<string, Array<{ label: string; value: string }>>();
   private readonly groups: GroupQueue;
   private readonly choices = new ChoiceBook();
   private botJids: readonly string[] = [];
@@ -783,8 +785,24 @@ export class KngfshrBot {
   /** A greeting keeps the remembered search and says so, instead of asking for every slot again. */
   private greet(message: InboundMessage, text: string): Reply[] {
     const language = detectLanguage(text);
+    const pending = this.deps.store.peekPending(message.senderJid, this.now());
+    if (pending.kind === "ready") {
+      const title = pending.application.title || "that job";
+      return this.withSticker(
+        message.chatJid,
+        "greeting",
+        this.spoken(message, text, `Hi. Your ${title} application is still waiting. Reply confirm to submit or cancel to drop it. Nothing was submitted.`),
+      );
+    }
     const draft = this.deps.store.getSearchDraft(message.senderJid, this.now());
-    const reply = draft && draftIsSpecific(draft)
+    // A search is only "still yours" when it is newer than the last application the student worked on.
+    const lastApp = Math.max(
+      0,
+      ...(["awaiting_confirm", "running", "submitted", "cancelled", "failed"] as const).map(
+        (status) => this.deps.store.latestByStatus(message.senderJid, status)?.updatedAt ?? 0,
+      ),
+    );
+    const reply = draft && draftIsSpecific(draft) && draft.updatedAt >= lastApp
       ? welcomeBack(language, filterEcho(mergeSearchQuery(commandFromDraft(draft), null)))
       : greetingText(language, this.firstMeeting(message.senderJid));
     return this.withSticker(message.chatJid, "greeting", this.spoken(message, text, reply));
@@ -846,8 +864,10 @@ export class KngfshrBot {
         if (!route.submitConfirmed) {
           return this.say(message.chatJid, "Reply confirm in this private chat and I'll submit. Nothing has been sent.");
         }
+        if (!isExplicitConfirm(text)) return this.chat(message, text, this.chatRoute(text), true);
         return this.confirm(message);
       case "cancel":
+        if (!isExplicitCancel(text)) return this.chat(message, text, this.chatRoute(text), true);
         return this.cancel(message);
       case "status":
         return this.status(message);
@@ -1274,6 +1294,9 @@ export class KngfshrBot {
       now: this.now(),
       expiresAt: this.now() + this.deps.config.confirmTtlMs,
     });
+    if (!message.isGroup && canFillFirst(this.deps.tinyfish, this.deps.browser ?? null)) {
+      return this.startFillFirst(message, application, profile, intake);
+    }
     const preview = applyPreview({
       title: intake.title || application.title,
       company: intake.company || application.siteName,
@@ -1305,6 +1328,45 @@ export class KngfshrBot {
       workplace: brief?.workplace || "",
     });
     return [...replies, ...(pin ? [pin] : []), ...this.reminderCardReplies(message.senderJid)];
+  }
+
+  /**
+   * Fill-first: fill the whole form now without submitting. The student checks a screenshot
+   * and the field list, and only their ok submits from that same session.
+   */
+  private async startFillFirst(
+    message: InboundMessage,
+    application: ApplicationRecord,
+    profile: Profile,
+    intake: ApplyIntake,
+  ): Promise<Reply[]> {
+    this.deps.store.takePending(message.senderJid, this.now());
+    this.deps.store.setApplicationSource(application.id, message.id, message.chatJid);
+    const result = await beginQueuedApplication({
+      store: this.deps.store,
+      now: this.now(),
+      settings: this.applySettings(),
+      application,
+      profile,
+      extras: intake.extras ?? {},
+      uploadField: intake.fields.some((field) => field.key === "cv"),
+      fillFirst: "await",
+      vault: this.deps.vault,
+      tinyfish: this.deps.tinyfish,
+      browser: this.deps.browser ?? null,
+    });
+    this.deps.store.clearIntake(message.senderJid);
+    if (result.kind === "started" || result.kind === "queued") {
+      if (result.kind === "started") {
+        const running = this.deps.store.getApplication(application.id);
+        if (running?.runId) this.holdRun(running);
+      }
+      const title = intake.title || application.title;
+      const lead = `Filling the ${title} form now. Nothing is submitted. I'll send a screenshot of the filled form and every answer for you to check.`;
+      return this.deliverApply(message, result.kind === "queued" ? `${lead}
+${result.text}` : lead);
+    }
+    return this.deliverApply(message, result.text);
   }
 
   /** Easy Apply opens a live sign-in page. The student signs in. The password is never stored. */
@@ -2147,6 +2209,14 @@ export class KngfshrBot {
     const sessionId = provider === "browser" && isBrowserRun(stored) ? browserRunId(stored) : stored;
     this.deps.store.markApplication(application.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
     this.holdRun(application);
+    if (this.deps.store.applyTicket(application.id)?.fillFirst === "approved") {
+      // The student already approved; their old session closed, so this re-fill submits.
+      const full = this.deps.store.getApplication(application.id);
+      if (full) {
+        const [reply] = await this.submitHeldCore(full, now);
+        if (reply) return reply;
+      }
+    }
     const profile = this.deps.store.getProfile(application.userJid);
     const text = profile
       ? this.signInPreview(
@@ -2232,13 +2302,19 @@ export class KngfshrBot {
   ): Promise<Reply> {
     let imagePath = "";
     try {
+      const snap = await this.deps.browser?.applicationRun(sessionId);
+      const fields = snap ? readApplicationResult(snap.result).fields ?? [] : [];
+      if (fields.length > 0) this.heldFields.set(sessionId, fields);
+    } catch {
+      this.deps.log.warn("Could not read the filled fields.");
+    }
+    try {
       const bytes = await this.deps.browser?.confirmationImage?.(sessionId);
       if (bytes && isImage(bytes)) imagePath = saveProof(this.deps.config.proofDir, `${application.id}-preview`, bytes) ?? "";
     } catch {
       this.deps.log.warn("Preview screenshot failed.");
     }
-    const profile = this.deps.store.getProfile(application.userJid);
-    const proof = filledProofText(profile ? profileFilledLines(profile) : [], Boolean(imagePath));
+    const proof = filledProofText(this.filledLines(application.id, application.userJid, sessionId), Boolean(imagePath));
     return {
       jid: application.userJid,
       text: this.withTries(application.userJid, `${text}\n\n${proof}`, now),
@@ -2248,6 +2324,18 @@ export class KngfshrBot {
     };
   }
 
+  /** Every field and value: what the filler reported, else the profile plus saved answers. */
+  private filledLines(applicationId: string, userJid: string, sessionId: string): Array<{ label: string; value: string }> {
+    const reported = this.heldFields.get(sessionId) ?? [];
+    if (reported.length > 0) return reported;
+    const profile = this.deps.store.getProfile(userJid);
+    const extras = this.deps.store.applyTicket(applicationId)?.extras ?? {};
+    return [
+      ...(profile ? profileFilledLines(profile) : []),
+      ...Object.entries(extras).map(([label, value]) => ({ label, value })),
+    ];
+  }
+
   private async submitHeldFill(
     message: InboundMessage,
     application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceMessageId: string; sourceChatJid: string },
@@ -2255,8 +2343,22 @@ export class KngfshrBot {
     if (application.userJid !== message.senderJid) {
       return this.say(message.chatJid, "That confirmation isn't yours. Nothing was submitted.");
     }
-    const now = this.now();
+    return this.submitHeldCore(application, this.now());
+  }
+
+  private async submitHeldCore(
+    application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceMessageId: string; sourceChatJid: string },
+    now: number,
+  ): Promise<Reply[]> {
     const sessionId = heldSessionId(application.runId ?? "");
+    const ticket = this.deps.store.applyTicket(application.id);
+    if (ticket && ticket.fillFirst === "await") this.deps.store.setFillFirst(application.id, "approved");
+    const live = sessionId ? await this.deps.browser?.applicationRun(sessionId) : null;
+    if (!live && ticket && ticket.fillFirst !== "off") {
+      // The filled page closed (timeout or restart). Fill it again; the approval stands, so it submits.
+      const refilled = await this.refillApproved(application, now);
+      if (refilled) return refilled;
+    }
     const snapshot = sessionId ? await this.deps.browser?.submitFilled?.(sessionId) : null;
     const parsed = snapshot ? readApplicationResult(snapshot.result) : null;
     if (!snapshot || parsed?.submitted !== true) {
@@ -2265,7 +2367,7 @@ export class KngfshrBot {
       this.releaseRun(application.id);
       this.deps.store.finishApply(application.id);
       this.deps.store.markApplication(application.id, "failed", text, now);
-      return this.say(message.chatJid, this.withTries(message.senderJid, text, now));
+      return [{ jid: application.userJid, text: this.withTries(application.userJid, text, now) }];
     }
     this.deps.store.markApplication(application.id, "running", "Submitting.", now, storedBrowserRun(sessionId));
     const finished = await this.finishConfirmed(
@@ -2275,6 +2377,26 @@ export class KngfshrBot {
       "browser",
     );
     return [finished, ...this.reminderCardReplies(application.userJid)];
+  }
+
+  /** Re-fill an approved application whose page closed. Null when no filler could start. */
+  private async refillApproved(
+    application: { id: string; userJid: string; title: string; url: string },
+    now: number,
+  ): Promise<Reply[] | null> {
+    const ticket = this.deps.store.applyTicket(application.id);
+    const profile = this.deps.store.getProfile(application.userJid);
+    if (!ticket || !profile) return null;
+    this.releaseRun(application.id);
+    this.deps.store.finishApply(application.id);
+    this.deps.store.enqueueApply(application.id, application.userJid, now, ticket.extras, ticket.uploadField, "approved");
+    this.deps.store.markApplication(application.id, "running", "Queued.", now);
+    const started = await pumpApplyQueue(this.queueInput(now));
+    const mine = started.find((item) => item.applicationId === application.id);
+    if (!mine) return null;
+    const running = this.deps.store.getApplication(application.id);
+    if (running?.runId) this.holdRun(running);
+    return [{ jid: application.userJid, text: `That page had closed, so I'm filling ${application.title} again and will submit it as you approved.` }];
   }
 
   private async pollHeld(
@@ -2314,8 +2436,49 @@ export class KngfshrBot {
     // Missing-field answers always go to the form, never to Jev, and use the raw text so a
     // numbered list is not read as a pick from search results.
     if (isNeedAnswers(running.runId)) return this.answerMissing(message, message.text.trim() || text, running);
+    if (isHeldFill(running.runId)) return this.heldFillTurn(message, text, running);
     if (!isHeldQuestion(running.runId)) return null;
     return this.answerScreening(message, text, running);
+  }
+
+  /**
+   * A filled form waits for the student. Approval submits, cancel aborts, "change X to Y" edits
+   * and resends the screenshot. Anything else (a greeting) leaves it waiting.
+   */
+  private heldFillTurn(
+    message: InboundMessage,
+    text: string,
+    running: ApplicationRecord,
+  ): Promise<Reply[]> | null {
+    if (message.isGroup) return null;
+    // Raw words first: while a filled form waits, "1"/"2" answer its confirm/cancel prompt,
+    // not an older search list.
+    const raw = message.text.trim();
+    if (isApproval(raw)) return this.submitHeldFill(message, running);
+    if (isExplicitCancel(raw)) return this.cancel(message);
+    if (text !== raw && isApproval(text)) return this.submitHeldFill(message, running);
+    if (text !== raw && isExplicitCancel(text)) return this.cancel(message);
+    const edit = parseFieldEdit(raw);
+    if (edit) return this.editHeldFill(message, running, edit.label, edit.value);
+    return null;
+  }
+
+  private async editHeldFill(message: InboundMessage, running: ApplicationRecord, label: string, value: string): Promise<Reply[]> {
+    const sessionId = heldSessionId(running.runId ?? "");
+    const known = this.filledLines(running.id, running.userJid, sessionId).map((line) => line.label);
+    const target = known.find((item) => item.toLowerCase() === label.toLowerCase())
+      ?? known.find((item) => item.toLowerCase().includes(label.toLowerCase()))
+      ?? label;
+    const ticket = this.deps.store.applyTicket(running.id);
+    if (ticket) this.deps.store.saveApplyExtras(running.id, { ...ticket.extras, [target]: value });
+    const answered = await this.deps.browser?.answerHeld?.({ sessionId, label: target, value });
+    const now = this.now();
+    if (answered === "filled") {
+      this.deps.store.markApplication(running.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
+      return [await this.confirmShot(running, `Changed ${target} to ${value}. Nothing was submitted.`, now, sessionId)];
+    }
+    if (answered === "ask") return [this.askHeld(running, sessionId, now)];
+    return this.say(message.chatJid, `I couldn't change ${target} on that page. Reply cancel, or reply yes to submit it as shown. Nothing was submitted.`);
   }
 
   private async answerScreening(

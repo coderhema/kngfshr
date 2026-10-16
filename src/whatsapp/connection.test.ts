@@ -498,6 +498,37 @@ describe("runConnection", () => {
     await pending;
   }, 15_000);
 
+  it("skips messages that WhatsApp re-delivers long after they were sent", async () => {
+    const sock = new FakeSocket();
+    const handled: string[] = [];
+    let stop = false;
+    const pending = runConnection(
+      deps({
+        createSocket: async () => sock,
+        now: () => 1_700_000_000_000 + 60 * 60_000,
+        shouldStop: () => stop,
+        handleMessage: async (inbound) => {
+          handled.push(inbound.text);
+          return [];
+        },
+      }),
+    );
+    await waitFor(() => sock.hasListener("messages.upsert"));
+    sock.emit("messages.upsert", {
+      type: "notify",
+      messages: [
+        { key: { id: "old", remoteJid: "2348000000000@s.whatsapp.net", fromMe: false }, message: { conversation: "yes" }, messageTimestamp: 1_700_000_000 },
+        { key: { id: "new", remoteJid: "2348000000000@s.whatsapp.net", fromMe: false }, message: { conversation: "hello" }, messageTimestamp: 1_700_003_500 },
+      ],
+    });
+    await waitFor(() => handled.length === 1);
+    await new Promise((done) => setTimeout(done, 30));
+    expect(handled).toEqual(["hello"]);
+    stop = true;
+    sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
+    await pending;
+  });
+
   it("describes a close reason without secrets", () => {
     const error = Object.assign(new Error("Stream Errored (conflict)"), {
       data: { tag: "stream:error", attrs: { code: "401" }, content: [{ tag: "conflict", attrs: { type: "device_removed" } }] },

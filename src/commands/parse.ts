@@ -446,3 +446,39 @@ function parseFilters(body: string): Command {
   return { type: "filters", show: false, opportunityType, country, level, location, remote };
 }
 
+
+const CANCEL_TEXT =
+  /^(?:[!/.]?\s*)?(?:2|2\.|no|nope|cancel|cancel (?:it|that|this|the application|application)|stop|stop it|don'?t (?:submit|send|apply)|do not (?:submit|send|apply)|abort|nah|non|annuler|no,? (?:cancel|don'?t)(?: it)?)[.!\s]*$/i;
+const CONFIRM_TEXT =
+  /^(?:[!/.]?\s*)?(?:1|1\.|yes|yeah|yep|yup|ok|okay|confirm|submit|send it|go ahead|apply|oui|sure|yes,? (?:submit|send|confirm|go ahead|apply)(?: it)?)[.!\s]*$/i;
+
+/** Only a clear cancel ("cancel", "no", "2") may cancel a waiting application. "Good morning" never does. */
+export function isExplicitCancel(text: string): boolean {
+  return CANCEL_TEXT.test(text.trim());
+}
+
+/** Only a clear yes ("confirm", "yes", "1") may submit a waiting application. */
+export function isExplicitConfirm(text: string): boolean {
+  return CONFIRM_TEXT.test(text.trim());
+}
+
+const APPROVAL_TEXT =
+  /^(?:[!/.]?\s*)?(?:good|looks good|looks fine|looks right|looks great|all good|perfect|correct|that'?s (?:right|fine|good)|fine|go|go on|lgtm|approved?|ok,? submit|okay,? submit)[.!\s]*$/i;
+
+/** The student's ok on a filled form: yes/confirm/1 plus "good", "looks good", "ok". Never a greeting. */
+export function isApproval(text: string): boolean {
+  return isExplicitConfirm(text) || APPROVAL_TEXT.test(text.trim());
+}
+
+/** "change Phone to +234 801 234 5678" / "set city to Lagos" / "Phone should be X". */
+export function parseFieldEdit(text: string): { label: string; value: string } | null {
+  const trimmed = text.trim();
+  const direct = trimmed.match(/^(?:please\s+)?(?:change|set|update|make|edit)\s+(?:the\s+|my\s+)?(.+?)\s+(?:to|=|as)\s+(.+)$/i);
+  const should = trimmed.match(/^(?:the\s+|my\s+)?(.+?)\s+should be\s+(.+)$/i);
+  const match = direct ?? should;
+  if (!match) return null;
+  const label = (match[1] ?? "").trim().replace(/^["']|["']$/g, "");
+  const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
+  if (!label || !value || label.length > 120) return null;
+  return { label, value: value.slice(0, 500) };
+}

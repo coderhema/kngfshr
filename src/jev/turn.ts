@@ -1,4 +1,5 @@
 import type { TurnPlan } from "../chat/turn.js";
+import { isExplicitCancel, isExplicitConfirm } from "../commands/parse.js";
 import { assertNever } from "../assert-never.js";
 import { noteJev } from "../jobs/diagnostics.js";
 import type { JobSearchRequest } from "../jobs/search.js";
@@ -86,10 +87,11 @@ async function dispatch(
       return showMore(input);
     case "apply":
       return { kind: "apply", rank: applyRankFrom(input.text) };
+    // The model may guess confirm or cancel from small talk. Only clear words act on an application.
     case "confirm":
-      return { kind: "confirm" };
+      return isExplicitConfirm(input.text) ? { kind: "confirm" } : { kind: "chat" };
     case "cancel":
-      return { kind: "cancel" };
+      return isExplicitCancel(input.text) ? { kind: "cancel" } : { kind: "chat" };
     case "reminders":
       return { kind: "reminders" };
     case "chat":

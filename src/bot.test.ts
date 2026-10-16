@@ -325,9 +325,10 @@ describe("KngfshrBot", () => {
     );
     await saveProfile(bot);
     await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
-    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
-    const started = await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
-    expect(started[0]?.text).toContain("stop before submit");
+    // Fill-first: apply fills the form at once; nothing is submitted until the screenshot ok.
+    const started = await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    expect(started[0]?.text).toContain("Filling the");
+    expect(started[0]?.text).toContain("Nothing is submitted");
     expect(tinyfish.started).toHaveLength(0);
     const paused = await bot.refreshApplications();
     expect(paused[0]?.text.toLowerCase()).toContain("confirm");

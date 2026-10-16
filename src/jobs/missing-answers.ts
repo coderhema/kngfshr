@@ -178,11 +178,41 @@ export function yesNoAnswer(label: string, answer: string): "Yes" | "No" | "" {
  * Yes/No for a yes/no question, otherwise their words as given.
  */
 export function fitAnswer(label: string, value: string, options: readonly string[] = []): string {
-  const answer = value.trim();
+  // "2. Yes": the number is the student's question number, not part of the answer.
+  const answer = value.trim().replace(/^\(?\d{1,2}[.)]\s+(?=\S)/, "").trim();
   if (!answer) return "";
-  if (options.length > 0) return closestOption(label, answer, options) || answer;
+  if (options.length > 0) return listOptions(label, answer, options) || closestOption(label, answer, options) || plainYesNo(answer) || answer;
   if (YES_NO_QUESTION.test(label.trim())) return yesNoAnswer(label, answer) || answer;
-  return answer;
+  return plainYesNo(answer) || answer;
+}
+
+const OPEN_QUESTION = /^(?:what|which|why|how|describe|tell|list|explain|share|please describe|please list)\b/i;
+
+/**
+ * "Yes I accept GDPR" -> "Yes". Only when the words after yes/no just restate it
+ * ("I accept", "I agree", "I do"). "Yes (H-1B)" keeps its qualifier. Never adds a claim.
+ */
+function plainYesNo(answer: string): string {
+  const match = answer.match(/^(yes|no)\b[\s,.!:;—–-]*(.*)$/i);
+  if (!match) return "";
+  const word = (match[1] ?? "").toLowerCase() === "yes" ? "Yes" : "No";
+  const rest = (match[2] ?? "").trim();
+  if (!rest) return word;
+  if (/^(?:i\s+)?(?:accept|agree|consent|confirm|acknowledge|do|am|have|can|will|understand)\b/i.test(rest) && rest.split(/\s+/).length <= 8) return word;
+  return "";
+}
+
+/** "TigerQL, Databricks" against a list of options: each part to its option, only when every part fits. */
+function listOptions(label: string, answer: string, options: readonly string[]): string {
+  const parts = answer.split(/\s*(?:,|;|\/|\band\b)\s*/i).map((part) => part.trim()).filter(Boolean);
+  if (parts.length < 2) return "";
+  const fitted = parts.map((part) => closestOption(label, part, options));
+  if (fitted.some((option) => !option)) return "";
+  return [...new Set(fitted)].join(", ");
+}
+
+export function isOpenQuestion(label: string): boolean {
+  return OPEN_QUESTION.test(label.trim());
 }
 
 function closestOption(label: string, answer: string, options: readonly string[]): string {
@@ -191,8 +221,16 @@ function closestOption(label: string, answer: string, options: readonly string[]
   if (exact) return exact;
   const polarity = yesNoAnswer(label, answer);
   if (polarity) {
-    const match = options.find((option) => new RegExp(`^${polarity}\\b`, "i").test(option.trim()));
-    if (match) return match;
+    // Pick a Yes/No option only when exactly one fits. Two "Yes — ..." options make different
+    // claims (lives nearby vs willing to relocate); choosing one for a bare "Yes" would invent it.
+    const matches = options.filter((option) => new RegExp(`^${polarity}\\b`, "i").test(option.trim()));
+    if (matches.length === 1) {
+      const only = matches[0] ?? "";
+      if (squash(only) === polarity.toLowerCase() || !/^(?:yes|no)$/i.test(squash(answer))) return only;
+      if (only.trim().split(/\s+/).length <= 4) return only;
+      return "";
+    }
+    if (matches.length > 1) return "";
   }
   const have = yearsIn(answer) ?? (/^\d+(?:\.\d+)?$/.test(answer) ? { years: Number(answer), plus: false } : null);
   if (have) {
