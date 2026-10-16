@@ -139,6 +139,7 @@ describe("readConfig", () => {
       googleOauthClientSecret: "",
       googleOauthRedirect: "",
       deepgramApiKey: "",
+      deepgramLanguage: "",
       applySessionMinutes: 10,
       applyDailyPerUser: 2,
       applyConcurrency: 2,

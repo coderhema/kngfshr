@@ -77,8 +77,8 @@ async function main(): Promise<void> {
   else log.info("LlamaParse is off. PDFs, DOCX, and OCR still read a CV locally.");
   if (config.steelApiKey) log.info("Steel is on for student sign-in pages.");
   else log.info("Steel is off. A login wall gets the guided handoff.");
-  if (config.deepgramApiKey) log.info("Deepgram is on.");
-  else log.info("Deepgram is off. Voice notes stay off until DEEPGRAM_API_KEY is set.");
+  if (config.deepgramApiKey) log.info(`Deepgram is on for voice notes (${config.deepgramLanguage || "auto language"}).`);
+  else log.warn("Deepgram is off. Voice notes get a type-it reply until DEEPGRAM_API_KEY is set.");
   log.info(chatStartupLine(config));
   log.info(xSourceLine(Boolean(config.xBearerToken)));
   const loginIssue = whatsAppLoginIssue(config);
@@ -289,7 +289,14 @@ async function main(): Promise<void> {
     browser,
     stickers,
     transcribeVoice: config.deepgramApiKey
-      ? (bytes, mime) => transcribeVoice({ apiKey: config.deepgramApiKey, bytes, mime })
+      ? (bytes, mime) =>
+          transcribeVoice({
+            apiKey: config.deepgramApiKey,
+            bytes,
+            mime,
+            language: config.deepgramLanguage,
+            log: (level, line) => (level === "warn" ? log.warn(line) : log.info(line)),
+          })
       : null,
     readCvText: async (bytes, kind) => {
       if (config.llamaApiKey) {

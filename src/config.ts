@@ -86,6 +86,8 @@ export interface AppConfig {
   googleOauthRedirect: string;
   /** Empty leaves voice notes off. */
   deepgramApiKey: string;
+  /** Deepgram language: empty detects among en/fr/es/pt; "en" or "multi" pins it. */
+  deepgramLanguage: string;
   applySessionMinutes: number;
   applyDailyPerUser: number;
   /** Confirmation screenshots. Defaults to DATA_DIR/proofs. */
@@ -228,7 +230,8 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     googleOauthClientId: envValue(env, "GOOGLE_OAUTH_CLIENT_ID"),
     googleOauthClientSecret: envValue(env, "GOOGLE_OAUTH_CLIENT_SECRET"),
     googleOauthRedirect: envValue(env, "GOOGLE_OAUTH_REDIRECT"),
-    deepgramApiKey: envValue(env, "DEEPGRAM_API_KEY"),
+    deepgramApiKey: envValue(env, "DEEPGRAM_API_KEY") || envValue(env, "DEEPGRAM_KEY") || envValue(env, "DEEPGRAM_TOKEN"),
+    deepgramLanguage: envValue(env, "DEEPGRAM_LANGUAGE"),
     applySessionMinutes: intEnv(env, "APPLY_SESSION_MINUTES", 10, 1, 60),
     applyDailyPerUser: intEnv(env, "APPLY_DAILY_PER_USER", 2, 1, 50),
     proofDir: storedPath(env, "PROOF_DIR", dataDir, "proofs", "./data/proofs"),

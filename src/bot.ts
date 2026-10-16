@@ -179,7 +179,7 @@ import { quotedRank, wantsQuotedApply, wantsQuotedDetails } from "./whatsapp/quo
 import { reactionFor } from "./whatsapp/react.js";
 import { momentMood } from "./stickers/moments.js";
 import { pickSticker, stickerDue, type Sticker, type StickerMood } from "./stickers/pack.js";
-import { heardEcho, type Transcript } from "./voice/deepgram.js";
+import { heardEcho, heardLine, LOW_CONFIDENCE, MAX_VOICE_BYTES, MAX_VOICE_SECONDS, UNUSABLE_CONFIDENCE, type Transcript } from "./voice/deepgram.js";
 import { extractInviteCode } from "./whatsapp/invites.js";
 
 export interface BotDeps {
@@ -253,6 +253,7 @@ export class KngfshrBot {
   private readonly runHolds = new Map<string, RunHold>();
   private readonly signInNudged = new Set<string>();
   private pendingVoice: Reply[] = [];
+  private voiceOffWarned = false;
   private readonly stickerAt = new Map<string, number>();
   /** Searches still running per student, so "still waiting?" gets an answer. */
   private readonly searching = new Map<string, number>();
@@ -385,6 +386,7 @@ export class KngfshrBot {
       await this.markRead(message);
       return this.inChat(message.chatJid, () => this.guardedCv(message));
     }
+    let voice: Transcript | null = null;
     if (message.audio && this.voiceOnly(message, botJids)) {
       const heard = await this.hearVoice(message, botJids);
       if (!heard) return [];
@@ -400,16 +402,23 @@ export class KngfshrBot {
         return heard.replies;
       }
       message = heard.message;
+      voice = heard.transcript;
     }
 
     const quoted = this.quoteCommand(message);
     const choice = quoted ? null : this.choiceFor(message, botJids);
     if (!message.isGroup && !quoted) {
+      if (voice) {
+        const unsure = this.unsureVoiceDecision(message, voice);
+        if (unsure) return unsure;
+      }
       const screening = this.screeningTurn(message, (choice ?? message.text).trim());
       if (screening) {
         const replies = await screening;
         if (replies) {
           await this.markRead(message);
+          // A spoken answer to a form is repeated back so a mishearing is visible before it lands.
+          if (voice && this.pendingVoice.length === 0) this.pendingVoice = this.say(message.chatJid, heardLine(voice.text));
           return replies;
         }
       }
@@ -3389,26 +3398,59 @@ ${result.text}` : lead);
   private async hearVoice(
     message: InboundMessage,
     botJids: readonly string[],
-  ): Promise<{ message: InboundMessage } | { replies: Reply[] } | null> {
+  ): Promise<{ message: InboundMessage; transcript: Transcript } | { replies: Reply[] } | null> {
     const addressed = !message.isGroup || isBotMentioned(message.text, message.mentionedJids, botJids) || this.repliesToBot(message, botJids);
     if (!addressed) return null;
     await this.markRead(message);
     const transcribe = this.deps.transcribeVoice;
     if (!transcribe) {
-      return { replies: this.say(message.chatJid, "I can't listen to voice notes yet. Type it and I'll take it from there.") };
-    }
-    try {
-      const bytes = await this.deps.downloadDocument(message.id);
-      const transcript = await this.withTyping(message.chatJid, () => transcribe(bytes, message.audio?.mimetype || "audio/ogg"));
-      if (!transcript?.text) {
-        return { replies: this.say(message.chatJid, "I couldn't catch that voice note. Type it and I'll take it from there.") };
+      if (!this.voiceOffWarned) {
+        this.voiceOffWarned = true;
+        this.deps.log.warn("A voice note came in but DEEPGRAM_API_KEY is empty, so it was not transcribed.");
       }
-      const echo = heardEcho(transcript);
-      if (echo) this.pendingVoice = this.say(message.chatJid, echo);
-      return { message: { ...message, text: transcript.text, audio: null } };
-    } catch {
-      return { replies: this.say(message.chatJid, "I couldn't catch that voice note. Type it and I'll take it from there.") };
+      return { replies: this.say(message.chatJid, "I can't listen to voice notes right now. Please type it and I'll take it from there.") };
     }
+    const tooLong = "That voice note is too long for me. Keep it under 5 minutes, or type it.";
+    if ((message.audio?.seconds ?? 0) > MAX_VOICE_SECONDS) return { replies: this.say(message.chatJid, tooLong) };
+    const unheard = "I couldn't make out that voice note. Send it again a bit closer to the mic, or type it.";
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.deps.downloadDocument(message.id);
+    } catch (error) {
+      this.deps.log.warn(`Voice note download failed: ${error instanceof Error ? error.name : "error"}.`);
+      return { replies: this.say(message.chatJid, "I couldn't open that voice note. Send it again, or type it.") };
+    }
+    if (bytes.byteLength > MAX_VOICE_BYTES) return { replies: this.say(message.chatJid, tooLong) };
+    let transcript: Transcript | null = null;
+    try {
+      transcript = await this.withTyping(message.chatJid, () => transcribe(bytes, message.audio?.mimetype || "audio/ogg"));
+    } catch (error) {
+      this.deps.log.warn(`Voice note transcription failed: ${error instanceof Error ? error.name : "error"}.`);
+      return { replies: this.say(message.chatJid, unheard) };
+    }
+    if (!transcript?.text || transcript.confidence < UNUSABLE_CONFIDENCE) {
+      return { replies: this.say(message.chatJid, unheard) };
+    }
+    const echo = heardEcho(transcript);
+    if (echo) this.pendingVoice = this.say(message.chatJid, echo);
+    return { message: { ...message, text: transcript.text, audio: null }, transcript };
+  }
+
+  /**
+   * A shaky voice note must not submit or cancel a filled form on its own. The student types
+   * the yes or cancel instead.
+   */
+  private unsureVoiceDecision(message: InboundMessage, voice: Transcript): Reply[] | null {
+    if (voice.confidence >= LOW_CONFIDENCE) return null;
+    const running = this.deps.store.latestByStatus(message.senderJid, "running");
+    if (!running?.runId || running.userJid !== message.senderJid || !isHeldFill(running.runId)) return null;
+    const text = message.text.trim();
+    if (!isApproval(text) && !isExplicitCancel(text)) return null;
+    this.pendingVoice = [];
+    return this.say(
+      message.chatJid,
+      `${heardLine(voice.text)}\nI'm not fully sure I heard that right. Type *good* to submit or *cancel* to stop.`,
+    );
   }
 
   private isAddressed(message: InboundMessage, botJids: readonly string[]): boolean {

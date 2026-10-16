@@ -2809,6 +2809,100 @@ describe("KngfshrBot", () => {
     expect(replies[1]?.text).toContain("!help");
   });
 
+  it("refuses an over-long voice note before downloading it", async () => {
+    let calls = 0;
+    const { bot, downloads } = setup({}, {
+      transcribeVoice: async () => {
+        calls += 1;
+        return { text: "help", confidence: 0.9, language: "en" };
+      },
+    });
+    const replies = await bot.handle(message({ id: "voice-long", text: "", audio: { mimetype: "audio/ogg", seconds: 301 } }), BOT);
+    expect(downloads).toEqual([]);
+    expect(calls).toBe(0);
+    expect(replies[0]?.text).toContain("under 5 minutes");
+  });
+
+  it("asks for a resend when the transcript is empty, unusable, or the download fails", async () => {
+    let next: { text: string; confidence: number; language: string } | null = null;
+    const { bot } = setup({}, { transcribeVoice: async () => next });
+    const empty = await bot.handle(message({ id: "voice-empty", text: "", audio: { mimetype: "audio/ogg", seconds: 2 } }), BOT);
+    expect(empty[0]?.text).toContain("couldn't make out");
+    next = { text: "mmm", confidence: 0.2, language: "en" };
+    const mumble = await bot.handle(message({ id: "voice-mumble", text: "", audio: { mimetype: "audio/ogg", seconds: 2 } }), BOT);
+    expect(mumble[0]?.text).toContain("couldn't make out");
+    expect(mumble.map((reply) => reply.text).join("\n")).not.toContain("!help");
+
+    const failing = setup({}, { failDownload: true, transcribeVoice: async () => ({ text: "help", confidence: 0.9, language: "en" }) });
+    const failed = await failing.bot.handle(message({ id: "voice-gone", text: "", audio: { mimetype: "audio/ogg", seconds: 2 } }), BOT);
+    expect(failed[0]?.text).toContain("couldn't open that voice note");
+  });
+
+  it("skips a stale voice note like a stale text", async () => {
+    const { bot, downloads } = setup({}, { transcribeVoice: async () => ({ text: "help", confidence: 0.9, language: "en" }) });
+    const replies = await bot.handle(message({ id: "voice-old", text: "", timestamp: 1, audio: { mimetype: "audio/ogg", seconds: 2 } }), BOT);
+    expect(replies).toEqual([]);
+    expect(downloads).toEqual([]);
+  });
+
+  it("a shaky voice note never submits a filled form; a clear one does and says what it heard", async () => {
+    const submitted: string[] = [];
+    const proofDir = mkdtempSync(join(tmpdir(), "kngfshr-voice-"));
+    let next = { text: "Good.", confidence: 0.5, language: "en" };
+    const { bot, store } = setup(
+      { proofDir },
+      {
+        transcribeVoice: async () => next,
+        browser: {
+          holdsBeforeSubmit: () => true,
+          async startApplication() {
+            return { taskId: "browser-1" };
+          },
+          async applicationRun() {
+            return {
+              runId: "browser-1",
+              status: "COMPLETED",
+              result: { submitted: false, ready: true, confirmation: "Filled. Waiting for confirm.", notes: "", step: "confirm" },
+            };
+          },
+          async cancelApplication() {},
+          async confirmationImage() {
+            return Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0xd9]);
+          },
+          async submitFilled(taskId) {
+            submitted.push(taskId);
+            return {
+              runId: taskId,
+              status: "COMPLETED",
+              result: { submitted: true, confirmation: "Application received", notes: "", screenshot: "" },
+            };
+          },
+        },
+      },
+    );
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.refreshApplications();
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
+
+    const shaky = await bot.handle(message({ id: "v-shaky", text: "", audio: { mimetype: "audio/ogg", seconds: 1 } }), BOT);
+    expect(submitted).toEqual([]);
+    expect(shaky.map((reply) => reply.text).join("\n")).toContain("Type *good* to submit");
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
+
+    next = { text: "Cancel.", confidence: 0.5, language: "en" };
+    await bot.handle(message({ id: "v-shaky-cancel", text: "", audio: { mimetype: "audio/ogg", seconds: 1 } }), BOT);
+    expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
+
+    next = { text: "Good.", confidence: 0.95, language: "en" };
+    const clear = await bot.handle(message({ id: "v-clear", text: "", audio: { mimetype: "audio/ogg", seconds: 1 } }), BOT);
+    expect(submitted).toEqual(["browser-1"]);
+    const text = clear.map((reply) => reply.text).join("\n");
+    expect(text).toContain('I heard: "Good."');
+    expect(text).toContain("Application received");
+  });
+
   it("does not download a voice note when Deepgram is off", async () => {
     const { bot, downloads } = setup();
     const replies = await bot.handle(message({
@@ -2817,7 +2911,7 @@ describe("KngfshrBot", () => {
       audio: { mimetype: "audio/ogg; codecs=opus", seconds: 2 },
     }), BOT);
     expect(downloads).toEqual([]);
-    expect(replies[0]?.text).toContain("Type it");
+    expect(replies[0]?.text).toMatch(/type it/i);
   });
 
   it("queues the next student, keeps one application each, and stops at the daily quota", async () => {
