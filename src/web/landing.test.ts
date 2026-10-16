@@ -109,7 +109,7 @@ describe("landing page", () => {
       const powered = html.match(/<a class="powered[^"]*"[^>]*>.*?<\/a>/g) ?? [];
       expect(powered).toHaveLength(2);
       for (const badge of powered) {
-        expect(badge).toContain('href="https://www.tinyfish.ai"');
+        expect(badge).toContain('href="https://agent.tinyfish.ai/sign-up?ref=');
         expect(badge).toContain('rel="noopener noreferrer"');
         expect(badge).toContain('src="/tinyfish-logo.svg"');
         expect(badge).toContain('alt="TinyFish"');
