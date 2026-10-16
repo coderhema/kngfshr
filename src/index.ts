@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { join } from "node:path";
@@ -337,6 +337,23 @@ async function main(): Promise<void> {
       refresh: () => bot.refreshApplications(),
       authMode: loginMode,
       pairingPhone: config.pairingPhone,
+      pairingCooldown: {
+        get: () => {
+          try {
+            const until = Number(JSON.parse(readFileSync(`${config.authDir}.pairing-cooldown.json`, "utf8")).until);
+            return Number.isFinite(until) ? until : 0;
+          } catch {
+            return 0;
+          }
+        },
+        set: (until) => {
+          try {
+            writeFileSync(`${config.authDir}.pairing-cooldown.json`, JSON.stringify({ until }));
+          } catch {
+            // Memory still holds the cooldown for this process.
+          }
+        },
+      },
       onLoggedOut: async () => {
         const backup = backupAndClearAuth(config.authDir);
         loginMode = "pairing";

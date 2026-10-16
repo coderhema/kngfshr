@@ -9,7 +9,7 @@ import { Store } from "../store.js";
 import type { TrafficHit } from "../stats/traffic.js";
 import type { InboundMessage, Reply, ReplyPrompt, ReplyQuote } from "../types.js";
 import { reminderPrompt } from "../prompts.js";
-import { runConnection, type ConnectionDeps, type WaSocket } from "./connection.js";
+import { describeDisconnect, runConnection, type ConnectionDeps, type WaSocket } from "./connection.js";
 import { RenderBook } from "./interactive.js";
 import type { RawInbound } from "./normalize.js";
 import { encryptPollVote } from "./poll.js";
@@ -455,6 +455,56 @@ describe("runConnection", () => {
     sockets[2]!.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
     await pending;
   }, 15_000);
+
+  it("after pair-success (515) reconnects with the same creds and holds refresh on the fresh link", async () => {
+    const sockets: FakeSocket[] = [];
+    let refreshes = 0;
+    let loggedOut = 0;
+    let stop = false;
+    const pending = runConnection(
+      deps({
+        createSocket: async () => {
+          const sock = new FakeSocket();
+          sockets.push(sock);
+          return sock;
+        },
+        authMode: "pairing",
+        pairingPhone: "2348012345678",
+        pollMs: 60_000,
+        refresh: async () => {
+          refreshes += 1;
+          return [];
+        },
+        onLoggedOut: async () => {
+          loggedOut += 1;
+        },
+        shouldStop: () => stop,
+      }),
+    );
+    await waitFor(() => sockets.length === 1 && sockets[0]!.hasListener("connection.update"));
+    sockets[0]!.emit("connection.update", { qr: "one" });
+    await waitFor(() => sockets[0]!.pairing.length === 1);
+    sockets[0]!.authState.creds.registered = true;
+    sockets[0]!.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 515 } } } });
+    await waitFor(() => sockets.length === 2 && sockets[1]!.hasListener("connection.update"));
+    sockets[1]!.authState.creds.registered = true;
+    sockets[1]!.emit("connection.update", { connection: "open" });
+    await new Promise((done) => setTimeout(done, 50));
+    expect(refreshes).toBe(0);
+    expect(loggedOut).toBe(0);
+    expect(sockets[1]!.pairing).toEqual([]);
+    stop = true;
+    sockets[1]!.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
+    await pending;
+  }, 15_000);
+
+  it("describes a close reason without secrets", () => {
+    const error = Object.assign(new Error("Stream Errored (conflict)"), {
+      data: { tag: "stream:error", attrs: { code: "401" }, content: [{ tag: "conflict", attrs: { type: "device_removed" } }] },
+    });
+    expect(describeDisconnect(error)).toBe("Stream Errored (conflict) tag=stream:error code=401 children=conflict");
+    expect(describeDisconnect(undefined)).toBe("no detail");
+  });
 
   it("normalizes a trunk zero and retries when an unfinished pair is rejected", async () => {
     const sockets: FakeSocket[] = [];

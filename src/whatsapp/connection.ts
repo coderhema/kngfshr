@@ -39,6 +39,37 @@ const PAIRING_SETTLE_MS = 2_000;
  */
 export const PAIRING_RATE_LIMIT_MS = 30 * 60_000;
 const pairingBlockedUntil = new WeakMap<object, number>();
+const pairingIssuedAt = new WeakMap<object, number>();
+
+/**
+ * A just-linked companion should not act at once. Its first sessions only run
+ * Baileys' own setup; refresh sends and invites wait.
+ */
+export const FRESH_PAIR_QUIET_MS = 3 * 60_000;
+const FRESH_PAIR_WINDOW_MS = 15 * 60_000;
+
+/** Close reason without credentials: Boom message plus the stream node tags. */
+export function describeDisconnect(error: unknown): string {
+  if (typeof error !== "object" || error === null) return "no detail";
+  const parts: string[] = [];
+  if (error instanceof Error && error.message) parts.push(error.message);
+  const data = (error as { data?: unknown }).data;
+  if (data && typeof data === "object") {
+    const node = data as { tag?: unknown; attrs?: Record<string, unknown>; content?: unknown };
+    if (typeof node.tag === "string") parts.push(`tag=${node.tag}`);
+    for (const key of ["code", "type", "reason", "location"]) {
+      const value = node.attrs?.[key];
+      if (typeof value === "string" || typeof value === "number") parts.push(`${key}=${value}`);
+    }
+    if (Array.isArray(node.content)) {
+      const tags = node.content
+        .map((child: unknown) => (child && typeof child === "object" ? (child as { tag?: unknown }).tag : undefined))
+        .filter((tag): tag is string => typeof tag === "string");
+      if (tags.length > 0) parts.push(`children=${tags.join(",")}`);
+    }
+  }
+  return parts.length > 0 ? parts.join(" ") : "no detail";
+}
 
 export interface ConnectionUpdate {
   connection?: "open" | "close" | "connecting";
@@ -79,6 +110,8 @@ export interface ConnectionDeps {
   reconnectMaxMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  /** Survives restarts so a deploy does not re-trigger WhatsApp's rate limit. */
+  pairingCooldown?: { get(): number; set(until: number): void };
   shouldStop: () => boolean;
   onQr: (qr: string) => void;
   onPairingCode: (code: string) => void;
@@ -293,6 +326,7 @@ async function bindSocket(
       if (settled) return;
       settled = true;
       stopPoll();
+      if (quiet) clearTimeout(quiet);
       deps.bindDeliver?.(async () => {});
       deps.bindPresence?.({
         markRead: async () => {},
@@ -313,7 +347,7 @@ async function bindSocket(
     const requestPairing = () => {
       if (pairingStarted) return;
       if (deps.authMode !== "pairing" || sock.authState.creds.registered || !deps.pairingPhone) return;
-      const blockedUntil = pairingBlockedUntil.get(deps) ?? 0;
+      const blockedUntil = Math.max(pairingBlockedUntil.get(deps) ?? 0, deps.pairingCooldown?.get() ?? 0);
       if (deps.now() < blockedUntil) return;
       pairingStarted = true;
       const phone = normalizePairingPhone(deps.pairingPhone);
@@ -323,6 +357,7 @@ async function bindSocket(
         try {
           const code = await sock.requestPairingCode(phone);
           if (settled) return;
+          pairingIssuedAt.set(deps, deps.now());
           deps.onPairingCode(formatPairingCode(code));
           deps.onLog("info", "Needs pairing: open /pair");
         } catch (error: unknown) {
@@ -330,12 +365,33 @@ async function bindSocket(
           if (/rate-overlimit|429/i.test(message)) {
             const until = deps.now() + PAIRING_RATE_LIMIT_MS;
             pairingBlockedUntil.set(deps, until);
+            deps.pairingCooldown?.set(until);
             deps.onLog("error", `WhatsApp is rate-limiting pairing codes for this number. Next code after ${new Date(until).toISOString()}.`);
           } else {
             deps.onLog("error", `Could not request a pairing code: ${message}`);
           }
         }
       })();
+    };
+
+    let quiet: NodeJS.Timeout | null = null;
+    const startWork = () => {
+      if (!startupStarted) {
+        startupStarted = true;
+        markInvitesDone();
+        void acceptStartupInvites(sock, deps);
+      }
+      if (deps.pollMs > 0 && !poll) {
+        const runRefresh = (): void => {
+          void deps.refresh().then(deliver).catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : "refresh failed";
+            deps.onLog("warn", `Application refresh failed: ${message}`);
+          });
+        };
+        runRefresh();
+        poll = setInterval(runRefresh, deps.pollMs);
+        poll.unref?.();
+      }
     };
 
     sock.ev.on("connection.update", (update) => {
@@ -345,22 +401,18 @@ async function bindSocket(
         const identities = botJidsFromUser(sock.user);
         if (identities.length > 0) deps.setBotJids(identities);
         deps.onReady(sock.user?.id ?? "");
-        if (!startupStarted) {
-          startupStarted = true;
-          markInvitesDone();
-          void acceptStartupInvites(sock, deps);
-        }
-        if (deps.pollMs > 0 && !poll) {
-          const runRefresh = (): void => {
-            void deps.refresh().then(deliver).catch((error: unknown) => {
-              const message = error instanceof Error ? error.message : "refresh failed";
-              deps.onLog("warn", `Application refresh failed: ${message}`);
-            });
-          };
-          runRefresh();
-          poll = setInterval(runRefresh, deps.pollMs);
-          poll.unref?.();
-        }
+        const issued = pairingIssuedAt.get(deps);
+        const fresh = issued !== undefined && deps.now() - issued < FRESH_PAIR_WINDOW_MS;
+        if (fresh && !quiet) {
+          deps.onLog("info", `Freshly linked. Holding refresh and invites for ${FRESH_PAIR_QUIET_MS / 1000}s.`);
+          quiet = setTimeout(() => {
+            if (!settled) startWork();
+          }, FRESH_PAIR_QUIET_MS);
+          quiet.unref?.();
+        } else if (!fresh) startWork();
+      }
+      if (update.connection === "close") {
+        deps.onLog("info", `WhatsApp closed: ${describeDisconnect(update.lastDisconnect?.error)}`);
       }
       if (update.connection === "close") {
         const statusCode = statusCodeFrom(update.lastDisconnect?.error);
