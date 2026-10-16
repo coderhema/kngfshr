@@ -6,6 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 COPY . .
+RUN node scripts/patch-baileys.mjs --strict
 RUN node scripts/fetch-tessdata.mjs && npm run build && npm prune --omit=dev
 ENV TESSDATA_DIR=/app/tessdata
 

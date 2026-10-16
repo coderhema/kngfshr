@@ -9,7 +9,7 @@ services:
     plan: starter
     numInstances: 1
     healthCheckPath: /healthz
-    buildCommand: npm ci && npm run build && node scripts/fetch-tessdata.mjs
+    buildCommand: npm ci && node scripts/patch-baileys.mjs --strict && npm run build && node scripts/fetch-tessdata.mjs
     startCommand: npm start
     disk:
       name: kngfshr-data
@@ -69,7 +69,7 @@ services:
     name: kngfshr-harness-nightly
     runtime: node
     schedule: "0 6 * * *"
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci && node scripts/patch-baileys.mjs --strict && npm run build
     startCommand: npm run harness:nightly
     envVars:
       - key: NODE_VERSION

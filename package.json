@@ -18,7 +18,8 @@
     "dry-run:apply": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/dry-run-apply.ts",
     "eval:search": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/eval-search.ts",
     "eval:apply": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/eval-apply.ts",
-    "harness:nightly": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/harness-improve.ts"
+    "harness:nightly": "NODE_OPTIONS='--disable-warning=ExperimentalWarning' tsx scripts/harness-improve.ts",
+    "postinstall": "node scripts/patch-baileys.mjs || true"
   },
   "license": "ISC",
   "dependencies": {

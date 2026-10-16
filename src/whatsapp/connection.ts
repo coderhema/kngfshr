@@ -295,45 +295,37 @@ async function bindSocket(
       resolve(end);
     };
 
-    let pairingQr = "";
-    let pairingBusy = false;
-    let issuedFor = "";
+    /**
+     * One code per socket. Baileys emits a fresh QR every qrTimeout, and each
+     * requestPairingCode call replaces creds.pairingCode and re-sends
+     * companion_hello, which kills the code the user may be typing. So the
+     * first code on this socket stays the only one until the socket closes.
+     */
+    let pairingStarted = false;
 
-    const requestPairing = (qr: string) => {
+    const requestPairing = () => {
+      if (pairingStarted) return;
       if (deps.authMode !== "pairing" || sock.authState.creds.registered || !deps.pairingPhone) return;
-      pairingQr = qr;
-      if (pairingBusy) return;
-      pairingBusy = true;
+      pairingStarted = true;
       const phone = normalizePairingPhone(deps.pairingPhone);
       void (async () => {
+        await deps.sleep(PAIRING_SETTLE_MS);
+        if (settled || deps.authMode !== "pairing" || sock.authState.creds.registered) return;
         try {
-          await deps.sleep(PAIRING_SETTLE_MS);
-          while (!settled && pairingQr && deps.authMode === "pairing" && !sock.authState.creds.registered && deps.pairingPhone) {
-            const requested = pairingQr;
-            try {
-              const code = await sock.requestPairingCode(phone);
-              if (settled) return;
-              issuedFor = requested;
-              deps.onPairingCode(formatPairingCode(code));
-              deps.onLog("info", "Needs pairing: open /pair");
-            } catch (error: unknown) {
-              issuedFor = requested;
-              const message = error instanceof Error ? error.message : "pairing failed";
-              deps.onLog("error", `Could not request a pairing code: ${message}`);
-              break;
-            }
-            if (pairingQr === requested) break;
-          }
-        } finally {
-          pairingBusy = false;
-          if (!settled && pairingQr && pairingQr !== issuedFor) requestPairing(pairingQr);
+          const code = await sock.requestPairingCode(phone);
+          if (settled) return;
+          deps.onPairingCode(formatPairingCode(code));
+          deps.onLog("info", "Needs pairing: open /pair");
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : "pairing failed";
+          deps.onLog("error", `Could not request a pairing code: ${message}`);
         }
       })();
     };
 
     sock.ev.on("connection.update", (update) => {
       if (update.qr && deps.authMode === "qr") deps.onQr(update.qr);
-      if (update.qr) requestPairing(update.qr);
+      if (update.qr) requestPairing();
       if (update.connection === "open") {
         const identities = botJidsFromUser(sock.user);
         if (identities.length > 0) deps.setBotJids(identities);

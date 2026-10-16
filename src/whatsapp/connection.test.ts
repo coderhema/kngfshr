@@ -405,9 +405,11 @@ describe("runConnection", () => {
     expect(qrs).toEqual([]);
     expect(codes).toEqual(["ABCD-EFGH"]);
     expect(sock.pairing).toEqual(["2348012345678"]);
+    // A QR refresh must not replace the code the user may be typing.
     sock.emit("connection.update", { qr: "qr-expired" });
-    await waitFor(() => codes.length === 2);
-    expect(sock.pairing).toEqual(["2348012345678", "2348012345678"]);
+    await new Promise((done) => setTimeout(done, 2_100));
+    expect(codes).toEqual(["ABCD-EFGH"]);
+    expect(sock.pairing).toEqual(["2348012345678"]);
     sock.authState.creds.registered = true;
     sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
     await pending;
