@@ -54,6 +54,14 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
         return false;
       }
     },
+    async comboOptions(id) {
+      const locator = await findControl(page, id, controls.get(id));
+      if (!locator) return null;
+      const role = await locator.getAttribute("role").catch(() => null);
+      const popup = await locator.getAttribute("aria-haspopup").catch(() => null);
+      if (role !== "combobox" && popup !== "listbox" && popup !== "true") return null;
+      return readComboOptions(page, locator);
+    },
     async select(id, value) {
       const locator = await findControl(page, id, controls.get(id));
       if (!locator) throw new Error(`Missing field ${id}`);
@@ -428,6 +436,16 @@ export function assemblePageFields(raw: readonly PageControl[]): PageField[] {
   const fields: PageField[] = [];
   for (const control of raw) {
     const kind = fieldKind(control.tag, control.type);
+    if (kind === "checkbox" && control.name) {
+      // Checkboxes sharing a name are one multi-choice question (Ashby, Greenhouse).
+      const group = raw.filter((item) => fieldKind(item.tag, item.type) === "checkbox" && item.name === control.name);
+      if (group.length > 1) {
+        if (seen.has(`cb:${control.name}`)) continue;
+        seen.add(`cb:${control.name}`);
+        fields.push({ ...radioField(group), kind: "checkbox" });
+        continue;
+      }
+    }
     if (kind !== "radio") {
       fields.push(controlField(control, kind));
       continue;
@@ -544,6 +562,33 @@ const COUNTRY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   "united states of america": ["US"],
   "united arab emirates": ["UAE"],
 };
+
+/**
+ * Open a combobox (Greenhouse react-select and similar) without typing and read its options.
+ * Bounded to about 2.5 s so one stubborn dropdown cannot eat the session.
+ */
+async function readComboOptions(page: Page, locator: Locator): Promise<string[]> {
+  const names: string[] = [];
+  try {
+    await locator.click({ timeout: 2_000 });
+    await locator.fill("").catch(() => undefined);
+    const controls = await locator.getAttribute("aria-controls").catch(() => null);
+    const options = controls
+      ? page.locator(`[id="${controls.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"] [role="option"]`)
+      : page.locator('[role="option"], [class*="select__option"]');
+    await options.first().waitFor({ state: "visible", timeout: 1_500 }).catch(() => undefined);
+    const count = Math.min(await options.count(), 60);
+    for (let index = 0; index < count; index += 1) {
+      const name = ((await options.nth(index).innerText({ timeout: 300 }).catch(() => "")) || "").replace(/\s+/g, " ").trim();
+      if (name && !names.includes(name) && !/^no options$/i.test(name)) names.push(name);
+    }
+  } catch {
+    // An unreadable list is treated as free text by the caller.
+  } finally {
+    await page.keyboard.press("Escape").catch(() => undefined);
+  }
+  return names;
+}
 
 async function chooseCombo(page: Page, locator: Locator, value: string): Promise<boolean> {
   if (await pickOption(page, locator, value)) return true;

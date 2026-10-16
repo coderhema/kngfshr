@@ -230,6 +230,8 @@ export interface ReplyPrompt {
   footer?: string;
   /** Results, confirm, and short menus send a one-choice poll. The numbered text is still sent. */
   allowPoll: boolean;
+  /** Multi-select poll (checkbox groups). A vote comes back as the chosen ids joined by ", ". */
+  multi?: boolean;
   sections: PromptSection[];
 }
 

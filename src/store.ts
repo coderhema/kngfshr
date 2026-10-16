@@ -267,6 +267,12 @@ CREATE TABLE IF NOT EXISTS apply_queue (
 
 CREATE INDEX IF NOT EXISTS apply_queue_wait ON apply_queue (started_at, enqueued_at);
 
+CREATE TABLE IF NOT EXISTS apply_kept (
+  application_id TEXT PRIMARY KEY,
+  extras_json TEXT NOT NULL DEFAULT '{}',
+  upload_cv INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS apply_usage (
   application_id TEXT PRIMARY KEY,
   user_jid TEXT NOT NULL,
@@ -804,7 +810,29 @@ export class Store {
   }
 
   finishApply(applicationId: string): void {
+    // Keep the student's answers so a retry refills the same form without asking again.
+    this.db
+      .prepare(
+        "INSERT OR REPLACE INTO apply_kept (application_id, extras_json, upload_cv) SELECT application_id, extras_json, upload_cv FROM apply_queue WHERE application_id = ?",
+      )
+      .run(applicationId);
     this.db.prepare("DELETE FROM apply_queue WHERE application_id = ?").run(applicationId);
+  }
+
+  /** Answers kept from the last run of an application, for a retry. */
+  keptApply(applicationId: string): { extras: Record<string, string>; uploadField: boolean } {
+    const row = this.db.prepare("SELECT extras_json, upload_cv FROM apply_kept WHERE application_id = ?").get(applicationId) as
+      | { extras_json: string; upload_cv: number }
+      | undefined;
+    if (!row) return { extras: {}, uploadField: false };
+    let extras: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(row.extras_json) as unknown;
+      if (parsed && typeof parsed === "object") extras = parsed as Record<string, string>;
+    } catch {
+      extras = {};
+    }
+    return { extras, uploadField: row.upload_cv === 1 };
   }
 
   recordApplyOutcome(provider: string, success: boolean, now: number): void {

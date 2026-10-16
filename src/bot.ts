@@ -1231,7 +1231,7 @@ export class KngfshrBot {
     const profile = this.deps.store.getProfile(message.senderJid);
     const asked = fieldsForIntake(intake);
     const missing = missingFields(profile, asked, intake.extras);
-    const answered = answersFrom(text, missing);
+    const answered = optionVote(text, missing) ?? answersFrom(text, missing);
     const remembered = rememberFields(profile, answered.draft);
     const extras = { ...intake.extras, ...answered.extras };
     this.deps.store.saveProfile({
@@ -1256,7 +1256,7 @@ export class KngfshrBot {
     if (still.length > 0) {
       const problem = remembered.problems[0] ? `${remembered.problems[0]}\n\n` : "";
       const lead = still.length === missing.length && !problem ? `${NO_ANSWERS_READ}\n\n` : "";
-      return this.deliverApply(message, `${lead}${problem}${askForFields({ title: intake.title, company: intake.company }, still, intake.eligibilityNote)}`);
+      return this.askIntake(message, `${lead}${problem}${askForFields({ title: intake.title, company: intake.company }, still, intake.eligibilityNote)}`, still);
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     const listingId = intake.listingId || search?.listings[0]?.id || "";
@@ -1276,13 +1276,14 @@ export class KngfshrBot {
     const missing = missingFields(profile, asked, intake.extras);
     if (missing.length > 0 || !profile) {
       this.deps.store.saveIntake(intake);
-      return this.deliverApply(
+      return this.askIntake(
         message,
         askForFields(
           { title: intake.title, company: intake.company },
           missing.length > 0 ? missing : asked,
           intake.eligibilityNote,
         ),
+        missing.length > 0 ? missing : asked,
       );
     }
     if (isLinkedInJobUrl(intake.url)) return this.linkedInGuide(message, intake, profile);
@@ -1408,6 +1409,15 @@ ${result.text}` : lead);
       },
       ...replies.slice(1),
     ];
+  }
+
+  /** The field list as text, then one poll per choice question (exact form options) so a tap answers it. */
+  private askIntake(message: InboundMessage, text: string, fields: readonly NeededField[]): Reply[] {
+    const replies = this.deliverApply(message, text);
+    for (const field of fields.filter((item) => (item.options?.length ?? 0) >= 2).slice(0, 3)) {
+      replies.push(...this.deliverApply(message, field.label, questionPrompt(field.label, field.options ?? [])));
+    }
+    return replies;
   }
 
   private deliverApply(message: InboundMessage, text: string, prompt?: ReplyPrompt, bind?: ReplyBind): Reply[] {
@@ -1769,9 +1779,10 @@ ${result.text}` : lead);
     const missing = intake ? missingFields(profile, asked, intake.extras) : [];
     if (intake && missing.length > 0) {
       this.deps.store.saveIntake(intake);
-      return this.deliverApply(
+      return this.askIntake(
         message,
         askForFields({ title: intake?.title || application.title, company: intake?.company || application.siteName }, missing, intake?.eligibilityNote ?? ""),
+        missing,
       );
     }
     this.deps.store.setApplicationSource(application.id, message.id, message.chatJid);
@@ -2217,13 +2228,9 @@ ${result.text}` : lead);
         if (reply) return reply;
       }
     }
-    const profile = this.deps.store.getProfile(application.userJid);
-    const text = profile
-      ? this.signInPreview(
-          { title: application.title, url: application.url, siteName: application.siteName ?? "" },
-          profile,
-        )
-      : `I've filled ${application.title}. Reply confirm to submit, or cancel. Nothing is submitted until you do.`;
+    // Same clean lead as the fill-first flow: no CV link, no "Reply confirm" (the yes/no prompt follows).
+    const site = application.siteName ? ` at ${application.siteName}` : "";
+    const text = `I've filled ${application.title}${site}. Nothing is submitted yet.`;
     return this.confirmShot(application, text, now, sessionId);
   }
 
@@ -2277,7 +2284,7 @@ ${result.text}` : lead);
     }
     this.deps.store.markApplication(application.id, "running", `ask:${ask.label}`, now, storedHeldQuestion(sessionId));
     this.holdRun(application);
-    return this.questionReply(application, ask.label, ask.options, now);
+    return this.questionReply(application, ask.label, ask.options, now, ask.multi === true);
   }
 
   private questionReply(
@@ -2285,8 +2292,9 @@ ${result.text}` : lead);
     label: string,
     options: readonly string[],
     now: number,
+    multi = false,
   ): Reply {
-    const prompt = options.length > 0 ? questionPrompt(label, options) : undefined;
+    const prompt = options.length > 0 ? questionPrompt(label, options, { multi }) : undefined;
     return {
       jid: application.userJid,
       text: this.withTries(application.userJid, screeningQuestion(application.title, label), now),
@@ -2315,9 +2323,11 @@ ${result.text}` : lead);
       this.deps.log.warn("Preview screenshot failed.");
     }
     const proof = filledProofText(this.filledLines(application.id, application.userJid, sessionId), Boolean(imagePath));
+    const cvUrl = this.deps.store.getProfile(application.userJid)?.cvUrl ?? "";
+    const body = hideCvLink(`${text}\n\n${proof}`, cvUrl);
     return {
       jid: application.userJid,
-      text: this.withTries(application.userJid, `${text}\n\n${proof}`, now),
+      text: this.withTries(application.userJid, body, now),
       prompt: confirmPrompt(),
       bind: summaryBind(application.id),
       ...(imagePath ? { imagePath, imageCaption: `Filled, not submitted\n${application.title}` } : {}),
@@ -2521,14 +2531,17 @@ ${result.text}` : lead);
     if (!failed) return this.say(message.chatJid, "Nothing failed recently. Nothing was submitted.");
     const profile = this.deps.store.getProfile(failed.userJid);
     if (!profile) return this.say(message.chatJid, profileInstructions(this.prefix));
+    // Retry is the same fill-first run: refill with the kept answers, show the screenshot, wait for yes.
+    const kept = this.deps.store.keptApply(failed.id);
     const result = await beginQueuedApplication({
       store: this.deps.store,
       now: this.now(),
       settings: this.applySettings(),
       application: failed,
       profile,
-      extras: {},
-      uploadField: false,
+      extras: kept.extras,
+      uploadField: kept.uploadField,
+      ...(this.deps.browser ? { fillFirst: "await" as const } : {}),
       vault: this.deps.vault,
       tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
@@ -3847,4 +3860,27 @@ function jobsFromUtterance(text: string): JobsCommand {
     roleWaived: false,
     locationWaived: false,
   };
+}
+
+/** A poll vote (or typed exact option) answers the one open choice question it belongs to. */
+export function optionVote(
+  text: string,
+  fields: readonly NeededField[],
+): { draft: Record<string, never>; extras: Record<string, string> } | null {
+  const parts = text.split(/,\s*/).map((part) => part.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 0) return null;
+  const owners = fields.filter((field) => {
+    const options = (field.options ?? []).map((option) => option.toLowerCase());
+    return options.length > 0 && parts.every((part) => options.includes(part));
+  });
+  if (owners.length !== 1) return null;
+  const owner = owners[0]!;
+  const exact = parts.map((part) => (owner.options ?? []).find((option) => option.toLowerCase() === part)!);
+  return { draft: {}, extras: { [owner.label]: exact.join(", ") } };
+}
+
+/** The private CV link never goes into chat; the form shows it as the attached CV. */
+export function hideCvLink(text: string, cvUrl: string): string {
+  const url = cvUrl.trim();
+  return url ? text.split(url).join("your CV (attached)") : text;
 }

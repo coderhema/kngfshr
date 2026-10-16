@@ -82,9 +82,11 @@ export class TinyFishBrowser implements ApplyFiller {
     return true;
   }
 
-  pendingAsk(sessionId: string): { label: string; options: string[]; kind?: FieldAsk["kind"] } | null {
+  pendingAsk(sessionId: string): { label: string; options: string[]; kind?: FieldAsk["kind"]; multi?: boolean } | null {
     const ask = this.held.get(sessionId)?.ask ?? null;
-    return ask ? { label: ask.label, options: ask.options, ...(ask.kind ? { kind: ask.kind } : {}) } : null;
+    return ask
+      ? { label: ask.label, options: ask.options, ...(ask.kind ? { kind: ask.kind } : {}), ...(ask.multi ? { multi: true } : {}) }
+      : null;
   }
 
   async startApplication(input: {

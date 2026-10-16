@@ -45,7 +45,13 @@ const STEP_NAMES: Record<string, string> = {
 /** Names the step that failed and tells the student they can retry it. */
 export function stepFailureText(step: string, detail: string): string {
   const name = STEP_NAMES[step] ?? "That step";
-  const body = detail.trim();
+  // Detail may already be a failure text from a lower layer: never stack "X failed." or "Reply retry" twice.
+  const sentences = detail
+    .replace(/\s*Reply retry[^.]*\.?/gi, " ")
+    .split(/(?<=[.!?])\s+/)
+    .map((part) => part.trim())
+    .filter((part) => part && part.toLowerCase() !== `${name.toLowerCase()} failed.`);
+  const body = [...new Set(sentences)].join(" ");
   return body ? `${name} failed. ${body} Reply retry to try that step again.` : `${name} failed. Reply retry to try that step again.`;
 }
 

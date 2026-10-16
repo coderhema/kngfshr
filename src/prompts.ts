@@ -158,16 +158,43 @@ export function reminderPrompt(): ReplyPrompt {
 }
 
 /** One screening question. Options become a poll. A free-text question has no prompt. */
-export function questionPrompt(label: string, options: readonly string[]): ReplyPrompt {
-  const choices = options.slice(0, 12).map((option) => ({ id: option, label: option }));
+/**
+ * A form question as a poll with the form's exact options. WhatsApp polls hold 12 options:
+ * past that, the 11 best matches for the student's earlier words (else the first 11) plus Other.
+ * A vote comes back as the exact option text, so it maps straight onto the form.
+ */
+export function questionPrompt(label: string, options: readonly string[], extra: { multi?: boolean; hint?: string } = {}): ReplyPrompt {
+  const clean = [...new Set(options.map((option) => option.trim()).filter(Boolean))];
+  const shown = clean.length <= POLL_MAX_OPTIONS ? clean : trimmedOptions(clean, extra.hint ?? "");
+  const choices = shown.map((option) => ({ id: option, label: option }));
   return {
     kind: choices.length <= 3 ? "buttons" : "list",
     allowPoll: true,
+    ...(extra.multi ? { multi: true } : {}),
     title: label.slice(0, 80) || "One question",
     buttonText: "Answer",
-    footer: "Reply with one answer.",
+    footer: extra.multi ? "Pick every answer that applies." : "Reply with one answer.",
     sections: [{ title: "Answer", choices }],
   };
+}
+
+export const POLL_MAX_OPTIONS = 12;
+
+function trimmedOptions(options: readonly string[], hint: string): string[] {
+  const other = options.find((option) => /^other\b/i.test(option)) ?? "Other";
+  const words = new Set(hint.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 2));
+  const scored = options
+    .filter((option) => option !== other)
+    .map((option, index) => ({
+      option,
+      index,
+      score: option.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => words.has(word)).length,
+    }))
+    .sort((left, right) => right.score - left.score || left.index - right.index)
+    .slice(0, POLL_MAX_OPTIONS - 1)
+    .sort((left, right) => left.index - right.index)
+    .map((item) => item.option);
+  return [...scored, other];
 }
 
 export function confirmPrompt(): ReplyPrompt {

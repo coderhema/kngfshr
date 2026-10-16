@@ -331,7 +331,8 @@ describe("KngfshrBot", () => {
     expect(started[0]?.text).toContain("Nothing is submitted");
     expect(tinyfish.started).toHaveLength(0);
     const paused = await bot.refreshApplications();
-    expect(paused[0]?.text.toLowerCase()).toContain("confirm");
+    expect(paused[0]?.text.toLowerCase()).toContain("nothing is submitted");
+    expect(paused[0]?.text).not.toMatch(/https?:\/\/\S*cv|Reply confirm/i);
     expect(paused[0]?.imagePath).toContain(proofDir);
     expect(paused[0]?.prompt?.sections[0]?.choices.map((choice) => choice.id)).toEqual(["confirm", "cancel"]);
     expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");

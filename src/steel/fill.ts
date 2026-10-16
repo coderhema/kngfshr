@@ -1,4 +1,5 @@
 import { assertNever } from "../assert-never.js";
+import { fitAnswer } from "../jobs/missing-answers.js";
 import { skipsSignIn } from "../jobs/apply.js";
 
 export type FieldKind = "text" | "email" | "tel" | "url" | "number" | "date" | "file" | "select" | "radio" | "checkbox" | "password" | "hidden";
@@ -24,6 +25,8 @@ export interface FieldAsk {
   options: string[];
   /** Input kind, so a stand-in or parsed answer can match the field (number, date, text...). */
   kind?: FieldKind;
+  /** Checkbox group: the student may pick several. */
+  multi?: boolean;
 }
 
 /** One field the filler wrote, for the proof the student sees. */
@@ -41,6 +44,8 @@ export interface SteelPage {
   /** False when a dropdown opened and no choice matched the value. */
   fill(id: string, value: string): Promise<boolean | void>;
   select(id: string, value: string): Promise<void>;
+  /** Options of a custom dropdown (react-select). Null when the control is not one. */
+  comboOptions?(id: string): Promise<string[] | null>;
   upload(id: string, filePath: string): Promise<void>;
   check(id: string): Promise<void>;
   /** Click the first control whose visible name matches and is not a login or signup. */
@@ -257,10 +262,10 @@ export async function fillConfirmedApplication(page: SteelPage, input: FillInput
   if (await captchaStillBlocking(page, input, "confirm")) {
     return halted(page, "captcha", "The site asked for a captcha.", "captcha", filled);
   }
-  const after = await page.text();
-  const again = blockerFrom(after, page.url(), await page.fields());
+  const after = await settleAfterSubmit(page);
+  const again = confirmed(after, page.url()) ? null : blockerFrom(after, page.url(), await page.fields());
   if (again) return halted(page, again.step, again.notes, again.wall, filled);
-  if (!confirmed(after)) return halted(page, "submit", "The run finished without a clear submission.", null, filled);
+  if (!confirmed(after, page.url())) return halted(page, "submit", "The run finished without a clear submission.", null, filled);
   return {
     submitted: true,
     confirmation: confirmationLine(after),
@@ -309,10 +314,10 @@ export async function submitFilledPage(
   if (await captchaStillBlocking(page, input, "confirm")) {
     return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
   }
-  const after = await page.text();
-  const again = blockerFrom(after, page.url(), await page.fields());
+  const after = await settleAfterSubmit(page);
+  const again = confirmed(after, page.url()) ? null : blockerFrom(after, page.url(), await page.fields());
   if (again) return halted(page, again.step, again.notes, again.wall, []);
-  if (!confirmed(after)) return halted(page, "submit", "The run finished without a clear submission.", null, []);
+  if (!confirmed(after, page.url())) return halted(page, "submit", "The run finished without a clear submission.", null, []);
   return {
     submitted: true,
     confirmation: confirmationLine(after),
@@ -418,6 +423,22 @@ async function writeField(
     case "password":
       return;
     case "checkbox":
+      if ((field.options?.length ?? 0) > 1 && field.optionIds) {
+        const wanted = valueFor(field, profile)
+          .split(/\s*(?:,|;|\/|\band\b)\s*/i)
+          .map((part) => pickListed(field.label, part, field.options ?? []))
+          .filter(Boolean);
+        if (wanted.length === 0) {
+          if (field.required) asks.push({ ...askFor(field), multi: true });
+          return;
+        }
+        for (const choice of new Set(wanted)) {
+          const optionId = field.optionIds[choice];
+          if (optionId) await page.check(optionId);
+        }
+        filled.push({ label: field.label, value: [...new Set(wanted)].join(", ") });
+        return;
+      }
       if (field.required && /\b(terms|privacy|consent|agree)\b/i.test(field.label)) {
         await page.check(field.id);
         filled.push({ label: field.label || "Confirmation", value: "yes" });
@@ -450,6 +471,22 @@ async function writeField(
     case "text":
     case "email":
     case "tel": {
+      const combo = field.kind === "text" && page.comboOptions ? await page.comboOptions(field.id) : null;
+      if (combo && combo.length > 0) {
+        // A dropdown takes one of its own options, never free text and never an invented choice.
+        const picked = pickListed(field.label, valueFor(field, profile), combo);
+        if (!picked) {
+          if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
+          return;
+        }
+        const chosen = await page.fill(field.id, picked);
+        if (chosen === false) {
+          if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
+          return;
+        }
+        filled.push({ label: field.label || field.id, value: picked });
+        return;
+      }
       const value = writableValue(field, valueFor(field, profile));
       if (!value) {
         if (field.required) asks.push(askFor(field));
@@ -598,9 +635,23 @@ function optionScore(option: string, value: string): number {
 function askFor(field: PageField): FieldAsk {
   return {
     label: field.label || field.id,
-    options: [...(field.options ?? [])].filter((option) => option.trim()).slice(0, 12),
+    // Every real option; the poll trims to WhatsApp's 12 and adds Other when needed.
+    options: [...(field.options ?? [])].filter((option) => option.trim()),
     kind: field.kind,
   };
+}
+
+/**
+ * The listed option for a student's answer: the exact or closest fitting option, else "Other"
+ * when the form has one. Empty when nothing fits, so the student is asked instead of guessed for.
+ */
+export function pickListed(label: string, value: string, options: readonly string[]): string {
+  const answer = value.trim();
+  if (!answer || options.length === 0) return "";
+  const fitted = fitAnswer(label, answer, options);
+  const exact = options.find((option) => option.trim().toLowerCase() === fitted.trim().toLowerCase());
+  if (exact) return exact;
+  return options.find((option) => /^other\b/i.test(option.trim())) ?? "";
 }
 
 async function selectField(page: SteelPage, id: string, value: string): Promise<boolean> {
@@ -648,8 +699,19 @@ function captchaMention(text: string): boolean {
   return /\b(captcha|recaptcha|hcaptcha|turnstile)\b/i.test(text);
 }
 
-function confirmed(text: string): boolean {
-  return /\b(thank you for applying|thanks for applying|application (?:has been |was )?received|successfully submitted|we have received your application|your application has been submitted)\b/i.test(text);
+/** Greenhouse and others navigate to a thank-you page a few seconds after submit; wait for it (bounded). */
+async function settleAfterSubmit(page: SteelPage, budgetMs = 8_000): Promise<string> {
+  let text = await page.text();
+  for (let waited = 0; waited < budgetMs && !confirmed(text, page.url()); waited += 1_000) {
+    await page.wait(1_000);
+    text = await page.text();
+  }
+  return text;
+}
+
+export function confirmed(text: string, url = ""): boolean {
+  if (/\/confirmation(?:[/?#]|$)|[?&]submitted=true/i.test(url)) return true;
+  return /\b(thank you for applying|thanks for applying|application (?:has been |was )?received|successfully submitted|we have received your application|your application has been submitted|application has been submitted|thanks? you for your application)\b/i.test(text);
 }
 
 function confirmationLine(text: string): string {

@@ -140,7 +140,8 @@ export interface PollOption {
 export interface PollPayload {
   name: string;
   values: string[];
-  selectableCount: 1;
+  /** 1 = single choice; 0 = any number (WhatsApp multi-select). */
+  selectableCount: 0 | 1;
   messageSecret: Uint8Array;
   options: PollOption[];
 }
@@ -158,7 +159,7 @@ export function pollPayload(reply: Reply): PollPayload | null {
   return {
     name: name || "Choose one",
     values: options.map((option) => option.name),
-    selectableCount: 1,
+    selectableCount: reply.prompt.multi ? 0 : 1,
     messageSecret: randomBytes(32),
     options,
   };
@@ -172,13 +173,16 @@ function pollChoices(choices: readonly Choice[]): Choice[] {
   return [...rest.slice(0, room), ...pinned].slice(0, POLL_MAX);
 }
 
-export function choiceIdForVote(selected: readonly Uint8Array[], options: readonly PollOption[]): string | null {
+export function choiceIdForVote(selected: readonly Uint8Array[], options: readonly PollOption[], multi = false): string | null {
   const wanted = new Set(selected.map((item) => Buffer.from(item).toString("hex")));
+  const hits: string[] = [];
   for (const option of options) {
     const hash = createHash("sha256").update(Buffer.from(option.name)).digest("hex");
-    if (wanted.has(hash)) return option.id;
+    if (!wanted.has(hash)) continue;
+    if (!multi) return option.id;
+    hits.push(option.id);
   }
-  return null;
+  return hits.length > 0 ? hits.join(", ") : null;
 }
 
 /**
@@ -226,6 +230,8 @@ export interface StoredPoll {
   secret: Uint8Array;
   options: PollOption[];
   createdAt: number;
+  /** Multi-select poll: every chosen option is returned, joined by ", ". */
+  multi?: boolean;
 }
 
 export function sentMessageId(result: unknown): string {

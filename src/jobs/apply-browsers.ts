@@ -29,7 +29,7 @@ export interface ApplyFiller {
   /** Write one answer the student just sent and continue the held form. */
   answerHeld?(input: { sessionId: string; label: string; value: string }): Promise<"filled" | "ask" | "blocked" | "captcha" | "closed" | "failed">;
   /** The question currently waiting on a held session. */
-  pendingAsk?(sessionId: string): { label: string; options: string[] } | null;
+  pendingAsk?(sessionId: string): { label: string; options: string[]; multi?: boolean } | null;
 }
 
 /** A live page the student signs in on. Filling and submit stay on that same session. */
@@ -49,7 +49,7 @@ export interface SignInBrowser {
   }): Promise<{ kind: "captcha" | "ready"; sessionId: string; liveUrl: string; fields: Array<{ label: string; value: string }>; image: Uint8Array | null } | null>;
   liveUrl?(sessionId: string): string;
   /** The question currently waiting on a held session. */
-  pendingAsk?(sessionId: string): { label: string; options: string[] } | null;
+  pendingAsk?(sessionId: string): { label: string; options: string[]; multi?: boolean } | null;
   /** Submit the form the student just confirmed on that same session. */
   submitHeld(sessionId: string): Promise<RunSnapshot | null>;
   closeSignIn(sessionId: string): Promise<void>;
@@ -82,7 +82,7 @@ export interface BrowserApplyClient {
   /** Write one answer the student just sent and continue the held form. */
   answerHeld?(input: { sessionId: string; label: string; value: string }): Promise<"filled" | "ask" | "blocked" | "captcha" | "closed" | "failed">;
   /** The question currently waiting on a held session. */
-  pendingAsk?(sessionId: string): { label: string; options: string[] } | null;
+  pendingAsk?(sessionId: string): { label: string; options: string[]; multi?: boolean } | null;
   /** Interactive live view on a login wall. Null sends the guided handoff instead. */
   openSignIn?(input: { startUrl: string }): Promise<{ sessionId: string; liveUrl: string } | null>;
   signInState?(sessionId: string): Promise<"waiting" | "ready" | "closed">;
@@ -161,7 +161,7 @@ export class ApplyBrowsers implements BrowserApplyClient {
     return (await this.signIn?.answerHeld?.(input)) ?? "closed";
   }
 
-  pendingAsk(sessionId: string): { label: string; options: string[] } | null {
+  pendingAsk(sessionId: string): { label: string; options: string[]; multi?: boolean } | null {
     return this.fill?.pendingAsk?.(sessionId) ?? this.signIn?.pendingAsk?.(sessionId) ?? null;
   }
 

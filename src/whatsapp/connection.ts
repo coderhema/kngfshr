@@ -170,7 +170,7 @@ export type WaOutbound =
       } | null;
     }
   | {
-      poll: { name: string; values: string[]; selectableCount: 1; messageSecret: Uint8Array };
+      poll: { name: string; values: string[]; selectableCount: 0 | 1; messageSecret: Uint8Array };
       mentions?: string[];
     }
   | {
@@ -739,7 +739,7 @@ async function sendPoll(sock: WaSocket, deps: ConnectionDeps, reply: Reply, poll
   const mentions = reply.mentions && reply.mentions.length > 0 ? reply.mentions : undefined;
   const result = await sock.sendMessage(
     reply.jid,
-    { poll: { name: payload.name, values: payload.values, selectableCount: 1, messageSecret: payload.messageSecret }, ...(mentions ? { mentions } : {}) },
+    { poll: { name: payload.name, values: payload.values, selectableCount: payload.selectableCount, messageSecret: payload.messageSecret }, ...(mentions ? { mentions } : {}) },
     reply.quote ? { quoted: quotedWire(reply.quote) } : undefined,
   );
   const id = sentMessageId(result);
@@ -753,6 +753,7 @@ async function sendPoll(sock: WaSocket, deps: ConnectionDeps, reply: Reply, poll
     secret: payload.messageSecret,
     options: payload.options,
     createdAt: deps.now(),
+    ...(payload.selectableCount === 0 ? { multi: true } : {}),
   };
   polls.set(id, stored);
   deps.pollStore?.savePoll(stored);
@@ -809,7 +810,7 @@ function pollVoteInbound(
     warnPoll();
     return null;
   }
-  const selectedId = decoded.selected.length === 0 ? "" : choiceIdForVote(decoded.selected, stored.options);
+  const selectedId = decoded.selected.length === 0 ? "" : choiceIdForVote(decoded.selected, stored.options, stored.multi === true);
   if (selectedId === null) {
     warnPoll();
     return null;
