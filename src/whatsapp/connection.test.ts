@@ -167,8 +167,11 @@ class FakeSocket implements WaSocket {
     return "120363@g.us";
   }
 
+  pairingError: Error | null = null;
+
   async requestPairingCode(phone: string): Promise<string> {
     this.pairing.push(phone);
+    if (this.pairingError) throw this.pairingError;
     return "ABCD-EFGH";
   }
 
@@ -414,6 +417,44 @@ describe("runConnection", () => {
     sock.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 401 } } } });
     await pending;
   });
+
+  it("stops asking for codes while WhatsApp rate-limits the number", async () => {
+    const sockets: FakeSocket[] = [];
+    const logs: string[] = [];
+    let clock = 1_000;
+    let stop = false;
+    const pending = runConnection(
+      deps({
+        createSocket: async () => {
+          const sock = new FakeSocket();
+          sock.pairingError = new Error("rate-overlimit");
+          sockets.push(sock);
+          return sock;
+        },
+        authMode: "pairing",
+        pairingPhone: "2348012345678",
+        now: () => clock,
+        shouldStop: () => stop,
+        onLog: (_level, message) => logs.push(message),
+      }),
+    );
+    await waitFor(() => sockets.length === 1 && sockets[0]!.hasListener("connection.update"));
+    sockets[0]!.emit("connection.update", { qr: "one" });
+    await waitFor(() => logs.some((line) => line.includes("rate-limiting")));
+    sockets[0]!.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
+    await waitFor(() => sockets.length === 2 && sockets[1]!.hasListener("connection.update"));
+    sockets[1]!.emit("connection.update", { qr: "two" });
+    await new Promise((done) => setTimeout(done, 2_100));
+    expect(sockets[1]!.pairing).toEqual([]);
+    clock += 31 * 60_000;
+    sockets[1]!.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
+    await waitFor(() => sockets.length === 3 && sockets[2]!.hasListener("connection.update"));
+    sockets[2]!.emit("connection.update", { qr: "three" });
+    await waitFor(() => sockets[2]!.pairing.length === 1);
+    stop = true;
+    sockets[2]!.emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 428 } } } });
+    await pending;
+  }, 15_000);
 
   it("normalizes a trunk zero and retries when an unfinished pair is rejected", async () => {
     const sockets: FakeSocket[] = [];

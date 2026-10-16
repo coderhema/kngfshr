@@ -33,6 +33,13 @@ import { nextReconnectDelay, shouldReconnect, statusCodeFrom } from "./reconnect
  */
 const PAIRING_SETTLE_MS = 2_000;
 
+/**
+ * WhatsApp answers companion_hello with rate-overlimit after too many codes.
+ * Every new request extends the block, so wait before asking again.
+ */
+export const PAIRING_RATE_LIMIT_MS = 30 * 60_000;
+const pairingBlockedUntil = new WeakMap<object, number>();
+
 export interface ConnectionUpdate {
   connection?: "open" | "close" | "connecting";
   qr?: string;
@@ -306,6 +313,8 @@ async function bindSocket(
     const requestPairing = () => {
       if (pairingStarted) return;
       if (deps.authMode !== "pairing" || sock.authState.creds.registered || !deps.pairingPhone) return;
+      const blockedUntil = pairingBlockedUntil.get(deps) ?? 0;
+      if (deps.now() < blockedUntil) return;
       pairingStarted = true;
       const phone = normalizePairingPhone(deps.pairingPhone);
       void (async () => {
@@ -318,7 +327,13 @@ async function bindSocket(
           deps.onLog("info", "Needs pairing: open /pair");
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : "pairing failed";
-          deps.onLog("error", `Could not request a pairing code: ${message}`);
+          if (/rate-overlimit|429/i.test(message)) {
+            const until = deps.now() + PAIRING_RATE_LIMIT_MS;
+            pairingBlockedUntil.set(deps, until);
+            deps.onLog("error", `WhatsApp is rate-limiting pairing codes for this number. Next code after ${new Date(until).toISOString()}.`);
+          } else {
+            deps.onLog("error", `Could not request a pairing code: ${message}`);
+          }
         }
       })();
     };
