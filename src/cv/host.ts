@@ -46,6 +46,8 @@ export function startCvHost(options: {
   /** Secret for GET /dashboard. Empty hides the page. */
   dashboardToken?: string;
   dashboard?: () => TrafficSnapshot;
+  /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
+  storage?: () => unknown;
   attempts?: number;
   sleep?: (ms: number) => Promise<void>;
   google?: GoogleOauthHooks;
@@ -65,6 +67,7 @@ export function startCvHost(options: {
       pair,
       dashboardToken: options.dashboardToken ?? "",
       dashboard: options.dashboard,
+      storage: options.storage,
     });
   });
   return bindCvHost(server, options);
@@ -79,11 +82,17 @@ function handleHttp(
     pair: PairBoard;
     dashboardToken: string;
     dashboard?: () => TrafficSnapshot;
+    storage?: () => unknown;
   },
 ): void {
   const url = requestUrl(request.url);
   if (!url || request.method !== "GET") {
     response.writeHead(404).end();
+    return;
+  }
+  if (url.pathname === "/healthz/storage" && options.storage) {
+    response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+    response.end(`${JSON.stringify(options.storage())}\n`);
     return;
   }
   if (url.pathname === "/healthz") {

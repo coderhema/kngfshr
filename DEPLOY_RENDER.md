@@ -106,3 +106,7 @@ A push to the linked branch rebuilds the service. Render stops this instance, th
 `/healthz` only proves the process is listening. A failed WhatsApp login still passes the health check. Read the logs if messages stop.
 
 Secrets added after the first blueprint sync are not filled in by the YAML. Set new ones on the service's Environment page.
+
+## Pairing code after every deploy?
+
+Open `https://<service>.onrender.com/healthz/storage`. `"persistent": false` means the WhatsApp login is on the container's own disk, which each deploy wipes. Fix: Starter plan or higher, add a disk mounted at `/var/data`, set `DATA_DIR=/var/data`, leave `AUTH_DIR` unset, keep one instance, then pair once at `/pair?token=<PAIR_TOKEN>`. The boot log also warns about this.

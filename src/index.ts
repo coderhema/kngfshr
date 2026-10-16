@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync } from "node:fs";
+import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -105,6 +106,10 @@ async function main(): Promise<void> {
     slowRefresh?.stop();
     current?.end(new Error("shutdown"));
   };
+  const storage = storageStatus(process.env, config.authDir, readMountPoints());
+  const storageNote = storageWarning(storage);
+  if (storageNote) log.warn(storageNote);
+  else if (storage.onRender) log.info(`WhatsApp auth is on the ${storage.authMount} disk.`);
   process.on("SIGINT", () => shutdown("SIGINT"));
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   try {
@@ -114,6 +119,7 @@ async function main(): Promise<void> {
       pairToken: config.pairToken,
       pair: pairing,
       dashboardToken: config.dashboardToken,
+      storage: () => storage,
       dashboard: () => ({
         ...(held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),
         searches: recentSearches(),
