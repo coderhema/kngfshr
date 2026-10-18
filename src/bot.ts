@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { isSkipAnswer, looksLikeAnswerList, type AnswerReader } from "./jobs/missing-answers.js";
+import { isOtherOption, LONG_OPTION_LIST, matchOptions, profileOption } from "./jobs/option-match.js";
 
 import { assertNever } from "./assert-never.js";
 import { announcementAudience, announcementBody, announceGapMs, latestAnnouncement } from "./announce/changelog.js";
@@ -254,6 +255,8 @@ export class KngfshrBot {
   private readonly runHolds = new Map<string, RunHold>();
   private readonly signInNudged = new Set<string>();
   private pendingVoice: Reply[] = [];
+  /** How often each held question was asked again after the form refused an answer. */
+  private readonly heldReasks = new Map<string, number>();
   private voiceOffWarned = false;
   private readonly stickerAt = new Map<string, number>();
   /** Searches still running per student, so "still waiting?" gets an answer. */
@@ -1267,7 +1270,7 @@ export class KngfshrBot {
     // A greeting while a question is open is not an answer. Ask the same question again.
     if (isGreeting(text.trim())) return this.askIntake(message, "", missing, job, false);
     const read = readFieldReply(text, missing);
-    if ("reask" in read) return this.askIntake(message, read.reask, missing, job, false);
+    if ("reask" in read) return this.askIntake(message, read.reask, missing, job, false, read.choices);
     const answered = read.answered;
     const remembered = rememberFields(profile, answered.draft);
     const extras = { ...intake.extras, ...answered.extras };
@@ -1451,18 +1454,44 @@ ${result.text}` : lead);
    * Asks only the first open form question. A choice question carries a poll with the form's
    * real options; a text question is just the question. The next one goes out after an answer.
    */
-  private askIntake(
+  private async askIntake(
     message: InboundMessage,
     lead: string,
     fields: readonly NeededField[],
     job: { title: string; company: string; eligibilityNote: string },
     opening: boolean,
-  ): Reply[] {
-    const field = fields[0];
+    /** A poll of just these options (matches from a long list). Null sends no poll. */
+    choices?: string[] | null,
+  ): Promise<Reply[]> {
+    // A long list (country codes) is filled from the saved profile when exactly one option fits.
+    const notes: string[] = [];
+    let open = [...fields];
+    if (choices === undefined) {
+      const intake = this.deps.store.getIntake(message.senderJid);
+      const profile = this.deps.store.getProfile(message.senderJid);
+      while (intake && open[0] && open[0].key === "other" && (open[0].options?.length ?? 0) > LONG_OPTION_LIST) {
+        const picked = profileOption(open[0].label, open[0].options ?? [], profile);
+        if (!picked) break;
+        intake.extras = { ...intake.extras, [open[0].label]: picked };
+        notes.push(`${open[0].label}: ${picked} (from your profile).`);
+        open = open.slice(1);
+      }
+      if (intake && notes.length > 0) {
+        this.deps.store.saveIntake(intake);
+        if (open.length === 0) {
+          const search = this.deps.store.latestSearch(message.senderJid, this.now());
+          const next = await this.advanceIntake(message, intake, intake.listingId || search?.listings[0]?.id || "");
+          return [...this.deliverApply(message, notes.join("\n")), ...next];
+        }
+      }
+    }
+    const field = open[0];
     if (!field) return this.deliverApply(message, lead.trim() || "Paste the job link and I'll open the form.");
-    const text = `${lead}${askOneField(job, field, fields.length, job.eligibilityNote, opening)}`;
+    const filledNote = notes.length > 0 ? `${notes.join("\n")}\n\n` : "";
+    const text = `${filledNote}${lead}${askOneField(job, field, open.length, job.eligibilityNote, opening)}`;
     const options = field.options ?? [];
-    const prompt = options.length >= 2 ? questionPrompt(fieldLabel(field), options, { multi: field.multi === true }) : undefined;
+    const shown = choices === undefined ? (options.length <= LONG_OPTION_LIST ? options : []) : choices === null ? [] : [...choices, "Other"];
+    const prompt = shown.length >= 2 ? questionPrompt(fieldLabel(field), shown, { multi: field.multi === true && choices === undefined }) : undefined;
     return this.deliverApply(message, text, prompt);
   }
 
@@ -2342,10 +2371,14 @@ ${result.text}` : lead);
     now: number,
     multi = false,
   ): Reply {
-    const prompt = options.length > 0 ? questionPrompt(label, options, { multi }) : undefined;
+    const long = options.length > LONG_OPTION_LIST;
+    const prompt = options.length > 0 && !long ? questionPrompt(label, options, { multi }) : undefined;
+    const ask = long
+      ? `*${application.title || "This job"}* asks: ${label}\nType your answer (for a country, the name or a code like +234 works) and I'll find it in the form's list.`
+      : screeningQuestion(application.title, label);
     return {
       jid: application.userJid,
-      text: this.withTries(application.userJid, screeningQuestion(application.title, label), now),
+      text: this.withTries(application.userJid, ask, now),
       ...(prompt ? { prompt } : {}),
     };
   }
@@ -2553,8 +2586,33 @@ ${result.text}` : lead);
     if (!sessionId || !label) {
       return this.say(message.chatJid, stepFailureText("screening", "I lost the question on that form."));
     }
-    const answered = await this.deps.browser?.answerHeld?.({ sessionId, label, value: text });
+    const pending = this.deps.browser?.pendingAsk?.(sessionId);
+    const resolved = resolveHeldChoice(text, pending && pending.label === label ? pending.options : []);
+    if ("reply" in resolved) {
+      const prompt = resolved.choices ? questionPrompt(label, [...resolved.choices, "Other"]) : undefined;
+      return this.say(message.chatJid, `${resolved.reply} *${label}*`, prompt);
+    }
+    const value = resolved.value;
+    const answered = await this.deps.browser?.answerHeld?.({ sessionId, label, value });
     const now = this.now();
+    if (answered === "ask") {
+      const next = this.deps.browser?.pendingAsk?.(sessionId);
+      if (next && next.label === label) {
+        // The form did not take that answer. Say so once with the question; after that, text only.
+        // The same poll is never resent on its own.
+        const key = `${sessionId}|${label}`;
+        const tries = (this.heldReasks.get(key) ?? 0) + 1;
+        this.heldReasks.set(key, tries);
+        this.deps.store.markApplication(running.id, "running", `ask:${label}`, now, storedHeldQuestion(sessionId));
+        this.holdRun(running);
+        const short = next.options.length >= 2 && next.options.length <= LONG_OPTION_LIST && tries === 1;
+        const text =
+          tries === 1
+            ? `The form didn't accept "${value.slice(0, 80)}" for *${label}*. ${short ? "Pick one of its options:" : "Type it another way (for example the exact option name)."}`
+            : `The form still won't take that for *${label}*. Type the exact option as it appears on the form, or reply cancel to stop. Nothing was submitted.`;
+        return this.say(message.chatJid, this.withTries(message.senderJid, text, now), short ? questionPrompt(label, next.options, { multi: next.multi === true }) : undefined);
+      }
+    }
     switch (answered) {
       case "filled": {
         this.deps.store.markApplication(running.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
@@ -3906,9 +3964,12 @@ function hasAnswers(answered: { draft: ProfileDraft; extras: Record<string, stri
 export function readFieldReply(
   text: string,
   missing: readonly NeededField[],
-): { answered: { draft: ProfileDraft; extras: Record<string, string> } } | { reask: string } {
+): { answered: { draft: ProfileDraft; extras: Record<string, string> } } | { reask: string; choices?: string[] | null } {
   const current = missing[0];
   if (!current) return { answered: { draft: {}, extras: {} } };
+  if ((current.options?.length ?? 0) > LONG_OPTION_LIST && isOtherOption(text)) {
+    return { reask: "Type your answer and I'll match it to the form's list.\n\n", choices: null };
+  }
   const vote = optionVote(text, missing);
   if (vote) return { answered: vote };
   if (missing.length > 1) {
@@ -3917,7 +3978,22 @@ export function readFieldReply(
   }
   const draft: ProfileDraft = {};
   const extras: Record<string, string> = {};
-  if ((current.options?.length ?? 0) >= 2) {
+  const options = current.options ?? [];
+  // "Other" on a poll whose form has no Other option: the student types their own answer.
+  if (options.length >= 2 && isOtherOption(text) && (options.length > LONG_OPTION_LIST || !options.some(isOtherOption))) {
+    return { reask: "Type your answer and I'll match it to the form's list.\n\n", choices: null };
+  }
+  if (options.length > LONG_OPTION_LIST) {
+    const hits = matchOptions(text, options);
+    if (hits.length === 1) {
+      applyAnswer(current, hits[0]!, draft, extras);
+      return { answered: { draft, extras } };
+    }
+    if (hits.length === 0) return { reask: `I couldn't find "${text.trim().slice(0, 60)}" in the form's list.\n\n`, choices: null };
+    if (hits.length <= LONG_OPTION_LIST - 1) return { reask: "A few options fit. Pick yours:\n\n", choices: hits };
+    return { reask: "That fits too many options. Type a bit more.\n\n", choices: null };
+  }
+  if (options.length >= 2) {
     const picked = numberedOption(current, text) ?? matchFieldOption(current, text);
     if (!picked) return { reask: "That isn't one of the choices for this one.\n\n" };
     applyAnswer(current, picked, draft, extras);
@@ -3927,6 +4003,27 @@ export function readFieldReply(
   const one = answersFrom(text, [current]);
   if (!hasAnswers(one)) return { reask: `${NO_ANSWER_READ}\n\n` };
   return { answered: one };
+}
+
+/**
+ * A reply to a live form question. Short lists go to the form as typed (the filler fits them).
+ * A long list (country codes) is matched here: one hit is the answer, a few hits get a poll of
+ * just those, none or too many ask for a clearer answer. "Other" on a poll whose form has no
+ * Other option asks the student to type their answer.
+ */
+export function resolveHeldChoice(text: string, options: readonly string[]): { value: string } | { reply: string; choices?: string[] } {
+  const typed = text.trim();
+  if (options.length < 2) return { value: typed };
+  // On a long list the student never saw the form's own Other, so "Other" means "let me type it".
+  if (isOtherOption(typed) && (options.length > LONG_OPTION_LIST || !options.some(isOtherOption))) {
+    return { reply: "Type your answer and I'll match it to the form's list for" };
+  }
+  if (options.length <= LONG_OPTION_LIST) return { value: typed };
+  const hits = matchOptions(typed, options);
+  if (hits.length === 1) return { value: hits[0]! };
+  if (hits.length === 0) return { reply: `I couldn't find "${typed.slice(0, 60)}" in the form's list. Type it the usual way (for example "Nigeria" or "+234") for` };
+  if (hits.length <= LONG_OPTION_LIST - 1) return { reply: "A few options fit. Pick yours for", choices: hits };
+  return { reply: "That fits too many options. Type a bit more for" };
 }
 
 /** "2" (or "1, 3" for a multi-select) picks by the number shown next to each option. */

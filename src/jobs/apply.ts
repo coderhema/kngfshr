@@ -393,7 +393,7 @@ function readAsks(value: unknown): ScreeningAsk[] {
     const record = asRecord(item);
     if (!record || typeof record.label !== "string" || !record.label.trim()) continue;
     const options = Array.isArray(record.options)
-      ? record.options.filter((option): option is string => typeof option === "string" && option.trim().length > 0).map((option) => option.trim()).slice(0, 12)
+      ? record.options.filter((option): option is string => typeof option === "string" && option.trim().length > 0).map((option) => option.trim()).slice(0, 400)
       : [];
     asks.push({ label: record.label.trim(), options });
   }

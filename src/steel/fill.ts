@@ -1,5 +1,6 @@
 import { assertNever } from "../assert-never.js";
 import { fitAnswer } from "../jobs/missing-answers.js";
+import { LONG_OPTION_LIST, matchOptions, profileOption } from "../jobs/option-match.js";
 import { skipsSignIn } from "../jobs/apply.js";
 
 export type FieldKind = "text" | "email" | "tel" | "url" | "number" | "date" | "file" | "select" | "radio" | "checkbox" | "password" | "hidden";
@@ -445,7 +446,7 @@ async function writeField(
       } else if (field.required) asks.push({ label: field.label || "Confirmation", options: [] });
       return;
     case "radio": {
-      const choice = selectValue(field, valueFor(field, profile));
+      const choice = selectValue(field, choiceValue(field, profile, field.options ?? []));
       const optionId = choice ? field.optionIds?.[choice] : "";
       if (!choice || !optionId) {
         if (field.required) asks.push(askFor(field));
@@ -456,7 +457,7 @@ async function writeField(
       return;
     }
     case "select": {
-      const value = selectValue(field, valueFor(field, profile));
+      const value = selectValue(field, choiceValue(field, profile, field.options ?? []));
       if (!value) {
         if (field.required) asks.push(askFor(field));
         return;
@@ -474,7 +475,7 @@ async function writeField(
       const combo = field.kind === "text" && page.comboOptions ? await page.comboOptions(field.id) : null;
       if (combo && combo.length > 0) {
         // A dropdown takes one of its own options, never free text and never an invented choice.
-        const picked = pickListed(field.label, valueFor(field, profile), combo);
+        const picked = pickListed(field.label, choiceValue(field, profile, combo), combo);
         if (!picked) {
           if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
           return;
@@ -603,10 +604,23 @@ function firstUrl(raw: string): string {
 }
 
 /** A select value that is one of the visible choices. A long list can still take a value the page has further down. */
+/**
+ * The answer for a choice control: what the student gave, else what their saved profile points to
+ * (a "Country +234" list from their phone number). Empty when neither fits.
+ */
+function choiceValue(field: PageField, profile: FillProfile, options: readonly string[]): string {
+  const given = valueFor(field, profile);
+  if (given) return given;
+  return profileOption(field.label, options, { phone: profile.phone });
+}
+
 function selectValue(field: PageField, value: string): string | null {
   const options = field.options ?? [];
   if (!value) return null;
   if (options.length === 0) return value;
+  const hits = matchOptions(value, options);
+  if (hits.length === 1) return hits[0] ?? null;
+  if (hits.length > 1 && options.length > LONG_OPTION_LIST) return null;
   let best = "";
   let bestRank = 99;
   for (const option of options) {
@@ -648,6 +662,10 @@ function askFor(field: PageField): FieldAsk {
 export function pickListed(label: string, value: string, options: readonly string[]): string {
   const answer = value.trim();
   if (!answer || options.length === 0) return "";
+  // "Nigeria" -> "Nigeria +234", never "Niger +227"; "+234" -> the one option with that code.
+  const hits = matchOptions(answer, options);
+  if (hits.length === 1) return hits[0] ?? "";
+  if (hits.length > 1 && options.length > LONG_OPTION_LIST) return "";
   const fitted = fitAnswer(label, answer, options);
   const exact = options.find((option) => option.trim().toLowerCase() === fitted.trim().toLowerCase());
   if (exact) return exact;

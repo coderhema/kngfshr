@@ -264,6 +264,7 @@ export function askOneField(
   const label = raw.charAt(0).toUpperCase() + raw.slice(1);
   lines.push(left > 1 && !opening ? `*${label}* (${left} left)` : `*${label}*`);
   if (field.key === "cv") lines.push("Send your CV here as a PDF, Word file, or photo.");
+  else if ((field.options?.length ?? 0) > 12) lines.push("Type your answer and I'll find it in the form's list (for a country, the name or a code like +234 works).");
   else if ((field.options?.length ?? 0) >= 2) lines.push(field.multi ? "Pick every answer that applies in the poll." : "Pick one answer in the poll.");
   else if (isOpenQuestion(label)) lines.push("Reply with your answer in your own words. A few sentences is fine.");
   else lines.push("Reply with your answer.");
