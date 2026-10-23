@@ -398,6 +398,7 @@ async function searchJobs(args: Record<string, unknown>, ctx: StudentToolContext
     stageWaived: speech?.stageWaived ?? false,
     workplace: speech?.workplace ?? fromArgs.workplace,
     pay: speech?.pay ?? null,
+    posted: speech?.posted ?? null,
   };
   const draft = applyJobsCommand(
     ctx.store.getSearchDraft(ctx.userJid, ctx.now),

@@ -68,7 +68,7 @@ describe("KngfshrBot", () => {
     expect(tinyfish.searches[0]?.countryCode).toBe("NG");
     expect(replies[0]?.jid).toBe(GROUP);
     expect(replies[0]?.text).toContain("@15550002222");
-    expect(replies[0]?.text).toContain("- *1. Ward nurse* — Kuda, Lagos, Nigeria");
+    expect(replies[0]?.text).toContain("- *1.* Posted date unknown\n  *Ward nurse* — Kuda, Lagos, Nigeria");
     expect(replies[0]?.text).toContain("Lagos, Nigeria");
     expect(replies[0]?.text).toContain("https://apply.workable.com/j/nurse");
     expect(replies[0]?.text).toContain("https://boards.greenhouse.io/acme/jobs/9");
@@ -112,14 +112,14 @@ describe("KngfshrBot", () => {
     expect(tinyfish.searches).toEqual([]);
     const body = replies.map((reply) => reply.text).join("\n");
     expect(replies.length).toBeGreaterThan(1);
-    expect(replies[0]?.text.match(/^- \*\d+\. /gm)).toHaveLength(10);
+    expect(replies[0]?.text.match(/^- \*\d+\.\* /gm)).toHaveLength(10);
     expect(replies.filter((reply) => reply.previewUrl)).toHaveLength(1);
     expect(replies[0]?.previewUrl).toBe("https://jobs.example/intern-2");
     expect(replies.every((reply) => !reply.text.trim().startsWith("http"))).toBe(true);
     expect(replies.at(-1)?.text).toContain("Reply with a number to apply");
-    expect(body).toContain("- *1. Intern 02* — Kuda, Remote");
+    expect(body).toMatch(/- \*1\.\* [^\n]*\n  \*Intern 02\* — Kuda, Remote/);
     expect(body).toContain("Intern 01");
-    expect(body).toContain("Deadline: 2026-11-20");
+    expect(body).toContain("Deadline Nov 20");
     expect(body).toContain("Remote");
     for (let n = 1; n <= 12; n += 1) expect(body).toContain(`https://jobs.example/intern-${n}`);
     const rank = store.latestSearch(USER)?.listings.find((item) => item.title === "Intern 12")?.rank;
@@ -145,7 +145,7 @@ describe("KngfshrBot", () => {
     const waiting = await empty.bot.handle(message({ id: "s3", text: "!jobs nurse" }), BOT);
     expect(empty.tinyfish.searches.length).toBeGreaterThan(1);
     const body = waiting.map((reply) => reply.text).join("\n");
-    expect(body).toContain("*1. Ward nurse*");
+    expect(body).toMatch(/\*1\.\* [^\n]*\n  \*Ward nurse\*/);
     expect(body).toContain("https://boards.greenhouse.io/acme/jobs/9");
     expect(body).toContain("Reply with a number to apply");
     expect(waiting.some((reply) => reply.previewUrl === "https://boards.greenhouse.io/acme/jobs/9")).toBe(true);
@@ -2520,7 +2520,7 @@ describe("KngfshrBot", () => {
     expect(filters[0]?.text.toLowerCase()).toContain("remote");
 
     const results = await bot.handle(message({ id: "r", text: "!results" }), BOT);
-    expect(results[0]?.text).toContain("1. ");
+    expect(results[0]?.text).toContain("*1.* ");
 
     const picked = await bot.handle(message({ id: "n", text: "1" }), BOT);
     expect(picked[0]?.text).toContain("PDF");
@@ -2546,7 +2546,7 @@ describe("KngfshrBot", () => {
       }),
       BOT,
     );
-    expect(groupResults[0]?.text).toContain("1. ");
+    expect(groupResults[0]?.text).toContain("*1.* ");
     const numbered = await bot.handle(
       message({
         id: "gn",
@@ -2646,7 +2646,7 @@ describe("KngfshrBot", () => {
       }),
       BOT,
     );
-    expect(quotedStanza[0]?.text).toContain("*1. Ward nurse*");
+    expect(quotedStanza[0]?.text).toMatch(/\*1\.\* [^\n]*\n  \*Ward nurse\*/);
     expect(quotedStanza[0]?.mentions).toEqual([USER]);
     expect(quotedStanza[0]?.quote).toMatchObject({ id: "qr-id" });
 

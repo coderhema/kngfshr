@@ -58,6 +58,8 @@ export interface SearchHit {
   atsOpen?: boolean;
   /** ISO date the ATS last updated the role. */
   atsUpdated?: string;
+  /** Pay the source listed, such as "$25/hr". */
+  pay?: string;
 }
 
 export interface ListingDraft {
@@ -77,6 +79,8 @@ export interface ListingDraft {
   workplace?: string;
   /** One line from the description. Empty when there isn't one. */
   summary?: string;
+  /** Listed pay, such as "$25/hr". Empty when the posting lists none. */
+  pay?: string;
   /** Raw posted-date text from a search hit, before it is parsed. */
   posted?: string;
   /** True when an ATS board API listed this role as open. */
@@ -99,6 +103,8 @@ export interface Listing {
   commitment: string;
   workplace: string;
   summary: string;
+  /** Listed pay. Empty when the posting lists none; older saved rows have none. */
+  pay?: string;
 }
 
 export interface SavedSearch {

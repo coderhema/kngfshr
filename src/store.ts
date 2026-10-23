@@ -506,8 +506,8 @@ export class Store {
       `INSERT INTO catalog (
          id, source_id, external_id, title, organisation, url, type, field, skills_json,
          country, city, remote, visa, international, education_json, final_year_only,
-         student_eligible, deadline_at, posted_at, commitment, summary, snippet, active, fetched_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         student_eligible, deadline_at, posted_at, commitment, summary, snippet, active, fetched_at, pay
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(source_id, external_id) DO UPDATE SET
          id = excluded.id,
          title = excluded.title,
@@ -530,7 +530,8 @@ export class Store {
          summary = excluded.summary,
          snippet = excluded.snippet,
          active = excluded.active,
-         fetched_at = excluded.fetched_at`,
+         fetched_at = excluded.fetched_at,
+         pay = excluded.pay`,
     );
     this.transaction(() => {
       for (const listing of listings) {
@@ -559,6 +560,7 @@ export class Store {
           listing.snippet,
           listing.active ? 1 : 0,
           listing.fetchedAt,
+          listing.pay ?? "",
         );
       }
     });
@@ -1127,8 +1129,8 @@ export class Store {
       const insert = this.db.prepare(
         `INSERT INTO listings (
            id, search_id, rank, title, site_name, url, snippet, place, deadline,
-           posted_at, commitment, workplace, summary
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           posted_at, commitment, workplace, summary, pay
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       input.listings.forEach((listing, index) => {
         const listingId = randomUUID();
@@ -1139,6 +1141,7 @@ export class Store {
         const commitment = listing.commitment ?? "";
         const workplace = listing.workplace ?? "";
         const summary = listing.summary ?? "";
+        const pay = (listing.pay ?? "").slice(0, 60);
         insert.run(
           listingId,
           id,
@@ -1153,6 +1156,7 @@ export class Store {
           commitment,
           workplace,
           summary,
+          pay,
         );
         listings.push({
           id: listingId,
@@ -1168,6 +1172,7 @@ export class Store {
           commitment,
           workplace,
           summary,
+          pay,
         });
       });
     });
@@ -1747,6 +1752,7 @@ export class Store {
         commitment: text(row, "commitment"),
         workplace: text(row, "workplace"),
         summary: text(row, "summary"),
+        pay: text(row, "pay"),
       }));
   }
 
@@ -1959,6 +1965,7 @@ function catalogFrom(row: Record<string, SQLOutputValue>): CatalogListing {
     deadlineAt: optionalInteger(row, "deadline_at"),
     postedAt: positiveTime(optionalInteger(row, "posted_at")),
     commitment: text(row, "commitment"),
+    pay: text(row, "pay"),
     summary: text(row, "summary"),
     snippet: text(row, "snippet"),
     active: integer(row, "active") === 1,
@@ -1978,12 +1985,14 @@ function migrateListings(db: DatabaseSync): void {
   addColumn(db, "listings", "commitment", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "listings", "workplace", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "listings", "summary", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "listings", "pay", "TEXT NOT NULL DEFAULT ''");
 }
 
 function migrateCatalog(db: DatabaseSync): void {
   addColumn(db, "catalog", "posted_at", "INTEGER");
   addColumn(db, "catalog", "commitment", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "catalog", "summary", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "catalog", "pay", "TEXT NOT NULL DEFAULT ''");
 }
 
 function columnNames(db: DatabaseSync, table: string): Set<string> {

@@ -1,4 +1,5 @@
 import type { PayAsk } from "../jobs/pay.js";
+import type { PostedWindow } from "../jobs/posted-window.js";
 import type { Stage, Workplace } from "../jobs/slots.js";
 
 export type OpportunityType = "job" | "internship" | "opportunity";
@@ -38,6 +39,8 @@ export interface IngestedPosting {
   deadlineText: string;
   /** When the company posted the role, epoch ms. Null when the source did not say. */
   postedAt: number | null;
+  /** Pay label from a structured source field, such as "$192k–$216k". Empty when the source lists none. */
+  pay?: string;
   audienceHint: AudienceHint;
   /** ISO 3166-1 alpha-2 from the source, when the location text does not name a country. */
   countryCode?: string;
@@ -67,6 +70,8 @@ export interface CatalogListing {
   postedAt: number | null;
   /** internship, full-time, job, programme, or another label the source actually used. */
   commitment: string;
+  /** Listed pay, such as "₦300k–₦450k/month". Empty or missing when the posting lists none. Never estimated. */
+  pay?: string;
   /** One sentence from the description. Empty when the page did not describe the role. */
   summary: string;
   snippet: string;
@@ -109,6 +114,8 @@ export interface OpportunityQuery {
   workplace?: Workplace | null;
   /** Ranks postings that state enough pay first and drops ones that state less. */
   pay?: PayAsk | null;
+  /** Only roles with a known posted date inside this window. */
+  posted?: PostedWindow | null;
 }
 
 export type FitBand = "recommend" | "ask" | "skip";

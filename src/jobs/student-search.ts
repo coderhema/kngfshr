@@ -9,10 +9,12 @@ import { profileSecrets, scrubSecrets } from "../privacy.js";
 import type { RateLimiter } from "../rate-limit.js";
 import type { Store } from "../store.js";
 import type { TinyFish } from "../tinyfish/client.js";
-import { silentLogger, type Logger, type SavedSearch } from "../types.js";
+import { silentLogger, type Logger, type Profile, type SavedSearch } from "../types.js";
 import { mergeSearchQuery } from "./constraints.js";
 import { findRankedListings } from "./find.js";
 import { linkedOpenings } from "./open-link.js";
+import { newestFirst, splitByPosted } from "./posted-window.js";
+import { nearFirst, type PlacePreference } from "./near.js";
 import { upgradeListedApplyUrls } from "./read-posting.js";
 import { commandFromDraft, queryIsBlank, rememberQuery, SESSION_GAP_MS, type SearchDraft } from "./search-draft.js";
 
@@ -136,17 +138,24 @@ async function finish(
   const fetchPage = input.tinyfish
     ? (url: string) => input.tinyfish?.fetchPage(url) ?? Promise.resolve("")
     : undefined;
-  const ranked = await linkedOpenings({
+  const linked = await linkedOpenings({
     hits: upgraded.hits,
     store,
     now,
     fetchImpl: input.fetchImpl,
     ...(fetchPage ? { fetchPage } : {}),
   });
-  if (ranked.length === 0) {
+  if (linked.length === 0) {
     store.saveSearchDraft(userJid, { ...remembered, offer: null }, now);
     return { kind: "miss", text: CATALOG_MISS };
   }
+  const dated = postedWindowPick(linked, query, now);
+  if (!dated) {
+    store.saveSearchDraft(userJid, { ...remembered, offer: null }, now);
+    return { kind: "miss", text: nothingDatedText(query) };
+  }
+  // No place named in this search: their saved city (or remote) first, then their country, newest first within each.
+  const ranked = query.location.trim() || query.remoteOnly ? dated.hits : nearFirst(dated.hits, placePreference(profile), (hit) => hit.listing);
   const secrets = profileSecrets(profile);
   const search = store.saveSearch({
     userJid,
@@ -167,10 +176,48 @@ async function finish(
   const echo = broadened
     ? `${filterEcho(broadened)}\nNothing open matched ${filterEcho(query).replace(/^Looking for: /, "")} exactly, so I widened it.`
     : filterEcho(found.asked);
-  const notes = [found.widened ? COUNTRY_WIDENED : "", found.partial ? STILL_CHECKING_SOURCES : ""].filter(Boolean).join("\n");
+  const notes = [dated.note, found.widened ? COUNTRY_WIDENED : "", found.partial ? STILL_CHECKING_SOURCES : ""].filter(Boolean).join("\n");
   const lead = notes ? `${echo}\n${notes}` : echo;
   const unresolved = upgraded.unresolvedLinkedIn ? `\n${LINKEDIN_UNRESOLVED}` : "";
   return { kind: "found", search, ranked, pages: pages.map((page, index) => (index === 0 ? `${lead}${unresolved}\n\n${page}` : page)) };
+}
+
+/**
+ * Newest first. With a date window ("today", "last 3 days"), only roles whose source gave a posted
+ * date inside it. When none qualify, the most recent dated roles follow a plain note, labeled by date.
+ * Roles without a posted date never count as "today"; they are left out and counted in the note.
+ * Null when a window was asked for and no matching role has any posted date.
+ */
+export function postedWindowPick(
+  hits: readonly RankedHit[],
+  query: OpportunityQuery,
+  now: number,
+): { hits: RankedHit[]; note: string } | null {
+  const postedOf = (hit: RankedHit) => hit.listing.postedAt;
+  const window = query.posted ?? null;
+  if (!window) return { hits: newestFirst(hits, postedOf), note: "" };
+  const split = splitByPosted(hits, window, now, postedOf);
+  const unknown = split.undated.length > 0
+    ? `${split.undated.length} more ${split.undated.length === 1 ? "match has" : "matches have"} no posted date, so I left ${split.undated.length === 1 ? "it" : "them"} out.`
+    : "";
+  if (split.inWindow.length > 0) {
+    return { hits: split.inWindow, note: [`Posted ${window.label}, newest first.`, unknown].filter(Boolean).join(" ") };
+  }
+  if (split.older.length === 0) return null;
+  return {
+    hits: split.older.slice(0, 10),
+    note: [`Nothing matching was posted ${window.label}. These are the most recent ones, with their posted dates.`, unknown].filter(Boolean).join(" "),
+  };
+}
+
+function placePreference(profile: Profile | null): PlacePreference | null {
+  if (!profile) return null;
+  return { city: profile.city ?? "", country: profile.basedCountry ?? "", wantsRemote: profile.wantsRemote ?? null };
+}
+
+function nothingDatedText(query: OpportunityQuery): string {
+  const label = query.posted?.label ?? "recently";
+  return `Nothing matching was posted ${label}, and none of the matches show a posted date, so I can't tell how new they are. Say the same search without the date and I'll list them.`;
 }
 
 /**

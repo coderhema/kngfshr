@@ -19,6 +19,7 @@ import { collectYcRoles, isStartupResult, wantsYcBlob } from "./yc.js";
 import { withLiveContext } from "./live-context.js";
 import { FRESH_WINDOW_MS, isRecentOpening } from "./freshness.js";
 import { applyPayAsk } from "./pay.js";
+import { splitByPosted } from "./posted-window.js";
 import { publicSourcesForRuntime } from "./public.js";
 import { preferFetchedApplyUrls } from "./read-posting.js";
 import { canonicalApplyUrl, dedupeOpenings, hostnameOf, isApplyUrl, isJobPosting, selectListings, type JobSearchRequest } from "./search.js";
@@ -107,7 +108,7 @@ async function retrieve(input: FindInput): Promise<Omit<FindResult, "widened">> 
   let partial = false;
   const log = input.log ?? silentLogger;
   let checked = "";
-  if (ranked.length < THIN_MATCHES && (input.tinyfish || sources)) {
+  if (usable(ranked, input.query, input.now) < THIN_MATCHES && (input.tinyfish || sources)) {
     const reader = avatureReader(input.tinyfish);
     await withSearchTrace(async () => {
       await withLiveContext({ query: input.query, reader }, async () => {
@@ -132,6 +133,12 @@ async function retrieve(input: FindInput): Promise<Omit<FindResult, "widened">> 
   }
   const miss = ranked.length === 0 ? [noMatchMessage(input.query), checked].filter(Boolean).join("\n") : null;
   return { ranked, catalogEmpty, partial, asked: input.query, miss };
+}
+
+/** Hits that can be shown. With a date window, only ones posted inside it, so "today" still checks live sources. */
+function usable(ranked: readonly RankedHit[], query: OpportunityQuery, now: number): number {
+  if (!query.posted) return ranked.length;
+  return splitByPosted(ranked, query.posted, now, (hit) => hit.listing.postedAt).inWindow.length;
 }
 
 /** Hard filters, open only, dedupe, newest first. The ranker owns the hard filters and the remote rule. */
@@ -416,8 +423,8 @@ function livePosting(hit: SearchHit, index: number, now: number): {
   const saysRemote = /\bremote\b|work from home/i.test(`${hit.title}\n${hit.snippet}`);
   const postedAt = parsePostedAt(hit.posted, now) ?? parsePostedAt(postedPhrase(hit.snippet), now);
   const atsUpdatedAt = parsePostedAt(hit.atsUpdated, now);
-  const freshPosted = postedAt !== null && now - postedAt <= FRESH_WINDOW_MS;
-  const keptPosted = freshPosted ? postedAt : (atsUpdatedAt ?? postedAt);
+  // Only the posted date the source gave. An ATS "updated" date is not a posted date, so it never stands in for one.
+  const keptPosted = postedAt;
   return {
     atsOpen: hit.atsOpen === true,
     atsUpdatedAt,
@@ -430,6 +437,7 @@ function livePosting(hit: SearchHit, index: number, now: number): {
       locationText: hit.snippet,
       workplace: saysRemote ? "remote" : "",
       description: hit.snippet.replace(/\s+/g, " ").trim(),
+      ...(hit.pay ? { pay: hit.pay } : {}),
       ...(keptPosted === null ? {} : { postedAt: keptPosted }),
     }),
   };

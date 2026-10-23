@@ -139,9 +139,11 @@ describe("source adapters", () => {
         title: "Support engineer",
         absolute_url: "https://boards.greenhouse.io/gitlab/jobs/9",
         location: { name: "Remote" },
-        updated_at: "2026-10-11T08:00:00.000Z",
+        updated_at: "2026-10-20T08:00:00.000Z",
+        first_published: "2026-10-11T08:00:00.000Z",
       }],
     });
+    // first_published is the posted date; updated_at moves on every edit.
     expect(greenhouse?.[0]?.postedAt).toBe(Date.parse("2026-10-11T08:00:00.000Z"));
 
     const lever = postingsFromLever(spec({ id: "lever:spotify", adapter: "lever", organisation: "Spotify" }), [

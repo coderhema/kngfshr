@@ -157,7 +157,9 @@ describe("Bloomberg UK internships", () => {
     expect(found.ranked.every((hit) => hit.listing.organisation.toLowerCase().includes("bloomberg"))).toBe(true);
     expect(found.ranked.every((hit) => hit.listing.country === "GB")).toBe(true);
     expect(found.ranked.every((hit) => hit.listing.remote !== "remote")).toBe(true);
-    expect(found.ranked.every((hit) => (hit.listing.postedAt ?? 0) >= Date.UTC(2026, 0, 1))).toBe(true);
+    // The ATS still lists the Lever role, but it keeps its real 2019 posted date; an "updated" date is never shown as posted.
+    expect(found.ranked.map((hit) => hit.listing.postedAt)).toEqual([expect.any(Number), Date.UTC(2019, 2, 1)]);
+    expect(found.ranked[0]?.listing.postedAt ?? 0).toBeGreaterThanOrEqual(Date.UTC(2026, 0, 1));
     const body = found.ranked.map((hit) => `${hit.listing.title} ${hit.listing.url}`).join("\n");
     expect(body).not.toMatch(/linkedin\.com\/jobs\/(?!view)|averydennison|cisco|monzo|opportunitiesforyouth|palantir|15000/i);
     store.close();

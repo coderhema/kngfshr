@@ -1,6 +1,7 @@
 import { normalizeCountryCode } from "../opportunities/places.js";
 import type { IngestedPosting } from "../opportunities/types.js";
 import { asRecord, boolField, idField, objectArray, stringField } from "./json.js";
+import { ashbyPay, greenhousePay, leverPay, remoteOkPay, schemaPay, sourcePayText } from "../jobs/listed-pay.js";
 import { parsePostedAt } from "./posted.js";
 import { posting } from "./posting.js";
 import type { CollectResult, Source, SourceClient, SourceSpec } from "./types.js";
@@ -10,7 +11,7 @@ export function greenhouseSource(spec: SourceSpec): Source {
     id: spec.id,
     async collect(client: SourceClient): Promise<CollectResult> {
       const body = await client.getJson(
-        `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(spec.board)}/jobs`,
+        `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(spec.board)}/jobs?pay_transparency=true`,
       );
       const jobs = postingsFromGreenhouse(spec, body);
       if (!jobs) return { complete: false, postings: [] };
@@ -40,7 +41,9 @@ export function postingsFromGreenhouse(spec: SourceSpec, body: unknown): Ingeste
         url,
         locationText: location ? stringField(location, "name") : "",
         deadlineText: stringField(job, "application_deadline"),
-        postedAt: parsePostedAt(job.updated_at) ?? parsePostedAt(job.first_published),
+        // first_published is the posted date; updated_at changes on any edit, so it is not used as one.
+        postedAt: parsePostedAt(job.first_published),
+        pay: greenhousePay(job.pay_input_ranges),
         audienceHint: spec.audienceHint,
       }),
     );
@@ -105,11 +108,12 @@ export function postingsFromLever(spec: SourceSpec, body: unknown): IngestedPost
         organisation: spec.organisation,
         url,
         locationText: categories ? stringField(categories, "location") : "",
-        description: stringField(job, "descriptionPlain"),
+        description: [stringField(job, "descriptionPlain"), stringField(job, "additionalPlain")].filter(Boolean).join("\n"),
         department: categories ? stringField(categories, "department") : "",
         workplace: stringField(job, "workplaceType"),
         employmentType: categories ? stringField(categories, "commitment") : "",
         postedAt: parsePostedAt(job.createdAt),
+        pay: leverPay(job.salaryRange) || sourcePayText(stringField(job, "salaryDescriptionPlain")),
         audienceHint: spec.audienceHint,
         ...(countryCode ? { countryCode } : {}),
       }),
@@ -123,7 +127,7 @@ export function ashbySource(spec: SourceSpec): Source {
     id: spec.id,
     async collect(client: SourceClient): Promise<CollectResult> {
       const body = await client.getJson(
-        `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(spec.board)}`,
+        `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(spec.board)}?includeCompensation=true`,
       );
       const jobs = postingsFromAshby(spec, body);
       if (!jobs) return { complete: false, postings: [] };
@@ -157,6 +161,7 @@ export function postingsFromAshby(spec: SourceSpec, body: unknown): IngestedPost
         workplace: remote ? "remote" : stringField(job, "workplaceType"),
         employmentType: stringField(job, "employmentType"),
         postedAt: parsePostedAt(job.publishedDate) ?? parsePostedAt(job.publishedAt),
+        pay: ashbyPay(job.compensation),
         audienceHint: spec.audienceHint,
       }),
     );
@@ -242,6 +247,8 @@ export function postingsFromJsonFeed(spec: SourceSpec, body: unknown): IngestedP
         url,
         locationText: place.locationText,
         postedAt: parsePostedAt(item.date_published),
+        pay: place.pay,
+        deadlineText: place.deadline,
         audienceHint: spec.audienceHint,
         ...(place.countryCode ? { countryCode: place.countryCode } : {}),
       }),
@@ -250,16 +257,20 @@ export function postingsFromJsonFeed(spec: SourceSpec, body: unknown): IngestedP
   return postings;
 }
 
-function feedPlace(item: Record<string, unknown>): { locationText: string; countryCode: string } {
+function feedPlace(item: Record<string, unknown>): { locationText: string; countryCode: string; pay: string; deadline: string } {
   const schema = asRecord(item._jobposting);
+  const pay = schema ? schemaPay(schema.baseSalary) : "";
+  const deadline = schema ? stringField(schema, "validThrough") : "";
   const places = schema ? objectArray(schema.jobLocation) : null;
   const address = places && places[0] ? asRecord(places[0].address) : null;
-  if (!address) return { locationText: "", countryCode: "" };
+  if (!address) return { locationText: "", countryCode: "", pay, deadline };
   const locality = stringField(address, "addressLocality");
   const country = stringField(address, "addressCountry");
   return {
     locationText: [locality, country].filter(Boolean).join(", "),
     countryCode: normalizeCountryCode(country) ?? "",
+    pay,
+    deadline,
   };
 }
 
@@ -399,6 +410,7 @@ export function postingsFromRemotive(spec: SourceSpec, body: unknown): IngestedP
         workplace: "remote",
         employmentType: stringField(job, "job_type"),
         postedAt: parsePostedAt(job.publication_date),
+        pay: sourcePayText(job.salary),
         audienceHint: spec.audienceHint,
       }),
     );
@@ -439,6 +451,7 @@ export function postingsFromRemoteOk(spec: SourceSpec, body: unknown): IngestedP
         locationText: stringField(job, "location") || "Remote",
         workplace: "remote",
         postedAt: parsePostedAt(job.date) ?? parsePostedAt(job.epoch),
+        pay: remoteOkPay(job.salary_min, job.salary_max),
         audienceHint: spec.audienceHint,
       }),
     );

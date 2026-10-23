@@ -9,7 +9,7 @@ import type { CatalogListing, OpportunityQuery, RemoteMode } from "./opportuniti
 import { sanitizeIdentity } from "./commands/profile.js";
 import { educationLabel, remotePreferenceLabel, workAuthLabel } from "./opportunities/student.js";
 import { cleanApplyUrl, takeOpening } from "./jobs/search.js";
-import { formatPostedLabel } from "./sources/posted.js";
+import { timeInfo } from "./jobs/time-info.js";
 import type { ApplicationRecord, ApplicationStatus, Listing, ListingDraft, Profile } from "./types.js";
 
 export function helpText(audience: "group" | "dm", prefix: string): string {
@@ -147,8 +147,9 @@ export function workplaceLabel(remote: RemoteMode): string {
 }
 
 /** Facts copied onto a saved listing so later pages still show the same lines. */
-export function listingFacts(listing: CatalogListing): Pick<ListingDraft, "place" | "deadline" | "postedAt" | "commitment" | "workplace" | "summary"> {
+export function listingFacts(listing: CatalogListing): Pick<ListingDraft, "place" | "deadline" | "postedAt" | "commitment" | "workplace" | "summary" | "pay"> {
   return {
+    pay: listing.pay ?? "",
     place: listingPlace(listing),
     deadline: listingDeadline(listing.deadlineAt),
     postedAt: listing.postedAt,
@@ -162,35 +163,35 @@ function plain(value: string): string {
   return value.replace(/[*_~`]/g, "").trim();
 }
 
-/** `• *1. Title* — Company, Place`, then posted date, deadline, type, and the apply URL. */
+/** Pay as listed, or "Pay not listed". */
+export function listingPay(listing: Pick<Listing, "pay">): string {
+  return plain(listing.pay ?? "") || "Pay not listed";
+}
+
+/**
+ * `• *1.* Posted 2 hours ago · Deadline Oct 31 (8 days left)`, then `*Title* — Company, Place`,
+ * pay with type and workplace, the summary, and the apply URL.
+ */
 export function formatListingEntry(listing: Listing, now = Date.now()): string {
-  const lines = [listingHeadline(listing), ...listingDetailLines(listing, now)];
+  const lines = [`• *${listing.rank}.* ${timeInfo(listing, now)}`, `  ${listingTitleLine(listing)}`, ...listingDetailLines(listing)];
   const url = cleanApplyUrl(listing.url);
   if (url) lines.push(`  ${url}`);
   return lines.join("\n");
 }
 
-function listingDetailLines(listing: Listing, now: number): string[] {
+function listingDetailLines(listing: Listing): string[] {
   const lines: string[] = [];
-  if (listing.postedAt !== null) {
-    const posted = formatPostedLabel(listing.postedAt, now);
-    if (posted !== "Posted: unknown") lines.push(`  ${posted}`);
-  }
-  const deadline = plain(listing.deadline);
-  if (deadline) lines.push(`  Deadline: ${deadline}`);
   const commitment = plain(listing.commitment);
-  const facts = [commitment.toLowerCase() === "job" ? "" : commitment, plain(listing.workplace)].filter(Boolean);
-  if (facts.length > 0) lines.push(`  ${facts.join(" · ")}`);
+  const facts = [listingPay(listing), commitment.toLowerCase() === "job" ? "" : commitment, plain(listing.workplace)].filter(Boolean);
+  lines.push(`  ${facts.join(" · ")}`);
   const summary = plain(listing.summary);
   if (summary) lines.push(`  ${summary}`);
   return lines;
 }
 
-/** One job from a quoted bullet: title, place, deadline, summary, and the apply URL. */
-export function formatJobDetails(listing: Listing): string {
-  const lines = [listingHeadline(listing).replace(/^•\s*/, "")];
-  const deadline = plain(listing.deadline);
-  if (deadline) lines.push(`Deadline: ${deadline}`);
+/** One job from a quoted bullet: title, time facts, pay, summary, and the apply URL. */
+export function formatJobDetails(listing: Listing, now = Date.now()): string {
+  const lines = [`*${listing.rank}.* ${listingTitleLine(listing)}`, timeInfo(listing, now), listingPay(listing)];
   const body = plain(listing.summary) || plain(listing.snippet);
   if (body) lines.push(body);
   const url = cleanApplyUrl(listing.url);
@@ -199,12 +200,12 @@ export function formatJobDetails(listing: Listing): string {
   return lines.join("\n");
 }
 
-function listingHeadline(listing: Listing): string {
+function listingTitleLine(listing: Listing): string {
   const title = plain(listing.title) || "Untitled";
   const company = plain(listing.siteName) || "the company";
   const place = plain(listing.place);
   const where = [company, place].filter(Boolean).join(", ");
-  return `• *${listing.rank}. ${title}* — ${where}`;
+  return `*${title}* — ${where}`;
 }
 
 /** Every match, in rank order. The last message ends with the apply instruction. */
@@ -250,7 +251,7 @@ export function previewCards(listings: readonly Listing[], now = Date.now()): Ar
     const shown = url === listing.url ? listing : { ...listing, url };
     if (!takeOpening(seenUrl, seenTitle, shown.title, shown.siteName, shown.url)) continue;
     if (!/^https?:\/\//i.test(url)) continue;
-    const lines = [url, listingHeadline(shown), ...listingDetailLines(shown, now)];
+    const lines = [url, `• *${shown.rank}.* ${timeInfo(shown, now)}`, `  ${listingTitleLine(shown)}`, ...listingDetailLines(shown)];
     cards.push({ url, text: lines.join("\n") });
     if (cards.length >= PREVIEW_CARD_LIMIT) break;
   }

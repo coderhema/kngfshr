@@ -2,12 +2,14 @@ import { assertNever } from "../assert-never.js";
 import { isVagueOpportunityAsk } from "../chat/intent.js";
 import type { StudentLanguage } from "../chat/language.js";
 import { clarifyOpportunity, type MissChoice } from "../messages.js";
+import { countryName } from "../opportunities/places.js";
 import { knownEducation } from "../opportunities/student.js";
 import type { EducationLevel, OpportunityType, TrainingProgramme } from "../opportunities/types.js";
 import { isRolePhrase, namedCompany, parseSearchText, roleShapedCompany, searchFromSlots } from "./constraints.js";
 import { wantsYcBlob } from "./yc.js";
 import { mergeModelSlots, type ModelSlots } from "./slot-model.js";
 import { storedPay, type PayAsk } from "./pay.js";
+import { storedPostedWindow, type PostedWindow } from "./posted-window.js";
 import { knownIndustry, type Industry } from "./employers.js";
 import { extractSlots, stageType, storedStage, storedWorkplace, type Stage, type Workplace } from "./slots.js";
 
@@ -27,6 +29,8 @@ export interface SearchDraft {
   stage: Stage | null;
   workplace: Workplace | null;
   pay: PayAsk | null;
+  /** "today" or "last 3 days" from the message that started this search. */
+  posted?: PostedWindow | null;
   industry: Industry | "";
   /** Set from the raw message before YC and startup are stripped out of the role. */
   startupOnly: boolean;
@@ -69,6 +73,7 @@ export function emptyDraft(now: number): SearchDraft {
     stage: null,
     workplace: null,
     pay: null,
+    posted: null,
     industry: "",
     startupOnly: false,
     roleOpen: false,
@@ -80,6 +85,42 @@ export function emptyDraft(now: number): SearchDraft {
     hold: "",
     updatedAt: now,
   };
+}
+
+/** What the student already told us: their profile and last search. Used instead of asking again. */
+export interface SavedPreferences {
+  role: string;
+  location: string;
+  country: string | null;
+  remote: boolean;
+  type: OpportunityType | null;
+  level: EducationLevel | null;
+}
+
+export function hasSavedPreferences(saved: SavedPreferences | null | undefined): saved is SavedPreferences {
+  return Boolean(saved && (isRolePhrase(saved.role) || saved.location.trim() || saved.country || saved.remote));
+}
+
+/**
+ * Fill only the slots this search left empty. Anything the student said now, or waived ("anywhere",
+ * "any role"), wins. A named company, programme, or industry keeps its own role scope.
+ */
+export function fillFromSaved(draft: SearchDraft, saved: SavedPreferences | null | undefined): boolean {
+  if (!hasSavedPreferences(saved)) return false;
+  let filled = false;
+  const scoped = namedCompany(draft.company) || Boolean(draft.programme) || Boolean(draft.industry);
+  if (!draft.role && !draft.roleOpen && !scoped && isRolePhrase(saved.role)) {
+    draft.role = saved.role.trim();
+    filled = true;
+  }
+  // A saved city, country, or remote choice is not a hard filter here: the search scopes to their country
+  // first and ranks their city (or remote) at the top, so a quiet city never leaves them with nothing.
+  if (!draft.type && !draft.stage && saved.type) {
+    draft.type = saved.type;
+    filled = true;
+  }
+  if (!draft.level && saved.level) draft.level = saved.level;
+  return filled;
 }
 
 const MORE_OF_THE_SAME = /\b(?:new|more|again|other|another|latest|fresh|recent)\b/i;
@@ -220,6 +261,7 @@ export function applyJobsCommand(
     stageWaived?: boolean;
     workplace?: Workplace | null;
     pay?: PayAsk | null;
+    posted?: PostedWindow | null;
   },
   now: number,
 ): SearchDraft {
@@ -261,6 +303,7 @@ export function applyJobsCommand(
   if (!draft.locationOpen && command.country) draft.country = command.country;
   mergeStage(draft, command.opportunityType, command.stage ?? null, command.stageWaived === true);
   mergeExtras(draft, command.workplace ?? null, command.pay ?? null);
+  draft.posted = command.posted ?? null;
   if (command.level) draft.level = command.level;
   if (command.programme) draft.programme = command.programme;
   draft.pending = null;
@@ -282,6 +325,7 @@ export function commandFromDraft(draft: SearchDraft): {
   stage: Stage | null;
   workplace: Workplace | null;
   pay: PayAsk | null;
+  posted: PostedWindow | null;
   industry: Industry | "";
   startupOnly: boolean;
 } {
@@ -299,6 +343,7 @@ export function commandFromDraft(draft: SearchDraft): {
     stage: draft.stage,
     workplace: draft.locationOpen && draft.workplace === "remote" ? null : draft.workplace,
     pay: draft.pay,
+    posted: draft.posted ?? null,
     industry: draft.industry,
     startupOnly: draft.startupOnly,
   };
@@ -319,6 +364,7 @@ export function advanceSearch(
   now: number,
   language: StudentLanguage = "en",
   modelSlots: ModelSlots | null = null,
+  saved: SavedPreferences | null = null,
 ): SearchTurn {
   const draft = cloneDraft(prior, now);
   const trimmed = text.replace(/\s+/g, " ").trim();
@@ -364,8 +410,20 @@ export function advanceSearch(
     if (prior && draftIsSpecific(draft) && MORE_OF_THE_SAME.test(trimmed)) {
       // "look for new jobs" reruns the remembered search, with the type they just named.
       if (parsed.type) draft.type = parsed.type;
+      if (parsed.posted) draft.posted = parsed.posted;
       draft.offer = null;
       return searchNow(draft);
+    }
+    if (!draftIsSpecific(draft) && hasSavedPreferences(saved)) {
+      // They told us before. Search with that instead of asking again.
+      if (parsed.type) draft.type = parsed.type;
+      draft.posted = parsed.posted ?? null;
+      fillFromSaved(draft, saved);
+      if (!draftIsBlank(draft)) {
+        draft.offer = null;
+        draft.asked = true;
+        return searchNow(draft);
+      }
     }
     if (prior?.pending === "role") {
       // They were just asked. A second vague answer searches what is known instead of asking again.
@@ -382,10 +440,16 @@ export function advanceSearch(
   const namesSearch = (parsed.role && isRolePhrase(parsed.role)) || namedCompany(parsed.company);
   const base = prior && namesSearch && now - prior.updatedAt > SESSION_GAP_MS ? emptyDraft(now) : draft;
   mergeParsed(base, parsed, roleWaived, locationWaived);
+  // A date window belongs to the search it was said with. A new search without one drops it;
+  // an answer to our own question or a refinement keeps it.
+  if (parsed.posted) base.posted = parsed.posted;
+  else if (namesSearch && !prior?.pending) base.posted = null;
   if (wantsYcBlob(trimmed)) base.startupOnly = true;
   else if (namesSearch || !prior) base.startupOnly = false;
 
+  if (!draftIsSpecific(base)) fillFromSaved(base, saved);
   if (wildcard || draftIsSpecific(base)) return searchNow(base);
+  if (hasSavedPreferences(saved) && !draftIsBlank(base)) return searchNow(base);
   if (!base.asked) {
     base.asked = true;
     base.pending = "role";
@@ -500,6 +564,11 @@ export function rememberQuery(
   return next;
 }
 
+function draftIsBlank(draft: SearchDraft): boolean {
+  const command = commandFromDraft(draft);
+  return queryIsBlank({ ...command, type: command.opportunityType });
+}
+
 export function queryIsBlank(query: {
   role: string;
   location: string;
@@ -511,8 +580,11 @@ export function queryIsBlank(query: {
   programme: TrainingProgramme | null;
   industry?: string;
   startupOnly?: boolean;
+  posted?: PostedWindow | null;
 }): boolean {
   if (query.startupOnly) return false;
+  // "What's new today?" is a search on its own: everything posted in that window.
+  if (query.posted) return false;
   return (
     !query.role.trim() &&
     !query.location.trim() &&
@@ -556,6 +628,7 @@ export function parseStoredDraft(payload: string, updatedAt: number): SearchDraf
   draft.stage = storedStage(row.stage);
   draft.workplace = storedWorkplace(row.workplace);
   draft.pay = storedPay(row.pay);
+  draft.posted = storedPostedWindow(row.posted);
   draft.pending = pendingField(row.pending);
   draft.updatedAt = updatedAt;
   return draft;
@@ -657,7 +730,7 @@ function looksLikeSearch(
 
 /** With a remembered search, "internship", "both", "hybrid", or "£40k" alone refines it. */
 function refinesSearch(parsed: ReturnType<typeof parseSearchText>): boolean {
-  return Boolean(parsed.type || parsed.stage || parsed.stageWaived || parsed.workplace || parsed.pay);
+  return Boolean(parsed.type || parsed.stage || parsed.stageWaived || parsed.workplace || parsed.pay || parsed.posted);
 }
 
 /** A new role with a type or a place, and no employer, is a new search. The old employer goes. */

@@ -26,9 +26,9 @@ function listing(rank: number, extra: Partial<Listing> = {}): Listing {
 describe("formatJobDetails", () => {
   it("expands one quoted job and does not submit it", () => {
     const text = formatJobDetails(listing(2, { summary: "Ward shifts for students", deadline: "June" }));
-    expect(text).toContain("2. Role 2");
-    expect(text).toContain("Kuda");
-    expect(text).toContain("Deadline: June");
+    expect(text).toContain("*2.* *Role 2* — Kuda");
+    expect(text).toContain("Posted date unknown · Deadline June");
+    expect(text).toContain("Pay not listed");
     expect(text).toContain("Ward shifts for students");
     expect(text).toContain("https://jobs.example/role-2");
     expect(text).toContain("Nothing is submitted until you confirm.");
@@ -38,17 +38,16 @@ describe("formatJobDetails", () => {
 describe("formatListingMessages", () => {
   it("puts the index, place, deadline, and full URL on a bullet", () => {
     const [page] = formatListingMessages([listing(1), listing(2)]);
-    expect(page).toContain("• *1. Role 1* — Kuda, Lagos, Nigeria");
+    expect(page).toMatch(/• \*1\.\* Posted date unknown · Deadline Nov 12[^\n]*\n  \*Role 1\* — Kuda, Lagos, Nigeria\n  Pay not listed\n/);
     expect(page).not.toContain("Posted: unknown");
-    expect(page).toContain("  Deadline: 2026-11-12");
     const jobFacts = formatListingEntry(listing(3, { commitment: "job", workplace: "on-site", deadline: "" }));
     expect(jobFacts).not.toContain("Posted:");
     expect(jobFacts).not.toMatch(/(?:^|\n)\s+job(?:\s|·|$)/);
     expect(jobFacts).toContain("on-site");
     expect(page).toContain("  https://jobs.example/role-1");
-    expect(page).toContain("• *2. Role 2* — Kuda, Remote");
-    const remoteBlock = page?.split("• *2. Role 2*")[1] ?? "";
-    expect(remoteBlock).not.toContain("Deadline:");
+    expect(page).toContain("• *2.* Posted date unknown\n  *Role 2* — Kuda, Remote");
+    const remoteBlock = page?.split("• *2.*")[1] ?? "";
+    expect(remoteBlock).not.toContain("Deadline");
     expect(page?.trim().endsWith("Reply with a number to apply")).toBe(true);
     expect(page?.split("https://jobs.example/role-1")[0]?.endsWith("\n  ")).toBe(true);
   });
@@ -57,17 +56,17 @@ describe("formatListingMessages", () => {
     const listings = Array.from({ length: 12 }, (_item, index) => listing(index + 1));
     const pages = formatListingMessages(listings);
     expect(pages).toHaveLength(2);
-    expect(pages[0]?.match(/^• \*\d+\. /gm)).toHaveLength(LISTINGS_PER_MESSAGE);
-    expect(pages[1]?.match(/^• \*\d+\. /gm)).toHaveLength(2);
+    expect(pages[0]?.match(/^• \*\d+\.\* /gm)).toHaveLength(LISTINGS_PER_MESSAGE);
+    expect(pages[1]?.match(/^• \*\d+\.\* /gm)).toHaveLength(2);
     expect(pages[0]).not.toContain("Reply with a number to apply");
     expect(pages[1]).toContain("Reply with a number to apply");
-    expect(pages[1]).toContain("• *12. Role 12* — Kuda, Remote");
+    expect(pages[1]).toContain("• *12.* Posted date unknown\n  *Role 12* — Kuda, Remote");
     const repeated = formatListingMessages([
       ...listings,
       listing(13, { title: "Role  1", siteName: " kuda ", url: "https://www.jobberman.com/listings/role-1" }),
     ]);
     const repeatedBody = repeated.join("\n");
-    expect(repeatedBody.match(/• \*1\. Role/g)).toHaveLength(1);
+    expect(repeatedBody.match(/\*Role {1,2}1\* —/g)).toHaveLength(1);
     expect(repeatedBody).not.toContain("jobberman.com");
     expect(repeated[1]).not.toContain("jobberman.com");
     const body = pages.join("\n");
@@ -75,8 +74,8 @@ describe("formatListingMessages", () => {
     const cards = previewCards(listings);
     expect(cards).toHaveLength(PREVIEW_CARD_LIMIT);
     expect(cards[0]?.text.startsWith("https://jobs.example/role-1\n")).toBe(true);
-    expect(cards[0]?.text).toContain("• *1. Role 1* — Kuda, Lagos, Nigeria");
-    expect(cards[0]?.text).toContain("  Deadline: 2026-11-12");
+    expect(cards[0]?.text).toContain("*Role 1* — Kuda, Lagos, Nigeria");
+    expect(cards[0]?.text).toContain("Deadline Nov 12");
     expect(cards.map((card) => card.url)).not.toContain("https://jobs.example/role-6");
   });
 
@@ -96,17 +95,18 @@ describe("formatListingMessages", () => {
     );
     expect(text).toBe(
       [
-        "• *1. Frontend Intern* — Paystack, Lagos",
-        "  Posted 3 days ago (Oct 11)",
-        "  Deadline: 2026-11-12",
-        "  internship · on-site",
+        "• *1.* Posted 3 days ago · Deadline Nov 12 (29 days left)",
+        "  *Frontend Intern* — Paystack, Lagos",
+        "  Pay not listed · internship · on-site",
         "  Build React features for the checkout team",
         "  https://jobs.example/role-1",
       ].join("\n"),
     );
     const [card] = previewCards([listing(1, { postedAt: Date.UTC(2026, 9, 11), commitment: "internship", workplace: "remote" })], now);
     expect(card?.text.startsWith("https://jobs.example/role-1\n")).toBe(true);
-    expect(card?.text).toContain("Posted 3 days ago (Oct 11)");
+    expect(card?.text).toContain("Posted 3 days ago");
+    const paid = formatListingEntry(listing(4, { pay: "₦300k–₦450k/month", postedAt: now - 2 * 60_000 }), now);
+    expect(paid.split("\n").slice(0, 3)).toEqual(["• *4.* Posted 2 min ago", "  *Role 4* — Kuda, Remote", "  ₦300k–₦450k/month"]);
   });
 });
 

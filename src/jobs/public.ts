@@ -21,6 +21,7 @@ function createPublicSources(options?: {
         location: query.remoteOnly ? "" : query.location.trim(),
         now: now(),
         internship: query.type === "internship" || /\bintern/.test(query.role),
+        ...(query.posted ? { pastSeconds: query.posted.hours * 3600 } : {}),
       });
     },
     boards(company) {

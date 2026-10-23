@@ -1,5 +1,7 @@
 import { looksLikeInternship } from "../jobs/constraints.js";
 import { oneLineSummary } from "../sources/posted.js";
+import { deadlineFromText, parseDeadlineDate } from "../sources/deadline.js";
+import { payFromText } from "../jobs/listed-pay.js";
 import { countryCodeFor, countryName, normalizeCountryCode } from "./places.js";
 import type {
   AccessFlag,
@@ -15,7 +17,6 @@ const SKILL_WORDS = [
   "accounting", "writing", "research", "communication", "cad", "aws", "salesforce", "nurse", "nursing",
 ];
 
-const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 export function toCatalogListing(posting: IngestedPosting, now: number): CatalogListing {
   const blob = [posting.title, posting.locationText, posting.workplace, posting.department, posting.employmentType, posting.description]
@@ -32,7 +33,8 @@ export function toCatalogListing(posting: IngestedPosting, now: number): Catalog
   const finalYearOnly = /final[- ]year|penultimate|graduating student/.test(blob.toLowerCase());
   const senior = isSenior(posting);
   const postgradOnly = requiresPostgrad(`${posting.educationText}\n${posting.description.slice(0, 800)}`);
-  const deadlineAt = parseDeadline(posting.deadlineText);
+  const deadlineAt = parseDeadline(posting.deadlineText) ?? parseDeadline(deadlineFromText(posting.description));
+  const pay = (posting.pay ?? "").trim() || payFromText(posting.description);
   const type = posting.typeHint ?? detectType(posting.title, posting.employmentType, blob);
   const postedAt = finitePosted(posting.postedAt);
   const field = detectField(`${posting.title} ${posting.department}`);
@@ -60,6 +62,7 @@ export function toCatalogListing(posting: IngestedPosting, now: number): Catalog
     deadlineAt,
     postedAt,
     commitment: commitmentLabel(type, posting.employmentType),
+    pay: pay.slice(0, 60),
     summary: oneLineSummary(posting.description, posting.title),
     snippet: [summary, detail].filter(Boolean).join(" — ").slice(0, 500),
     active: deadlineAt === null || deadlineAt >= now,
@@ -215,15 +218,7 @@ function cityFrom(location: string): string {
 }
 
 function parseDeadline(value: string): number | null {
-  const text = value.trim();
-  if (!text) return null;
-  const iso = text.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-  if (iso?.[1] && iso[2] && iso[3]) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
-  const named = text.match(/\b(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d{2})\b/i);
-  if (named?.[1] && named[2] && named[3]) {
-    return Date.UTC(Number(named[3]), MONTHS.indexOf(named[2].toLowerCase()), Number(named[1]));
-  }
-  return null;
+  return parseDeadlineDate(value);
 }
 
 function snippetFor(input: {

@@ -1,4 +1,5 @@
 import type { SearchHit } from "../types.js";
+import { payFromText } from "./listed-pay.js";
 
 const GUEST_SEARCH = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search";
 const CACHE_MS = 15 * 60 * 1000;
@@ -18,6 +19,8 @@ export interface LinkedInCard {
   url: string;
   postedAt: number | null;
   remote: boolean;
+  /** The card's salary line, when LinkedIn shows one. */
+  pay: string;
 }
 
 /** LinkedIn guest `f_TPR` for the past 30 days, in seconds. */
@@ -32,10 +35,13 @@ export function linkedInSearchUrl(input: {
   internship?: boolean;
   /** LinkedIn company id (`f_C`). Meta's id is 10667. */
   companyId?: string;
+  /** Posted-within window in seconds (`f_TPR=r86400` is the last 24 hours). Defaults to 30 days. */
+  pastSeconds?: number;
 }): string {
+  const past = input.pastSeconds && input.pastSeconds > 0 ? Math.min(Math.round(input.pastSeconds), LINKEDIN_PAST_MONTH_SECONDS) : LINKEDIN_PAST_MONTH_SECONDS;
   const params = new URLSearchParams({
     keywords: input.keywords.trim(),
-    f_TPR: `r${LINKEDIN_PAST_MONTH_SECONDS}`,
+    f_TPR: `r${past}`,
     sortBy: "DD",
     start: String(input.start ?? 0),
   });
@@ -63,8 +69,10 @@ export function parseLinkedInGuestHtml(html: string, now: number): LinkedInCard[
     const stamp = block.match(/<time\b[^>]*datetime="([^"]+)"[^>]*>([\s\S]*?)<\/time>/i);
     const postedAt = readPosted(stamp?.[1] ?? "", stamp?.[2] ?? "", now);
     const remote = /\bremote\b|work from home/i.test(`${location} ${textOf(block)}`);
+    const salary = textOf(block.match(/job-search-card__salary-info[^>]*>([\s\S]*?)<\/span>/i)?.[1] ?? "");
+    const pay = salary ? payFromText(salary, true) : "";
     seen.add(url);
-    cards.push({ title, company, location, url, postedAt, remote });
+    cards.push({ title, company, location, url, postedAt, remote, pay });
   }
   return cards;
 }
@@ -75,7 +83,8 @@ function linkedInHits(cards: readonly LinkedInCard[]): SearchHit[] {
     siteName: card.company,
     url: card.url,
     snippet: [card.location, card.remote ? "Remote" : ""].filter(Boolean).join(". "),
-    ...(card.postedAt !== null ? { posted: new Date(card.postedAt).toISOString().slice(0, 10) } : {}),
+    ...(card.postedAt !== null ? { posted: new Date(card.postedAt).toISOString() } : {}),
+    ...(card.pay ? { pay: card.pay } : {}),
   }));
 }
 
@@ -92,7 +101,7 @@ export class LinkedInGuest {
     } = {},
   ) {}
 
-  async search(input: { keywords: string; location: string; now: number; internship?: boolean }): Promise<SearchHit[]> {
+  async search(input: { keywords: string; location: string; now: number; internship?: boolean; pastSeconds?: number }): Promise<SearchHit[]> {
     const keywords = input.keywords.trim();
     if (!keywords) return [];
     const url = linkedInSearchUrl(input);
@@ -158,9 +167,13 @@ function decodeHtml(value: string): string {
 }
 
 function readPosted(datetime: string, label: string, now: number): number | null {
+  const text = textOf(label).toLowerCase();
+  // "10 hours ago" is finer than the card's date-only datetime.
+  const recent = text.match(/(\d+)\s+(minute|min|hour)s?\s+ago/);
+  if (recent?.[1] && recent[2]) return now - Number(recent[1]) * (recent[2] === "hour" ? 3_600_000 : 60_000);
+  if (/just now|moments? ago/.test(text)) return now;
   const iso = Date.parse(datetime);
   if (Number.isFinite(iso)) return iso;
-  const text = textOf(label).toLowerCase();
   if (!text) return null;
   if (text === "today" || text.includes("just now") || text.includes("hour")) return now;
   const amount = text.match(/(\d+)\s+(day|week|month)/);

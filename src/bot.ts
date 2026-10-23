@@ -1,3 +1,4 @@
+import { countryName } from "./opportunities/places.js";
 import { readFileSync } from "node:fs";
 import { isSkipAnswer, looksLikeAnswerList, type AnswerReader } from "./jobs/missing-answers.js";
 import { isOtherOption, LONG_OPTION_LIST, matchOptions, profileOption } from "./jobs/option-match.js";
@@ -62,6 +63,8 @@ import { canonicalApplyUrl, isApplyUrl, isLinkedInJobUrl, linkPreference } from 
 import {
   FUNCTION_OPTIONS,
   advanceSearch,
+  hasSavedPreferences,
+  type SavedPreferences,
   emptyDraft,
   applyJobsCommand,
   commandFromDraft,
@@ -239,6 +242,8 @@ interface RunHold {
 }
 
 const JEV_COOLDOWN_MS = 10 * 60_000;
+/** Saved search filters count as a stated preference for this long. */
+const SAVED_PREFERENCES_MS = 90 * 24 * 60 * 60_000;
 
 export class KngfshrBot {
   private readonly duplicates = new DuplicateFilter();
@@ -539,6 +544,32 @@ export class KngfshrBot {
     }
   }
 
+  /**
+   * What this student told us before, so a search does not ask again: saved filters, then the profile's
+   * city, country, and remote choice, then the role from their last search. Private chats only.
+   */
+  private savedPreferences(message: InboundMessage): SavedPreferences | null {
+    if (message.isGroup) return null;
+    const userJid = message.senderJid;
+    const profile = this.deps.store.getProfile(userJid);
+    const filters = this.deps.store.getChatFilters(userJid, this.now(), SAVED_PREFERENCES_MS);
+    const last = this.deps.store.latestSearch(userJid);
+    const code = (filters?.country || profile?.basedCountry || "").trim().toUpperCase();
+    const country = /^[A-Z]{2}$/.test(code) ? code : null;
+    const city = (filters?.location || profile?.city || "").trim();
+    const remote = Boolean(filters?.remote) || profile?.wantsRemote === true;
+    const named = country ? countryName(country) : "";
+    const saved: SavedPreferences = {
+      role: (last?.role || profile?.field || "").trim(),
+      location: city || (remote ? "" : named && named !== country ? named : ""),
+      country,
+      remote: !city && remote,
+      type: filters?.type ?? null,
+      level: filters?.level ?? null,
+    };
+    return hasSavedPreferences(saved) ? saved : null;
+  }
+
   /** "yes" takes the first offered next step. A named option takes that one. */
   private searchOffer(message: InboundMessage): SearchDraft | null {
     if (this.collecting(message)) return null;
@@ -568,7 +599,7 @@ export class KngfshrBot {
       offer: this.searchOffer(message),
       greeting: isGreeting(raw),
       moment: mood === "celebration" || (mood === "interview" && !hasSearchIntent(raw)) ? mood : null,
-      slots: advanceSearch(raw, prior, this.now(), language),
+      slots: advanceSearch(raw, prior, this.now(), language, null, this.savedPreferences(message)),
       searching: (this.searching.get(message.senderJid) ?? 0) > 0,
     };
     let plan = planTurn(facts);
@@ -579,7 +610,7 @@ export class KngfshrBot {
       // The parser placed nothing. The model reads this one message, and only validated slots count.
       try {
         const read = await this.deps.readSlots(raw);
-        if (read) plan = planTurn({ ...facts, slots: advanceSearch(raw, prior, this.now(), language, read) });
+        if (read) plan = planTurn({ ...facts, slots: advanceSearch(raw, prior, this.now(), language, read, this.savedPreferences(message)) });
       } catch (error) {
         if (!(error instanceof ChatError)) throw error;
         this.noteChatFailure(error);

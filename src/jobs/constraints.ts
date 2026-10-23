@@ -3,6 +3,7 @@ import { countryQueryCode, isRemoteWord, placeMatchNames, placeNamesForCountry }
 import type { EducationLevel, OpportunityQuery, OpportunityType, TrainingProgramme } from "../opportunities/types.js";
 import { employerKey, isEmployerHost, isKnownEmployer, type Industry } from "./employers.js";
 import type { PayAsk } from "./pay.js";
+import type { PostedWindow } from "./posted-window.js";
 import { extractSlots, stageType, textShowsStage, type Slots, type Stage, type Workplace } from "./slots.js";
 import { FILLER, GENERIC, ROLE_SYNONYMS, ROLE_WORDS, SENTENCE_WORDS, SPEECH, STOP } from "./vocabulary.js";
 
@@ -25,6 +26,7 @@ export interface ParsedSearch {
   workplace: Workplace | null;
   pay: PayAsk | null;
   industry: Industry | "";
+  posted?: PostedWindow | null;
 }
 
 /** One message to search slots, in any word order. Explicit key:value filters stay with the caller. */
@@ -50,6 +52,7 @@ export function parseSearchText(input: string): ParsedSearch {
       stageWaived: left.stageWaived || right.stageWaived,
       workplace: right.workplace ?? left.workplace,
       pay: left.pay ?? right.pay,
+      posted: left.posted ?? right.posted ?? null,
       industry: left.industry || right.industry,
     };
   }
@@ -73,6 +76,7 @@ export function searchFromSlots(slots: Slots): ParsedSearch {
     stageWaived: slots.anyStage,
     workplace: slots.workplace,
     pay: slots.pay,
+    posted: slots.posted ?? null,
     industry: slots.industry,
   };
 }
@@ -93,6 +97,7 @@ export function mergeSearchQuery(
     stage?: Stage | null;
     workplace?: Workplace | null;
     pay?: PayAsk | null;
+    posted?: PostedWindow | null;
     industry?: Industry | "";
     startupOnly?: boolean;
   },
@@ -117,6 +122,7 @@ export function mergeSearchQuery(
     stage: command.stage ?? null,
     workplace: command.workplace ?? null,
     pay: command.pay ?? null,
+    posted: command.posted ?? null,
     industry: command.industry || "",
     ...(command.startupOnly ? { startupOnly: true } : {}),
   };

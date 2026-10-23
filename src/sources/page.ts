@@ -1,3 +1,4 @@
+import { schemaPay } from "../jobs/listed-pay.js";
 import type { IngestedPosting } from "../opportunities/types.js";
 import { asRecord, stringField } from "./json.js";
 import { parsePostedAt, postedFromLine, postedPhrase } from "./posted.js";
@@ -157,6 +158,7 @@ interface PageFacts {
   workplace: string;
   deadline: string;
   location: string;
+  pay: string;
 }
 
 function mergeJsonLd(
@@ -200,6 +202,7 @@ function mergeJsonLd(
           deadlineText: facts.deadline || existing?.deadlineText || "",
           locationText: facts.location || existing?.locationText || "",
           postedAt: facts.postedAt ?? existing?.postedAt ?? null,
+          pay: facts.pay || existing?.pay || "",
         }),
       );
     }
@@ -216,6 +219,7 @@ function factsFromNode(node: Record<string, unknown>, now: number): PageFacts {
     workplace: /telecommute/i.test(locationType) ? "remote" : "",
     deadline: typeof node.validThrough === "string" ? node.validThrough : "",
     location: ldLocation(node),
+    pay: schemaPay(node.baseSalary),
   };
 }
 

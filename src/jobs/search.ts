@@ -109,6 +109,19 @@ const PREFERRED_HOST_PARTS = [
 ];
 
 const SKIP_HOST_PARTS = [
+  // Re-posting aggregators: scraped copies that send students through redirects instead of the real posting.
+  "jooble.",
+  "careerjet.",
+  "jobrapido.",
+  "talent.com",
+  "jobsora.",
+  "whatjobs.",
+  "jobleads.",
+  "learn4good.com",
+  "neuvoo.",
+  "jobtome.",
+  "trovit.",
+  "jobisjob.",
   "facebook.com",
   "instagram.com",
   "tiktok.com",

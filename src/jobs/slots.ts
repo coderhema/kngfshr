@@ -4,6 +4,7 @@ import { parseEducation } from "../opportunities/student.js";
 import type { EducationLevel, OpportunityType, TrainingProgramme } from "../opportunities/types.js";
 import { knownEmployerAt, type Industry } from "./employers.js";
 import { parsePayAsk, type PayAsk } from "./pay.js";
+import { parsePostedWindow, type PostedWindow } from "./posted-window.js";
 import { GENERIC, ROLE_WORDS, SENTENCE_WORDS, SPEECH, STOP } from "./vocabulary.js";
 
 export type Stage =
@@ -31,6 +32,8 @@ export interface Slots {
   workplace: Workplace | null;
   stage: Stage | null;
   pay: PayAsk | null;
+  /** "today", "latest", "last 3 days": only roles posted inside this window. */
+  posted?: PostedWindow | null;
   level: EducationLevel | null;
   programme: TrainingProgramme | null;
   /** finance, fintech, tech, banking, consulting, or finance and tech. Empty when they named a role or a company instead. */
@@ -463,6 +466,11 @@ export function extractSlots(input: string): Slots {
   if (pay) {
     slots.pay = pay.pay;
     text = text.replace(pay.text, " ");
+  }
+  const posted = parsePostedWindow(text);
+  if (posted) {
+    slots.posted = posted.window;
+    for (const phrase of posted.texts) text = text.replace(phrase, " ");
   }
   text = text.replace(/(\p{L})[-/](\p{L})/gu, "$1 $2").replace(/(\p{L})[-/](\p{L})/gu, "$1 $2");
 
