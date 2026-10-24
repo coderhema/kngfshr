@@ -388,6 +388,23 @@ CREATE TABLE IF NOT EXISTS location_pins (
   sent_at INTEGER NOT NULL,
   PRIMARY KEY (user_jid, job_key)
 );
+
+CREATE TABLE IF NOT EXISTS people_cache (
+  cache_key TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  fetched_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS people_usage (
+  user_jid TEXT NOT NULL,
+  used_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS people_last (
+  user_jid TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  shown_at INTEGER NOT NULL
+);
 `;
 
 const APPLICATION_SELECT = `
@@ -680,11 +697,56 @@ export class Store {
       this.db.prepare("DELETE FROM cv_prompt WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM apply_queue WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM apply_usage WHERE user_jid = ?").run(userJid);
+      this.db.prepare("DELETE FROM people_usage WHERE user_jid = ?").run(userJid);
+      this.db.prepare("DELETE FROM people_last WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM chat_seen WHERE jid = ?").run(userJid);
       const userKey = jidUser(userJid) || userJid;
       this.db.prepare("DELETE FROM reminders WHERE user_key = ? OR user_jid = ?").run(userKey, userJid);
       this.db.prepare("DELETE FROM location_pins WHERE user_jid = ? OR user_jid = ?").run(userKey, userJid);
     });
+  }
+
+  /** Cached Context.dev people results (public work info only), or null when missing or older than maxAgeMs. */
+  peopleCache(key: string, now: number, maxAgeMs: number): string | null {
+    const row = this.db.prepare("SELECT payload, fetched_at FROM people_cache WHERE cache_key = ?").get(key) as
+      | { payload: string; fetched_at: number }
+      | undefined;
+    if (!row || now - Number(row.fetched_at) > maxAgeMs) return null;
+    return String(row.payload);
+  }
+
+  savePeopleCache(key: string, payload: string, now: number, maxAgeMs: number): void {
+    this.db.prepare("DELETE FROM people_cache WHERE fetched_at < ?").run(now - maxAgeMs);
+    this.db
+      .prepare(
+        "INSERT INTO people_cache (cache_key, payload, fetched_at) VALUES (?, ?, ?) ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at",
+      )
+      .run(key, payload, now);
+  }
+
+  peopleLookupsSince(userJid: string, since: number): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM people_usage WHERE user_jid = ? AND used_at >= ?").get(userJid, since) as
+      | { n: number }
+      | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  notePeopleLookup(userJid: string, now: number): void {
+    this.db.prepare("DELETE FROM people_usage WHERE used_at < ?").run(now - 3 * 24 * 60 * 60 * 1000);
+    this.db.prepare("INSERT INTO people_usage (user_jid, used_at) VALUES (?, ?)").run(userJid, now);
+  }
+
+  saveLastPeople(userJid: string, payload: string, now: number): void {
+    this.db
+      .prepare(
+        "INSERT INTO people_last (user_jid, payload, shown_at) VALUES (?, ?, ?) ON CONFLICT(user_jid) DO UPDATE SET payload = excluded.payload, shown_at = excluded.shown_at",
+      )
+      .run(userJid, payload, now);
+  }
+
+  lastPeople(userJid: string): string | null {
+    const row = this.db.prepare("SELECT payload FROM people_last WHERE user_jid = ?").get(userJid) as { payload: string } | undefined;
+    return row ? String(row.payload) : null;
   }
 
   enqueueApply(

@@ -101,6 +101,8 @@ export interface AppConfig {
   dataDir: string;
   /** Empty skips the official X API. Hiring posts still come from TinyFish Search. */
   xBearerToken: string;
+  /** Context.dev people search, used only when a student asks who to reach out to. Blank turns it off. */
+  contextDevApiKey: string;
 }
 
 export interface ChatSettings {
@@ -241,6 +243,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     changelogPath: envValue(env, "CHANGELOG_PATH") || "./CHANGELOG.md",
     dataDir: dataDirEnv(env),
     xBearerToken: envValue(env, "X_BEARER_TOKEN"),
+    contextDevApiKey: envValue(env, "CONTEXT_DEV_API_KEY"),
   };
 }
 

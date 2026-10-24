@@ -167,6 +167,19 @@ import {
 import { quotaZoneFor } from "./time/zone.js";
 import type { OpportunityRanker } from "./opportunities/types.js";
 import { isStartupResult } from "./jobs/yc.js";
+import { countryCodeFor } from "./opportunities/places.js";
+import {
+  PEOPLE_UNAVAILABLE,
+  draftLinkedInNote,
+  formatPeople,
+  isEngineeringRole,
+  lookupPeople,
+  noPeopleText,
+  parseCached,
+  peopleErrorText,
+  peopleHint,
+  peopleLimitText,
+} from "./people/lookup.js";
 import { actOnOutreach, prepareFounderDraft, replaceDraftBody, type OutreachMailer } from "./outreach/flow.js";
 import { gmailMailer } from "./outreach/mailer.js";
 import type { OutreachRepo } from "./outreach/repo.js";
@@ -263,6 +276,7 @@ export class KngfshrBot {
   /** How often each held question was asked again after the form refused an answer. */
   private readonly heldReasks = new Map<string, number>();
   private voiceOffWarned = false;
+  private peopleKeyWarned = false;
   private readonly stickerAt = new Map<string, number>();
   /** Searches still running per student, so "still waiting?" gets an answer. */
   private readonly searching = new Map<string, number>();
@@ -535,6 +549,10 @@ export class KngfshrBot {
         return this.reminders(message, command.action);
       case "founder":
         return this.founder(message, command.rank);
+      case "people":
+        return this.people(message, command.rank, command.company, command.place);
+      case "people_note":
+        return this.peopleNote(message, command.index);
       case "outreach":
         return this.outreach(message, command.action);
       case "unknown":
@@ -1725,6 +1743,14 @@ ${result.text}` : lead);
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     const promptRows = promptListings ?? search?.listings ?? [];
+    if (this.deps.config.contextDevApiKey && promptRows.length > 0) {
+      const last = ready.length - 1;
+      const page = ready[last];
+      const hint = peopleHint(promptRows[0]?.rank ?? 1);
+      if (page?.endsWith(APPLY_BY_NUMBER) && !page.includes(hint)) {
+        ready[last] = `${page.slice(0, -APPLY_BY_NUMBER.length).trimEnd()}\n\n${hint}\n\n${APPLY_BY_NUMBER}`;
+      }
+    }
     const founders = promptRows.filter((listing) => isStartupResult(listing)).slice(0, 3);
     const prompt = promptRows.length > 0 ? resultsPrompt(promptRows, founders) : undefined;
     const listed = ready.map((text, index) => {
@@ -1979,6 +2005,75 @@ ${result.text}` : lead);
     const dropped = this.dropOutreach(message.senderJid);
     if (dropped) return this.privateRoute(message, dropped);
     return this.say(message.chatJid, "Nothing is waiting to be cancelled.");
+  }
+
+  /** On demand only: a student asked who to reach out to. Never called per search result. */
+  private async people(message: InboundMessage, rank: number | null, company: string, place: string): Promise<Reply[]> {
+    const apiKey = this.deps.config.contextDevApiKey;
+    if (!apiKey) {
+      if (!this.peopleKeyWarned) {
+        this.peopleKeyWarned = true;
+        this.deps.log.warn("CONTEXT_DEV_API_KEY is not set; recruiter lookups are off.");
+      }
+      return this.privateRoute(message, PEOPLE_UNAVAILABLE);
+    }
+    let listing: Listing | null = null;
+    let name = company.trim();
+    if (rank !== null) {
+      const search = this.deps.store.latestSearch(message.senderJid, this.now());
+      listing = search?.listings.find((item) => item.rank === rank) ?? null;
+      if (!listing) return this.say(message.chatJid, "I don't have that result. Send !results and try again.");
+      name = listing.siteName.trim();
+      if (!name) return this.say(message.chatJid, "I don't know which company posted that one.");
+    }
+    const profile = this.deps.store.getProfile(message.senderJid);
+    const country =
+      countryCodeFor(place) ??
+      (listing ? countryCodeFor(listing.place) : undefined) ??
+      (rank === null && profile?.basedCountry ? countryCodeFor(profile.basedCountry) : undefined) ??
+      "";
+    const outcome = await lookupPeople({
+      store: this.deps.store,
+      apiKey,
+      userJid: message.senderJid,
+      target: {
+        company: name,
+        country,
+        startup: listing ? isStartupResult(listing) : false,
+        engineering: listing ? isEngineeringRole(listing.title) : false,
+        listing,
+      },
+      now: this.now(),
+      fetchImpl: this.pageFetch(),
+    });
+    if (outcome.kind === "limit") return this.privateRoute(message, peopleLimitText());
+    if (outcome.kind === "error") {
+      this.deps.log.warn(`Context.dev people search failed: ${outcome.code}`);
+      return this.privateRoute(message, peopleErrorText(outcome.code));
+    }
+    if (outcome.kind === "none") return this.privateRoute(message, noPeopleText(name));
+    const shown = { company: name, jobTitle: listing?.title ?? "", people: outcome.people };
+    this.deps.store.saveLastPeople(message.senderJid, JSON.stringify(shown), this.now());
+    return this.privateRoute(message, formatPeople(shown));
+  }
+
+  /** Drafts a LinkedIn note for the student to send themselves. The bot never sends it. */
+  private peopleNote(message: InboundMessage, index: number): Reply[] {
+    const raw = this.deps.store.lastPeople(message.senderJid);
+    let shown: { company: string; jobTitle: string; people: unknown } | null = null;
+    try {
+      shown = raw ? (JSON.parse(raw) as { company: string; jobTitle: string; people: unknown }) : null;
+    } catch {
+      shown = null;
+    }
+    const people = shown ? parseCached(JSON.stringify(shown.people)) : [];
+    const person = people[index - 1];
+    if (!shown || !person) return this.privateRoute(message, `Ask "who's hiring at" a company first, then reply "note 1".`);
+    const note = draftLinkedInNote({ person, company: shown.company, jobTitle: shown.jobTitle, profile: this.deps.store.getProfile(message.senderJid) });
+    return this.privateRoute(
+      message,
+      `Here's a draft for ${person.name}. Copy it into a LinkedIn connection request yourself — I won't send it:\n\n${note}`,
+    );
   }
 
   private async founder(message: InboundMessage, rank: number): Promise<Reply[]> {

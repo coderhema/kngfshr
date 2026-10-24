@@ -3,6 +3,7 @@ import { parseSearchText } from "../jobs/constraints.js";
 import { countryCodeFor } from "../opportunities/places.js";
 import { parseEducation } from "../opportunities/student.js";
 import type { EducationLevel, OpportunityType, TrainingProgramme } from "../opportunities/types.js";
+import { parseNoteAsk, parsePeopleAsk } from "../people/intent.js";
 import type { ProfileDraft } from "../types.js";
 
 export interface JobsCommand {
@@ -40,6 +41,8 @@ export type Command =
   | { type: "polls"; enabled: boolean }
   | { type: "reminders"; action: "list" | "off" | "done" | "later" }
   | { type: "founder"; rank: number }
+  | { type: "people"; rank: number | null; company: string; place: string }
+  | { type: "people_note"; index: number }
   | { type: "outreach"; action: "summary" | "send" | "edit" | "shorter" | "cancel" }
   | {
       type: "filters";
@@ -84,6 +87,10 @@ export function decideInbound(input: {
 
 export function parseCommand(text: string): Command {
   const trimmed = text.replace(/\s+/g, " ").trim();
+  const people = parsePeopleAsk(trimmed);
+  if (people) return { type: "people", rank: people.rank, company: people.company, place: people.place };
+  const note = parseNoteAsk(trimmed);
+  if (note !== null) return { type: "people_note", index: note };
   const match = trimmed.match(/^(\S+)(?:\s+([\s\S]*))?$/);
   const head = (match?.[1] ?? "").toLowerCase().replace(/^!+/, "").replace(/[.,:;!?]+$/g, "");
   const body = match?.[2]?.trim() ?? "";
@@ -218,6 +225,10 @@ export function commandFingerprint(command: Command): string {
       return `reminders:${command.action}`;
     case "founder":
       return `founder:${command.rank}`;
+    case "people":
+      return `people:${command.rank ?? command.company.toLowerCase()}`;
+    case "people_note":
+      return `people_note:${command.index}`;
     case "outreach":
       return `outreach:${command.action}`;
     case "unknown":
