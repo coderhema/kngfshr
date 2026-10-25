@@ -1,3 +1,5 @@
+import { renderReportHtml } from "../report/html.js";
+import type { Report } from "../report/report.js";
 import { handleAdmin, type AdminStore } from "../admin/profiles.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -52,6 +54,8 @@ export function startCvHost(options: {
   admin?: () => AdminStore | null;
   /** GET /admin/diag/context-dev: one test people search. Same token as the admin pages. */
   contextDevDiag?: () => Promise<Record<string, unknown>>;
+  /** GET /admin/report(.json): student diagnostics for the last N days. Same token as the admin pages. */
+  report?: (days: number) => Report | null;
   /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
   storage?: () => unknown;
   attempts?: number;
@@ -77,6 +81,7 @@ export function startCvHost(options: {
       adminToken: options.adminToken ?? "",
       admin: options.admin,
       contextDevDiag: options.contextDevDiag,
+      report: options.report,
     });
   });
   return bindCvHost(server, options);
@@ -95,11 +100,16 @@ function handleHttp(
     adminToken?: string;
     admin?: () => AdminStore | null;
     contextDevDiag?: () => Promise<Record<string, unknown>>;
+    report?: (days: number) => Report | null;
   },
 ): void {
   const url = requestUrl(request.url);
   if (url && url.pathname === "/admin/diag/context-dev") {
     writeContextDevDiag(request, response, url, options.adminToken ?? "", options.contextDevDiag);
+    return;
+  }
+  if (url && /^\/admin\/report(?:\.json)?\/?$/.test(url.pathname)) {
+    writeReport(request, response, url, options.adminToken ?? "", options.report);
     return;
   }
   if (url && url.pathname.startsWith("/admin/")) {
@@ -330,6 +340,48 @@ function writeContextDevDiag(
     .catch(() => {
       if (!response.headersSent) response.writeHead(500, { "Cache-Control": "no-store" }).end();
     });
+}
+
+function writeReport(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  token: string,
+  report: ((days: number) => Report | null) | undefined,
+): void {
+  if (!token || !report || request.method !== "GET") {
+    response.writeHead(404, { "Cache-Control": "no-store" }).end();
+    return;
+  }
+  const query = url.searchParams.get("token") ?? "";
+  if (!tokenMatches(token, query) && !tokenMatches(token, bearer(request.headers.authorization))) {
+    response.writeHead(401, { "Cache-Control": "no-store" }).end();
+    return;
+  }
+  const asked = Number.parseInt(url.searchParams.get("days") ?? "7", 10);
+  const days = Number.isFinite(asked) ? Math.min(90, Math.max(1, asked)) : 7;
+  let built: Report | null = null;
+  try {
+    built = report(days);
+  } catch {
+    built = null;
+  }
+  if (!built) {
+    response.writeHead(503, { "Cache-Control": "no-store" }).end("Store not ready");
+    return;
+  }
+  const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" };
+  if (url.pathname.replace(/\/$/, "").endsWith(".json")) {
+    response.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+    response.end(`${JSON.stringify(built, null, 2)}\n`);
+    return;
+  }
+  response.writeHead(200, {
+    ...headers,
+    "Content-Type": "text/html; charset=utf-8",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  });
+  response.end(renderReportHtml(built, tokenMatches(token, query) ? query : ""));
 }
 
 function requestUrl(raw: string | undefined): URL | null {

@@ -1,3 +1,4 @@
+import { recordEvent, scrub } from "../report/events.js";
 import { quarantineData } from "../chat/guard.js";
 import type { AppConfig } from "../config.js";
 import { jidUser } from "../jid.js";
@@ -100,6 +101,16 @@ async function finish(
 ): Promise<SettledSearch> {
   const { store, userJid, now } = input;
   const log = input.log ?? silentLogger;
+  const startedAt = Date.now();
+  const noteSearch = (outcome: string, reason: string, results: number) =>
+    recordEvent({
+      type: "search",
+      student: userJid,
+      source: reason,
+      outcome,
+      ms: Date.now() - startedAt,
+      detail: { role: scrub(query.role, 60), location: scrub(query.location, 60), results },
+    });
   const profile = store.getProfile(userJid);
   const find = (asked: OpportunityQuery) =>
     findRankedListings({
@@ -128,6 +139,7 @@ async function finish(
     const options = found.miss ? missOptions(query) : [];
     store.saveSearchDraft(userJid, { ...remembered, offer: options[0]?.id ?? null, offers: options.map((option) => option.id) }, now);
     const text = found.miss ?? (found.catalogEmpty ? CATALOG_EMPTY : CATALOG_MISS);
+    noteSearch("zero", found.catalogEmpty ? "catalog_empty" : "no_match", 0);
     return options.length > 0 ? { kind: "miss", text, options } : { kind: "miss", text };
   }
   const upgraded = await upgradeListedApplyUrls(input.tinyfish, found.ranked, {
@@ -146,11 +158,13 @@ async function finish(
     ...(fetchPage ? { fetchPage } : {}),
   });
   if (linked.length === 0) {
+    noteSearch("zero", "no_apply_link", 0);
     store.saveSearchDraft(userJid, { ...remembered, offer: null }, now);
     return { kind: "miss", text: CATALOG_MISS };
   }
   const dated = postedWindowPick(linked, query, now);
   if (!dated) {
+    noteSearch("zero", "too_old", 0);
     store.saveSearchDraft(userJid, { ...remembered, offer: null }, now);
     return { kind: "miss", text: nothingDatedText(query) };
   }
@@ -172,6 +186,7 @@ async function finish(
       snippet: quarantineData(scrubSecrets([hit.listing.snippet, hit.reasons.join(" · ")].filter(Boolean).join(" — "), secrets)),
     })),
   });
+  noteSearch("results", broadened ? "broadened" : "exact", search.listings.length);
   const pages = formatListingMessages(search.listings);
   const echo = broadened
     ? `${filterEcho(broadened)}\nNothing open matched ${filterEcho(query).replace(/^Looking for: /, "")} exactly, so I widened it.`

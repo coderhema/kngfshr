@@ -23,6 +23,7 @@ import { reusableAnswers } from "./profile/facts.js";
 import { NEW_PROFILE_COLUMNS, fieldSpec, PROFILE_FIELDS, isSecretLabel, type ProfileFieldSpec, type ProfileSource } from "./profile/fields.js";
 import { FORM_FIELD_KEYS, type FormFieldKey, type NeededField } from "./jobs/form.js";
 import { parseStoredDraft, type SearchDraft } from "./jobs/search-draft.js";
+import { atsOf, scrub, type EventInput } from "./report/events.js";
 import { addBucket, emptyCounts, hashUser, recentDays, utcDay, type TrafficHit, type TrafficSnapshot } from "./stats/traffic.js";
 import type {
   ApplicationRecord,
@@ -391,6 +392,20 @@ CREATE TABLE IF NOT EXISTS location_pins (
   PRIMARY KEY (user_jid, job_key)
 );
 
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  student TEXT NOT NULL DEFAULT '',
+  type TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  ms INTEGER,
+  detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS events_ts ON events (ts);
+
 CREATE TABLE IF NOT EXISTS profile_meta (
   user_jid TEXT NOT NULL,
   field TEXT NOT NULL,
@@ -636,6 +651,78 @@ export class Store {
   }
 
   /** Admin list: newest first. */
+  /** One report event. Student hashed, error scrubbed; never throws. */
+  recordEvent(event: EventInput, now: number): void {
+    try {
+      const student = event.student ? hashUser(event.student, this.trafficSalt()).slice(0, 16) : "";
+      const detail = event.detail ? JSON.stringify(event.detail).slice(0, 2_000) : "";
+      this.db
+        .prepare("INSERT INTO events (ts, student, type, source, outcome, error, ms, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(
+          now,
+          student,
+          event.type,
+          scrub(event.source ?? "", 60),
+          scrub(event.outcome ?? "", 40),
+          scrub(event.error ?? "", 160),
+          typeof event.ms === "number" && Number.isFinite(event.ms) ? Math.round(event.ms) : null,
+          detail,
+        );
+    } catch {
+      // Reporting never breaks a turn.
+    }
+  }
+
+  /** Raw, anonymized rows for the admin report. */
+  reportRows(since: number): ReportRows {
+    const salt = this.trafficSalt();
+    const hash = (jid: string) => hashUser(jid, salt).slice(0, 16);
+    const searches = (
+      this.db
+        .prepare(
+          `SELECT s.id AS id, s.user_jid AS user_jid, s.role AS role, s.location AS location, s.created_at AS at,
+             (SELECT COUNT(*) FROM listings l WHERE l.search_id = s.id) AS results,
+             (SELECT COUNT(*) FROM applications a JOIN listings l ON l.id = a.listing_id WHERE l.search_id = s.id) AS picked
+           FROM searches s WHERE s.created_at >= ? ORDER BY s.created_at`,
+        )
+        .all(since) as Array<{ id: string; user_jid: string; role: string; location: string; at: number; results: number; picked: number }>
+    ).map((row) => ({
+      student: hash(row.user_jid),
+      role: scrub(row.role, 60),
+      location: scrub(row.location, 60),
+      at: Number(row.at),
+      results: Number(row.results),
+      picked: Number(row.picked) > 0,
+    }));
+    const applications = (
+      this.db
+        .prepare(
+          `SELECT a.user_jid AS user_jid, a.status AS status, a.summary AS summary, a.created_at AS at, a.updated_at AS updated, l.url AS url
+           FROM applications a JOIN listings l ON l.id = a.listing_id WHERE a.created_at >= ? OR a.updated_at >= ? ORDER BY a.created_at`,
+        )
+        .all(since, since) as Array<{ user_jid: string; status: string; summary: string | null; at: number; updated: number; url: string }>
+    ).map((row) => ({
+      student: hash(row.user_jid),
+      status: row.status,
+      error: row.status === "failed" ? scrub(row.summary ?? "", 160) : "",
+      at: Number(row.at),
+      updated: Number(row.updated),
+      ats: atsOf(row.url),
+    }));
+    const events = this.db
+      .prepare("SELECT ts, student, type, source, outcome, error, ms, detail FROM events WHERE ts >= ? ORDER BY ts")
+      .all(since) as unknown as ReportRows["events"];
+    const first = this.db.prepare("SELECT MIN(ts) AS ts FROM events").get() as { ts: number | null } | undefined;
+    const firstSearch = this.db.prepare("SELECT MIN(created_at) AS ts FROM searches").get() as { ts: number | null } | undefined;
+    return {
+      searches,
+      applications,
+      events: events.map((row) => ({ ...row, ts: Number(row.ts), ms: row.ms === null ? null : Number(row.ms) })),
+      trackingSince: first?.ts ? Number(first.ts) : null,
+      historySince: firstSearch?.ts ? Number(firstSearch.ts) : null,
+    };
+  }
+
   listProfiles(limit = 500): Profile[] {
     const rows = this.db.prepare("SELECT * FROM profiles ORDER BY updated_at DESC LIMIT ?").all(limit) as Array<Record<string, SQLOutputValue>>;
     return rows.map((row) => profileFrom(row));
@@ -796,6 +883,7 @@ export class Store {
   deleteStudent(userJid: string): void {
     const hash = hashUser(userJid, this.trafficSalt());
     this.transaction(() => {
+      this.db.prepare("DELETE FROM events WHERE student = ?").run(hash.slice(0, 16));
       this.db.prepare("DELETE FROM traffic_users WHERE user_hash = ?").run(hash);
       this.db
         .prepare(
@@ -1112,6 +1200,10 @@ export class Store {
   }
 
   saveIntake(intake: ApplyIntake): void {
+    const before = this.db.prepare("SELECT url FROM apply_intake WHERE user_jid = ?").get(intake.userJid) as { url?: string } | undefined;
+    if (!before || before.url !== intake.url) {
+      this.recordEvent({ type: "apply_started", student: intake.userJid, source: atsOf(intake.url) }, intake.createdAt || Date.now());
+    }
     this.db
       .prepare(
         `INSERT INTO apply_intake (
@@ -1573,6 +1665,7 @@ export class Store {
     });
     const application = this.getApplication(id);
     if (!application) throw new Error("Failed to store the application preview");
+    this.recordEvent({ type: "apply_answered", student: input.userJid, source: atsOf(application.url) }, input.now);
     return application;
   }
 
@@ -1633,6 +1726,17 @@ export class Store {
   }
 
   markApplication(id: string, status: ApplicationStatus, summary: string, now: number, runId?: string): void {
+    if (status === "submitted" || status === "failed") {
+      const row = this.db
+        .prepare("SELECT a.user_jid AS user_jid, a.status AS status, l.url AS url FROM applications a JOIN listings l ON l.id = a.listing_id WHERE a.id = ?")
+        .get(id) as { user_jid: string; status: string; url: string } | undefined;
+      if (row && row.status !== status) {
+        this.recordEvent(
+          { type: status === "submitted" ? "apply_submitted" : "apply_failed", student: row.user_jid, source: atsOf(row.url), error: status === "failed" ? summary : "" },
+          now,
+        );
+      }
+    }
     this.db
       .prepare(
         `UPDATE applications
@@ -2486,4 +2590,12 @@ function stringList(value: string): string[] {
   } catch {
     return [];
   }
+}
+
+export interface ReportRows {
+  searches: Array<{ student: string; role: string; location: string; at: number; results: number; picked: boolean }>;
+  applications: Array<{ student: string; status: string; error: string; at: number; updated: number; ats: string }>;
+  events: Array<{ ts: number; student: string; type: string; source: string; outcome: string; error: string; ms: number | null; detail: string }>;
+  trackingSince: number | null;
+  historySince: number | null;
 }

@@ -168,6 +168,7 @@ import { quotaZoneFor } from "./time/zone.js";
 import type { OpportunityRanker } from "./opportunities/types.js";
 import { isStartupResult } from "./jobs/yc.js";
 import { countryCodeFor } from "./opportunities/places.js";
+import { atsOf, recordEvent } from "./report/events.js";
 import { applyProfileUpdates, normalizeField, savedLine, type ProfileUpdate } from "./profile/edit.js";
 import { factKey, prefillExtras, reusableAnswers } from "./profile/facts.js";
 import { fieldSpec, findField, splitFieldValue } from "./profile/fields.js";
@@ -304,19 +305,36 @@ export class KngfshrBot {
     this.botJids = botJids;
     this.pendingVoice = [];
     try {
+      const started = Date.now();
       const body = await this.dispatch(message, botJids);
       const replies = this.guard(message, [...this.pendingVoice, ...body]);
       this.pendingVoice = [];
       this.notePrompts(message.senderJid, replies);
+      this.noteTurn(message, replies, Date.now() - started);
       return this.withReaction(message, this.quoteUser(message, replies));
     } catch (error) {
       const detail = error instanceof Error ? redactChatError(`${error.name}: ${error.message}`) : "error";
       this.deps.log.error(`Handler error for ${redactJid(message.senderJid)}: ${detail}`);
+      if (!message.fromMe) recordEvent({ type: "turn", student: message.senderJid, source: turnIntent(message.text), outcome: "crash", error: detail.slice(0, 80) });
       return this.withReaction(
         message,
         this.quoteUser(message, this.guard(message, [{ jid: message.chatJid, text: "I hit an error handling that. Try again in a moment." }])),
       );
     }
+  }
+
+  /** One anonymized outcome per answered turn: intent, ok or problem, and the bot's own error line (80 chars). */
+  private noteTurn(message: InboundMessage, replies: readonly Reply[], ms: number): void {
+    if (message.fromMe || replies.length === 0) return;
+    const problem = replies.find((reply) => PROBLEM_REPLY.test(reply.text ?? ""));
+    recordEvent({
+      type: "turn",
+      student: message.senderJid,
+      source: turnIntent(message.text),
+      outcome: problem ? "problem" : "ok",
+      error: problem ? (problem.text ?? "").split("\n")[0]!.slice(0, 80) : "",
+      ms,
+    });
   }
 
   /** Records an outbound or fromMe id so a later quote of that stanza counts as a reply. */
@@ -1939,6 +1957,7 @@ ${result.text}` : lead);
       );
     }
     this.deps.store.setApplicationSource(application.id, message.id, message.chatJid);
+    recordEvent({ type: "apply_approved", student: application.userJid, source: atsOf(application.url) });
     const result = await beginQueuedApplication({
       store: this.deps.store,
       now: this.now(),
@@ -2161,6 +2180,7 @@ ${result.text}` : lead);
       now: this.now(),
       fetchImpl: this.pageFetch(),
     });
+    recordEvent({ type: "people", student: message.senderJid, source: "context.dev", outcome: outcome.kind === "error" ? outcome.code : outcome.kind, error: outcome.kind === "error" ? outcome.detail : "" });
     if (outcome.kind === "limit") return this.privateRoute(message, peopleLimitText());
     if (outcome.kind === "error") {
       this.deps.log.warn(`Context.dev people search failed: ${outcome.detail}`);
@@ -2602,6 +2622,7 @@ ${result.text}` : lead);
       };
     }
     this.deps.store.markApplication(application.id, "running", `ask:${ask.label}`, now, storedHeldQuestion(sessionId));
+    recordEvent({ type: "apply_question", student: application.userJid, source: atsOf(this.deps.store.getApplication(application.id)?.url ?? "") });
     this.holdRun(application);
     return this.questionReply(application, ask.label, ask.options, now, ask.multi === true);
   }
@@ -2646,6 +2667,7 @@ ${result.text}` : lead);
       this.deps.log.warn("Preview screenshot failed.");
     }
     const proof = filledProofText(this.filledLines(application.id, application.userJid, sessionId), Boolean(imagePath));
+    recordEvent({ type: "apply_screenshot", student: application.userJid, source: atsOf(this.deps.store.getApplication(application.id)?.url ?? ""), outcome: imagePath ? "image" : "text" });
     const cvUrl = this.deps.store.getProfile(application.userJid)?.cvUrl ?? "";
     const body = hideCvLink(`${text}\n\n${proof}`, cvUrl);
     return {
@@ -2673,6 +2695,7 @@ ${result.text}` : lead);
     message: InboundMessage,
     application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceMessageId: string; sourceChatJid: string },
   ): Promise<Reply[]> {
+    recordEvent({ type: "apply_approved", student: application.userJid, source: atsOf(application.url) });
     if (application.userJid !== message.senderJid) {
       return this.say(message.chatJid, "That confirmation isn't yours. Nothing was submitted.");
     }
@@ -3103,6 +3126,7 @@ ${result.text}` : lead);
     message: InboundMessage,
     application: { id: string; userJid: string; title: string; url: string; siteName: string; runId: string | null; sourceMessageId: string; sourceChatJid: string },
   ): Promise<Reply[]> {
+    recordEvent({ type: "apply_approved", student: application.userJid, source: atsOf(application.url) });
     const now = this.now();
     const browser = this.deps.browser;
     const sessionId = signInSessionId(application.runId ?? "");
@@ -4381,4 +4405,17 @@ function levelType(level: string): "internship" | "job" | null {
   if (level === "intern") return "internship";
   if (level === "entry" || level === "graduate") return "job";
   return null;
+}
+
+/** Replies that mean the student didn't get what they asked for. */
+const PROBLEM_REPLY =
+  /\b(?:isn't working|not working|couldn't|could not|can't find|failed|went wrong|hit an error|try again|isn't available|not available|expired|no results|nothing (?:matched|found)|took too long|out of lookups|isn't set up)\b/i;
+
+function turnIntent(text: string): string {
+  try {
+    const command = parseCommand(text ?? "");
+    return command.type === "unknown" ? "chat" : command.type;
+  } catch {
+    return "chat";
+  }
 }

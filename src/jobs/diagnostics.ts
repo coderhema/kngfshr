@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { recordEvent } from "../report/events.js";
 
 /** How one source call ended. No response body is stored. */
 export type VisitOutcome = "ok" | "blocked" | "timeout" | "empty" | "error";
@@ -53,6 +54,7 @@ export interface SearchReport {
 interface SearchTrace {
   visits: SourceVisit[];
   drops: DropCounts;
+  startedAt: number;
 }
 
 const storage = new AsyncLocalStorage<SearchTrace>();
@@ -66,7 +68,7 @@ export function emptyDrops(): DropCounts {
 }
 
 export function withSearchTrace<T>(work: () => Promise<T>): Promise<T> {
-  return storage.run({ visits: [], drops: emptyDrops() }, work);
+  return storage.run({ visits: [], drops: emptyDrops(), startedAt: Date.now() }, work);
 }
 
 export function noteVisit(visit: SourceVisit): void {
@@ -116,6 +118,22 @@ export function finishSearch(
   };
   recent.unshift(full);
   if (recent.length > RECENT_LIMIT) recent.length = RECENT_LIMIT;
+  const sources: Record<string, { hits: number; ok: number; empty: number; errors: number; timeouts: number; blocked: number }> = {};
+  for (const visit of full.visits) {
+    const row = (sources[visit.source.slice(0, 40)] ??= { hits: 0, ok: 0, empty: 0, errors: 0, timeouts: 0, blocked: 0 });
+    row.hits += visit.hits;
+    if (visit.outcome === "ok") row.ok += 1;
+    else if (visit.outcome === "empty") row.empty += 1;
+    else if (visit.outcome === "timeout") row.timeouts += 1;
+    else if (visit.outcome === "blocked") row.blocked += 1;
+    else row.errors += 1;
+  }
+  recordEvent({
+    type: "search_run",
+    outcome: full.kept > 0 ? "results" : "zero",
+    ms: trace ? Date.now() - trace.startedAt : undefined,
+    detail: { kept: full.kept, sources },
+  });
   return full;
 }
 

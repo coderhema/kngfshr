@@ -5,6 +5,8 @@ import { readMountPoints, storageStatus, storageWarning } from "./storage-check.
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { modelProfileReader } from "./profile/statements.js";
 import { diagnosePeopleSearch } from "./people/context-dev.js";
+import { setEventSink, tapLogger } from "./report/events.js";
+import { buildReport } from "./report/report.js";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
@@ -68,7 +70,7 @@ async function main(): Promise<void> {
     await serveHealthAfterConfigError(error);
     return;
   }
-  const log = createLogger(config.logLevel);
+  const log = tapLogger(createLogger(config.logLevel));
   if (!config.tinyFishApiKey) {
     log.warn("TINYFISH_API_KEY is empty. Public career-page APIs still refresh. Page scraping, discovery, and applications need the key.");
   }
@@ -91,6 +93,7 @@ async function main(): Promise<void> {
   mkdirSync(config.authDir, { recursive: true });
   mkdirSync(config.cvDir, { recursive: true });
   const held: { store: Store | null } = { store: null };
+  setEventSink((event) => held.store?.recordEvent(event, Date.now()));
   const outreachGate: { repo: OutreachRepo | null } = { repo: null };
   const treg = config.tregToken ? new TregClient({ token: config.tregToken }) : null;
   if (treg) log.info("treg is on as the Search/Fetch fallback.");
@@ -127,6 +130,12 @@ async function main(): Promise<void> {
       dashboardToken: config.dashboardToken,
       adminToken: config.adminToken,
       admin: () => held.store ?? null,
+      report: (days) => {
+        const store = held.store;
+        if (!store) return null;
+        const now = Date.now();
+        return buildReport(store.reportRows(now - 2 * days * 86_400_000), now, days);
+      },
       contextDevDiag: () => diagnosePeopleSearch({ apiKey: config.contextDevApiKey }),
       storage: () => storage,
       dashboard: () => ({
