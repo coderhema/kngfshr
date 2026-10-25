@@ -168,6 +168,10 @@ import { quotaZoneFor } from "./time/zone.js";
 import type { OpportunityRanker } from "./opportunities/types.js";
 import { isStartupResult } from "./jobs/yc.js";
 import { countryCodeFor } from "./opportunities/places.js";
+import { applyProfileUpdates, normalizeField, savedLine, type ProfileUpdate } from "./profile/edit.js";
+import { factKey, prefillExtras, reusableAnswers } from "./profile/facts.js";
+import { fieldSpec, findField, splitFieldValue } from "./profile/fields.js";
+import { looksLikeProfileStatement, ruleUpdates, type ProfileReader } from "./profile/statements.js";
 import {
   PEOPLE_UNAVAILABLE,
   draftLinkedInNote,
@@ -236,6 +240,8 @@ export interface BotDeps {
   readSlots?: SlotReader;
   /** Chat-model read of missing-field answers the list parser could not line up. Off without a chat model. */
   readAnswers?: AnswerReader;
+  /** Reads plain-language profile edits ("I graduate 2027") when the rules can't. */
+  readProfile?: ProfileReader;
   /** Plain HTTP for job pages. Defaults to global fetch. Tests pass a stub so they never touch the network. */
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -551,6 +557,10 @@ export class KngfshrBot {
         return this.founder(message, command.rank);
       case "people":
         return this.people(message, command.rank, command.company, command.place);
+      case "profile_update":
+        return this.profileUpdate(message, command.text);
+      case "profile_forget":
+        return this.profileForget(message, command.field);
       case "people_note":
         return this.peopleNote(message, command.index);
       case "outreach":
@@ -578,11 +588,11 @@ export class KngfshrBot {
     const remote = Boolean(filters?.remote) || profile?.wantsRemote === true;
     const named = country ? countryName(country) : "";
     const saved: SavedPreferences = {
-      role: (last?.role || profile?.field || "").trim(),
+      role: (last?.role || (profile?.targetRoles ?? "").split(/[,;]/)[0] || profile?.field || "").trim(),
       location: city || (remote ? "" : named && named !== country ? named : ""),
       country,
       remote: !city && remote,
-      type: filters?.type ?? null,
+      type: filters?.type ?? levelType(profile?.careerLevel ?? ""),
       level: filters?.level ?? null,
     };
     return hasSavedPreferences(saved) ? saved : null;
@@ -604,6 +614,10 @@ export class KngfshrBot {
     const edited = this.outreachEdit(message, raw);
     if (edited) return edited;
     const collecting = this.collecting(message);
+    if (!collecting) {
+      const captured = await this.captureProfileStatement(message, raw);
+      if (captured) return captured;
+    }
     const mood = collecting ? null : momentMood(raw);
     const prior = this.deps.store.getSearchDraft(message.senderJid, this.now());
     const language = detectLanguage(raw);
@@ -1245,7 +1259,8 @@ export class KngfshrBot {
       company: form.company,
       location: form.location,
       fields,
-      extras: {},
+      // Reusable answers from earlier forms and the profile. Still shown for approval before anything is sent.
+      extras: message.isGroup ? {} : prefillExtras(fields, profile, this.deps.store.facts(message.senderJid)),
       eligibilityNote,
       createdAt: this.now(),
       stage: "fields",
@@ -1323,16 +1338,20 @@ export class KngfshrBot {
     const answered = read.answered;
     const remembered = rememberFields(profile, answered.draft);
     const extras = { ...intake.extras, ...answered.extras };
-    this.deps.store.saveProfile({
-      userJid: message.senderJid,
-      ...remembered.value,
-      experience: profile?.experience ?? "",
-      cvToken: profile?.cvToken ?? "",
-      cvFileName: profile?.cvFileName ?? "",
-      cvMime: profile?.cvMime ?? "",
-      links: profile?.links ?? "",
-      updatedAt: this.now(),
-    });
+    this.deps.store.saveProfile(
+      {
+        userJid: message.senderJid,
+        ...remembered.value,
+        experience: profile?.experience ?? "",
+        cvToken: profile?.cvToken ?? "",
+        cvFileName: profile?.cvFileName ?? "",
+        cvMime: profile?.cvMime ?? "",
+        links: profile?.links ?? "",
+        updatedAt: this.now(),
+      },
+      "form",
+    );
+    this.rememberFormAnswers(message.senderJid, answered.extras);
     const nextIntake = { ...intake, extras };
     this.deps.store.saveIntake(nextIntake);
     const still = remainingFields(
@@ -1771,7 +1790,7 @@ ${result.text}` : lead);
         profileInstructions(this.prefix),
       );
     }
-    return this.privateRoute(message, profileSummary(profile));
+    return this.privateRoute(message, profileSummary(profile, this.deps.store.facts(message.senderJid)));
   }
 
   private async setProfile(message: InboundMessage, fields: ProfileDraft): Promise<Reply[]> {
@@ -2005,6 +2024,102 @@ ${result.text}` : lead);
     const dropped = this.dropOutreach(message.senderJid);
     if (dropped) return this.privateRoute(message, dropped);
     return this.say(message.chatJid, "Nothing is waiting to be cancelled.");
+  }
+
+  /** Reusable form answers (not essays, consents, or secrets) go on the profile for the next form. */
+  private rememberFormAnswers(userJid: string, extras: Readonly<Record<string, string>>): void {
+    for (const kept of reusableAnswers(extras)) {
+      if (kept.target.kind === "fact") {
+        this.deps.store.saveFact(userJid, { key: kept.target.key, label: kept.target.label, value: kept.value }, "form", this.now());
+        continue;
+      }
+      const normalized = normalizeField(kept.target.key, kept.value);
+      if (normalized.ok) this.deps.store.setProfileField(userJid, fieldSpec(kept.target.key), normalized.value, "form", this.now());
+    }
+  }
+
+  /** CV links land in one text field; keep LinkedIn, GitHub, and portfolio in their own. Fills only empty ones. */
+  private splitCvLinks(userJid: string): void {
+    const profile = this.deps.store.getProfile(userJid);
+    if (!profile?.links) return;
+    for (const link of profile.links.split(/[\s,]+/).filter((part) => /^https?:\/\//i.test(part))) {
+      const key = /linkedin\.com/i.test(link) ? "linkedin" : /github\.com/i.test(link) ? "github" : "portfolio";
+      const current = this.deps.store.getProfile(userJid);
+      if (current && (current[key] ?? "")) continue;
+      const normalized = normalizeField(key, link);
+      if (normalized.ok) this.deps.store.setProfileField(userJid, fieldSpec(key), normalized.value, "cv", this.now());
+    }
+  }
+
+  /** "I'm now in Abuja": save it and say so. Private chats only, never mid-application or mid-search question. */
+  private async captureProfileStatement(message: InboundMessage, raw: string): Promise<Reply[] | null> {
+    if (message.isGroup || !looksLikeProfileStatement(raw)) return null;
+    if (hasSearchIntent(raw)) return null;
+    if (this.deps.store.peekPending(message.senderJid, this.now()).kind !== "none") return null;
+    if (this.deps.store.latestByStatus(message.senderJid, "running")) return null;
+    let updates = ruleUpdates(raw);
+    if (updates.length === 0 && this.deps.readProfile && !this.chatCooling()) {
+      try {
+        updates = (await this.deps.readProfile(raw)) ?? [];
+      } catch {
+        updates = [];
+      }
+    }
+    if (updates.length === 0) return null;
+    const applied = applyProfileUpdates({ store: this.deps.store, userJid: message.senderJid, updates, source: "chat", now: this.now() });
+    if (applied.saved.length === 0 && applied.problems.length === 0) return null;
+    // Mid-search ("Where are you based?" -> "I'm in Abuja"): keep it on the profile, and let the search use the answer.
+    const prior = this.deps.store.getSearchDraft(message.senderJid, this.now());
+    if (prior && this.now() - prior.updatedAt < 10 * 60_000) return null;
+    this.deps.store.appendChat(message.senderJid, raw.slice(0, 200), savedLine(applied), this.now());
+    return this.say(message.chatJid, `${savedLine(applied)}${applied.saved.length > 0 ? " Send *profile* to see it all." : ""}`);
+  }
+
+  private async profileUpdate(message: InboundMessage, text: string): Promise<Reply[]> {
+    if (message.isGroup) return this.privateRoute(message, "Send profile changes to me in a private chat.");
+    const body = text.trim();
+    if (!body) return this.say(message.chatJid, `Example: *update city Abuja* or *update roles product design*. Send *profile* to see what's saved.`);
+    let updates: ProfileUpdate[] = [];
+    const split = splitFieldValue(body);
+    if (split && split.value) updates = [{ kind: "field", key: split.spec.key, value: split.value }];
+    else if (/^[^:]{2,60}:\s*\S/.test(body)) {
+      const [label = "", ...rest] = body.split(":");
+      updates = [{ kind: "fact", label: label.trim(), value: rest.join(":").trim() }];
+    } else {
+      updates = ruleUpdates(body);
+      if (updates.length === 0 && this.deps.readProfile && !this.chatCooling()) {
+        try {
+          updates = (await this.deps.readProfile(body)) ?? [];
+        } catch {
+          updates = [];
+        }
+      }
+    }
+    if (split?.spec.key === "cv" && !/^https?:\/\//i.test(split.value)) {
+      return this.say(message.chatJid, "Send your new CV here as a PDF or Word file and I'll replace the old one.");
+    }
+    if (split && !split.value) return this.say(message.chatJid, `What should your ${split.spec.label.toLowerCase()} be? Example: *update ${split.spec.aliases[0]} ...*`);
+    if (updates.length === 0) {
+      return this.say(message.chatJid, `I couldn't tell which field that is. Try *update city Abuja*, *update level intern*, or *update pronouns: she/her*.`);
+    }
+    const applied = applyProfileUpdates({ store: this.deps.store, userJid: message.senderJid, updates, source: "chat", now: this.now() });
+    return this.say(message.chatJid, savedLine(applied) || "Nothing changed.");
+  }
+
+  private profileForget(message: InboundMessage, name: string): Reply[] {
+    if (message.isGroup) return this.privateRoute(message, "Send profile changes to me in a private chat.");
+    const wanted = name.trim().replace(/^(?:my|the)\s+/i, "");
+    if (!wanted) return this.say(message.chatJid, "Which field? Example: *forget pay*. To erase everything, send *delete my data*.");
+    const spec = findField(wanted);
+    if (spec) {
+      this.deps.store.forgetProfileField(message.senderJid, spec, this.now());
+      return this.say(message.chatJid, `Removed your ${spec.label.toLowerCase()}.`);
+    }
+    const facts = this.deps.store.facts(message.senderJid);
+    const key = factKey(wanted);
+    const fact = facts.find((item) => item.key === key || item.label.toLowerCase() === wanted.toLowerCase());
+    if (fact && this.deps.store.forgetFact(message.senderJid, fact.key)) return this.say(message.chatJid, `Removed "${fact.label}".`);
+    return this.say(message.chatJid, `I don't have "${wanted}" saved. Send *profile* to see what's there.`);
   }
 
   /** On demand only: a student asked who to reach out to. Never called per search result. */
@@ -2247,7 +2362,8 @@ ${result.text}` : lead);
       stored,
     });
     this.deps.store.markCvPrompt(message.senderJid, { declined: false });
-    this.deps.store.saveProfile({ userJid: message.senderJid, ...value, updatedAt: this.now() });
+    this.deps.store.saveProfile({ userJid: message.senderJid, ...value, updatedAt: this.now() }, "cv");
+    this.splitCvLinks(message.senderJid);
     const saved = this.deps.store.getProfile(message.senderJid);
     if (!saved) return this.say(message.chatJid, "I couldn't store that CV. Try again in a moment.");
     return this.cvStoredReply(message, saved, read.fields, readable, replaced);
@@ -3316,17 +3432,21 @@ ${result.text}` : lead);
     if (!hasAnswers(answered) && current && !looksLikeRequest(text)) answered = answersFrom(text, [current]);
     const remembered = rememberFields(profile, answered.draft);
     if (profile) {
-      this.deps.store.saveProfile({
-        userJid: message.senderJid,
-        ...remembered.value,
-        experience: profile.experience,
-        cvToken: profile.cvToken,
-        cvFileName: profile.cvFileName,
-        cvMime: profile.cvMime,
-        links: profile.links ?? "",
-        updatedAt: this.now(),
-      });
+      this.deps.store.saveProfile(
+        {
+          userJid: message.senderJid,
+          ...remembered.value,
+          experience: profile.experience,
+          cvToken: profile.cvToken,
+          cvFileName: profile.cvFileName,
+          cvMime: profile.cvMime,
+          links: profile.links ?? "",
+          updatedAt: this.now(),
+        },
+        "form",
+      );
     }
+    this.rememberFormAnswers(message.senderJid, answered.extras);
     const extras = { ...(ticket?.extras ?? {}), ...answered.extras };
     const still = remainingFields(fields, this.deps.store.getProfile(message.senderJid), answered.draft, extras, remembered.problems);
     if (still.length > 0) {
@@ -4254,4 +4374,11 @@ export function optionVote(
 export function hideCvLink(text: string, cvUrl: string): string {
   const url = cvUrl.trim();
   return url ? text.split(url).join("your CV (attached)") : text;
+}
+
+/** A saved level stands in for internship-or-job when the student didn't say. */
+function levelType(level: string): "internship" | "job" | null {
+  if (level === "intern") return "internship";
+  if (level === "entry" || level === "graduate") return "job";
+  return null;
 }

@@ -43,6 +43,8 @@ export type Command =
   | { type: "founder"; rank: number }
   | { type: "people"; rank: number | null; company: string; place: string }
   | { type: "people_note"; index: number }
+  | { type: "profile_update"; text: string }
+  | { type: "profile_forget"; field: string }
   | { type: "outreach"; action: "summary" | "send" | "edit" | "shorter" | "cancel" }
   | {
       type: "filters";
@@ -91,6 +93,9 @@ export function parseCommand(text: string): Command {
   if (people) return { type: "people", rank: people.rank, company: people.company, place: people.place };
   const note = parseNoteAsk(trimmed);
   if (note !== null) return { type: "people_note", index: note };
+  if (/^(?:show\s+|view\s+|see\s+)?my\s+profile[.!?]*$/i.test(trimmed)) return { type: "profile_show" };
+  const change = trimmed.match(/^(?:change|set)\s+my\s+(.+?)\s+to\s+(.+)$/i);
+  if (change) return { type: "profile_update", text: `${change[1]} ${change[2]}` };
   const match = trimmed.match(/^(\S+)(?:\s+([\s\S]*))?$/);
   const head = (match?.[1] ?? "").toLowerCase().replace(/^!+/, "").replace(/[.,:;!?]+$/g, "");
   const body = match?.[2]?.trim() ?? "";
@@ -143,6 +148,9 @@ export function parseCommand(text: string): Command {
       }
       return { type: "unknown", raw: trimmed };
     }
+    case "update":
+    case "edit":
+      return { type: "profile_update", text: body.replace(/^(?:my\s+)?profile\s*/i, "") };
     case "reminders":
       if (!body || body.toLowerCase() === "list") return { type: "reminders", action: "list" };
       if (body.toLowerCase() === "off") return { type: "reminders", action: "off" };
@@ -167,8 +175,14 @@ export function parseCommand(text: string): Command {
     case "cv":
     case "resume":
       return body ? { type: "unknown", raw: trimmed } : { type: "cv" };
-    case "delete":
     case "forget":
+      // "forget pay" drops one field; bare "forget" / "forget me" still means delete everything.
+      if (body && !/^(?:confirm|me|everything|all|my\s+data|my\s+profile)$/i.test(body)) return { type: "profile_forget", field: body };
+      if (/^(?:me|everything|all|my\s+data|my\s+profile)$/i.test(body)) return { type: "delete", confirm: false };
+      return body.toLowerCase() === "confirm"
+        ? { type: "delete", confirm: true }
+        : { type: "delete", confirm: false };
+    case "delete":
       return body.toLowerCase() === "confirm"
         ? { type: "delete", confirm: true }
         : body
@@ -229,6 +243,10 @@ export function commandFingerprint(command: Command): string {
       return `people:${command.rank ?? command.company.toLowerCase()}`;
     case "people_note":
       return `people_note:${command.index}`;
+    case "profile_update":
+      return `profile_update:${command.text.slice(0, 60)}`;
+    case "profile_forget":
+      return `profile_forget:${command.field.slice(0, 60)}`;
     case "outreach":
       return `outreach:${command.action}`;
     case "unknown":

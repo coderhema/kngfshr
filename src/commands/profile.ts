@@ -366,14 +366,14 @@ function cutInlineLabel(value: string): string {
   return cut === -1 ? value : value.slice(0, cut);
 }
 
-function normalizeName(input: string): string | null {
+export function normalizeName(input: string): string | null {
   const name = sanitizeIdentity({ name: input, email: "", phone: "" }).name.replace(/\s+/g, " ").trim();
   if (name.length < 2 || name.length > 80) return null;
   if (/[\r\n]/.test(name)) return null;
   return name;
 }
 
-function normalizeEmail(input: string): string | null {
+export function normalizeEmail(input: string): string | null {
   const email = input.trim().toLowerCase();
   if (!EMAIL.test(email) || email.length > 200) return null;
   return email;
@@ -385,7 +385,7 @@ export function normalizePhone(input: string): string | null {
   return `+${digits}`;
 }
 
-function normalizeCvUrl(input: string): string | null {
+export function normalizeCvUrl(input: string): string | null {
   try {
     const url = new URL(input.trim());
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
@@ -397,7 +397,7 @@ function normalizeCvUrl(input: string): string | null {
   }
 }
 
-function normalizeSkills(input: string): string | null {
+export function normalizeSkills(input: string): string | null {
   const skills = input.replace(/\s+/g, " ").trim();
   if (skills.length < 2 || skills.length > 300) return null;
   return skills;

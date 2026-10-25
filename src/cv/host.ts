@@ -1,3 +1,4 @@
+import { handleAdmin, type AdminStore } from "../admin/profiles.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -46,6 +47,9 @@ export function startCvHost(options: {
   /** Secret for GET /dashboard. Empty hides the page. */
   dashboardToken?: string;
   dashboard?: () => TrafficSnapshot;
+  /** Secret for /admin/profiles. Empty hides the pages. */
+  adminToken?: string;
+  admin?: () => AdminStore | null;
   /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
   storage?: () => unknown;
   attempts?: number;
@@ -68,6 +72,8 @@ export function startCvHost(options: {
       dashboardToken: options.dashboardToken ?? "",
       dashboard: options.dashboard,
       storage: options.storage,
+      adminToken: options.adminToken ?? "",
+      admin: options.admin,
     });
   });
   return bindCvHost(server, options);
@@ -83,9 +89,15 @@ function handleHttp(
     dashboardToken: string;
     dashboard?: () => TrafficSnapshot;
     storage?: () => unknown;
+    adminToken?: string;
+    admin?: () => AdminStore | null;
   },
 ): void {
   const url = requestUrl(request.url);
+  if (url && url.pathname.startsWith("/admin/")) {
+    if (!handleAdmin(request, response, url, options.adminToken ?? "", options.admin, tokenMatches, bearer)) response.writeHead(404).end();
+    return;
+  }
   if (!url || request.method !== "GET") {
     response.writeHead(404).end();
     return;

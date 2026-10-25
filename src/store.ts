@@ -19,6 +19,8 @@ import type {
   WorkAuth,
 } from "./opportunities/types.js";
 import { sanitizeIdentity } from "./commands/profile.js";
+import { reusableAnswers } from "./profile/facts.js";
+import { NEW_PROFILE_COLUMNS, fieldSpec, PROFILE_FIELDS, isSecretLabel, type ProfileFieldSpec, type ProfileSource } from "./profile/fields.js";
 import { FORM_FIELD_KEYS, type FormFieldKey, type NeededField } from "./jobs/form.js";
 import { parseStoredDraft, type SearchDraft } from "./jobs/search-draft.js";
 import { addBucket, emptyCounts, hashUser, recentDays, utcDay, type TrafficHit, type TrafficSnapshot } from "./stats/traffic.js";
@@ -389,6 +391,29 @@ CREATE TABLE IF NOT EXISTS location_pins (
   PRIMARY KEY (user_jid, job_key)
 );
 
+CREATE TABLE IF NOT EXISTS profile_meta (
+  user_jid TEXT NOT NULL,
+  field TEXT NOT NULL,
+  source TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_jid, field)
+);
+
+CREATE TABLE IF NOT EXISTS profile_facts (
+  user_jid TEXT NOT NULL,
+  fact_key TEXT NOT NULL,
+  label TEXT NOT NULL,
+  value TEXT NOT NULL,
+  source TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_jid, fact_key)
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS people_cache (
   cache_key TEXT PRIMARY KEY,
   payload TEXT NOT NULL,
@@ -441,6 +466,7 @@ export class Store {
     migrateCatalog(db);
     migrateApplyIntake(db);
     migrateApplyQueue(db);
+    migrateProfileRecord(db);
     return new Store(db);
   }
 
@@ -459,7 +485,11 @@ export class Store {
     return next;
   }
 
-  saveProfile(profile: Profile): void {
+  /** Writes the core profile columns. New-style fields (roles, links, pay, ...) are left as they are. */
+  saveProfile(profile: Profile, source: ProfileSource = "chat"): void {
+    const before = this.db.prepare("SELECT * FROM profiles WHERE user_jid = ?").get(profile.userJid) as
+      | Record<string, SQLOutputValue>
+      | undefined;
     this.db
       .prepare(
         `INSERT INTO profiles (
@@ -515,7 +545,102 @@ export class Store {
         profile.links ?? "",
         profile.updatedAt,
       );
+    const after = this.db.prepare("SELECT * FROM profiles WHERE user_jid = ?").get(profile.userJid) as Record<string, SQLOutputValue>;
+    for (const spec of PROFILE_FIELDS) {
+      const was = before ? before[spec.column] : undefined;
+      const now = after[spec.column];
+      if (!before && (now === null || now === "" || now === undefined || now === spec.blank)) continue;
+      if (before && String(was ?? "") === String(now ?? "")) continue;
+      this.noteProfileField(profile.userJid, spec.key, source, profile.updatedAt);
+    }
   }
+
+  private noteProfileField(userJid: string, field: string, source: ProfileSource, now: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO profile_meta (user_jid, field, source, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_jid, field) DO UPDATE SET source = excluded.source, updated_at = excluded.updated_at`,
+      )
+      .run(userJid, field, source, now);
+  }
+
+  /** Sets one profile column (already validated by the caller), creating the row when needed. */
+  setProfileField(userJid: string, spec: ProfileFieldSpec, value: string | number | null, source: ProfileSource, now: number): void {
+    if (!PROFILE_FIELDS.includes(spec) || !/^[a-z_]+$/.test(spec.column)) throw new Error(`Unknown profile column ${spec.column}`);
+    this.db
+      .prepare(
+        `INSERT INTO profiles (user_jid, name, email, phone, cv_url, skills, updated_at) VALUES (?, '', '', '', '', '', ?)
+         ON CONFLICT(user_jid) DO NOTHING`,
+      )
+      .run(userJid, now);
+    this.db.prepare(`UPDATE profiles SET ${spec.column} = ?, updated_at = ? WHERE user_jid = ?`).run(value, now, userJid);
+    if (value === null || value === "" || value === spec.blank) {
+      this.db.prepare("DELETE FROM profile_meta WHERE user_jid = ? AND field = ?").run(userJid, spec.key);
+    } else {
+      this.noteProfileField(userJid, spec.key, source, now);
+    }
+  }
+
+  forgetProfileField(userJid: string, spec: ProfileFieldSpec, now: number): void {
+    if (spec.key === "cv") {
+      this.db
+        .prepare("UPDATE profiles SET cv_url = '', cv_token = '', cv_file_name = '', cv_mime = '', updated_at = ? WHERE user_jid = ?")
+        .run(now, userJid);
+      this.db.prepare("DELETE FROM profile_meta WHERE user_jid = ? AND field = 'cv'").run(userJid);
+      return;
+    }
+    if (!this.db.prepare("SELECT 1 FROM profiles WHERE user_jid = ?").get(userJid)) return;
+    this.setProfileField(userJid, spec, spec.blank, "chat", now);
+  }
+
+  profileMeta(userJid: string): Record<string, { source: ProfileSource; updatedAt: number }> {
+    const rows = this.db.prepare("SELECT field, source, updated_at FROM profile_meta WHERE user_jid = ?").all(userJid) as Array<{
+      field: string;
+      source: string;
+      updated_at: number;
+    }>;
+    const meta: Record<string, { source: ProfileSource; updatedAt: number }> = {};
+    for (const row of rows) meta[String(row.field)] = { source: String(row.source) as ProfileSource, updatedAt: Number(row.updated_at) };
+    return meta;
+  }
+
+  /** Reusable answers outside the fixed fields ("how did you hear about us", pronouns the student gave). Never secrets. */
+  saveFact(userJid: string, fact: { key: string; label: string; value: string }, source: ProfileSource, now: number): boolean {
+    const key = fact.key.trim().slice(0, 80);
+    const value = fact.value.trim().slice(0, 300);
+    if (!key || !value || isSecretLabel(fact.label) || isSecretLabel(key)) return false;
+    this.db
+      .prepare(
+        `INSERT INTO profile_facts (user_jid, fact_key, label, value, source, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_jid, fact_key) DO UPDATE SET label = excluded.label, value = excluded.value, source = excluded.source, updated_at = excluded.updated_at`,
+      )
+      .run(userJid, key, fact.label.trim().slice(0, 120) || key, value, source, now);
+    return true;
+  }
+
+  facts(userJid: string): Array<{ key: string; label: string; value: string; source: ProfileSource; updatedAt: number }> {
+    const rows = this.db
+      .prepare("SELECT fact_key, label, value, source, updated_at FROM profile_facts WHERE user_jid = ? ORDER BY updated_at DESC")
+      .all(userJid) as Array<{ fact_key: string; label: string; value: string; source: string; updated_at: number }>;
+    return rows.map((row) => ({
+      key: String(row.fact_key),
+      label: String(row.label),
+      value: String(row.value),
+      source: String(row.source) as ProfileSource,
+      updatedAt: Number(row.updated_at),
+    }));
+  }
+
+  forgetFact(userJid: string, key: string): boolean {
+    return Number(this.db.prepare("DELETE FROM profile_facts WHERE user_jid = ? AND fact_key = ?").run(userJid, key).changes) > 0;
+  }
+
+  /** Admin list: newest first. */
+  listProfiles(limit = 500): Profile[] {
+    const rows = this.db.prepare("SELECT * FROM profiles ORDER BY updated_at DESC LIMIT ?").all(limit) as Array<Record<string, SQLOutputValue>>;
+    return rows.map((row) => profileFrom(row));
+  }
+
 
   upsertCatalog(listings: readonly CatalogListing[]): void {
     if (listings.length === 0) return;
@@ -698,6 +823,8 @@ export class Store {
       this.db.prepare("DELETE FROM apply_queue WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM apply_usage WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM people_usage WHERE user_jid = ?").run(userJid);
+      this.db.prepare("DELETE FROM profile_meta WHERE user_jid = ?").run(userJid);
+      this.db.prepare("DELETE FROM profile_facts WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM people_last WHERE user_jid = ?").run(userJid);
       this.db.prepare("DELETE FROM chat_seen WHERE jid = ?").run(userJid);
       const userKey = jidUser(userJid) || userJid;
@@ -2001,8 +2128,21 @@ function profileFrom(row: Record<string, SQLOutputValue>): Profile {
     graduationYear: optionalInteger(row, "graduation_year"),
     city: text(row, "city"),
     links: text(row, "links"),
+    targetRoles: optionalText(row, "target_roles"),
+    careerLevel: optionalText(row, "career_level"),
+    linkedin: optionalText(row, "linkedin"),
+    github: optionalText(row, "github"),
+    portfolio: optionalText(row, "portfolio"),
+    payExpectation: optionalText(row, "pay_expectation"),
+    availability: optionalText(row, "availability"),
+    languages: optionalText(row, "languages"),
     updatedAt: integer(row, "updated_at"),
   };
+}
+
+function optionalText(row: Record<string, SQLOutputValue>, key: string): string {
+  const value = row[key];
+  return typeof value === "string" ? value : "";
 }
 
 function catalogFrom(row: Record<string, SQLOutputValue>): CatalogListing {
@@ -2088,6 +2228,87 @@ function migrateApplications(db: DatabaseSync): void {
   addColumn(db, "applications", "source_message_id", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "applications", "source_chat_jid", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "applications", "proof_path", "TEXT NOT NULL DEFAULT ''");
+}
+
+const PROFILE_RECORD_MARK = "profile_record_v1";
+
+/**
+ * One-time fold of older scattered context into the profile record. Idempotent: columns are added only when
+ * missing, every fill only touches empty values, and a marker stops a second pass from refilling a field
+ * the student later cleared with "forget".
+ */
+function migrateProfileRecord(db: DatabaseSync): void {
+  for (const [name, definition] of NEW_PROFILE_COLUMNS) addColumn(db, "profiles", name, definition);
+  if (db.prepare("SELECT 1 AS done FROM app_meta WHERE key = ?").get(PROFILE_RECORD_MARK)) return;
+  const now = Date.now();
+  db.exec("BEGIN");
+  try {
+    const rows = db.prepare("SELECT * FROM profiles").all() as Array<Record<string, SQLOutputValue>>;
+    const setIfEmpty = (userJid: string, column: string, value: string | number) =>
+      db.prepare(`UPDATE profiles SET ${column} = ? WHERE user_jid = ? AND (${column} IS NULL OR ${column} = '')`).run(value, userJid);
+    const meta = db.prepare("INSERT OR IGNORE INTO profile_meta (user_jid, field, source, updated_at) VALUES (?, ?, ?, ?)");
+    for (const row of rows) {
+      const userJid = text(row, "user_jid");
+      // Links read from a CV were one text blob; split them into their own fields.
+      for (const link of text(row, "links").split(/[\s,]+/).filter((part) => /^https?:\/\//i.test(part))) {
+        const column = /linkedin\.com/i.test(link) ? "linkedin" : /github\.com/i.test(link) ? "github" : "portfolio";
+        setIfEmpty(userJid, column, link.slice(0, 300));
+      }
+      const role = db.prepare("SELECT role FROM searches WHERE user_jid = ? AND role != '' ORDER BY created_at DESC LIMIT 1").get(userJid) as
+        | { role: string }
+        | undefined;
+      if (role?.role) setIfEmpty(userJid, "target_roles", String(role.role).slice(0, 200));
+      const filters = db.prepare("SELECT type, remote FROM chat_filters WHERE user_jid = ?").get(userJid) as
+        | { type: string; remote: number }
+        | undefined;
+      if (filters?.type === "internship") setIfEmpty(userJid, "career_level", "intern");
+      if (filters?.type === "job") setIfEmpty(userJid, "career_level", "entry");
+      if (Number(filters?.remote) === 1) db.prepare("UPDATE profiles SET wants_remote = 1 WHERE user_jid = ? AND wants_remote IS NULL").run(userJid);
+    }
+    // Every filled field gets a source. Older values have no record of where they came from.
+    for (const row of db.prepare("SELECT * FROM profiles").all() as Array<Record<string, SQLOutputValue>>) {
+      const userJid = text(row, "user_jid");
+      const at = integer(row, "updated_at") || now;
+      for (const spec of PROFILE_FIELDS) {
+        const value = row[spec.column];
+        if (value === null || value === undefined || value === "" || value === spec.blank) continue;
+        meta.run(userJid, spec.key, "earlier", at);
+      }
+    }
+    // Answers typed on earlier application forms become reusable facts.
+    const forms = db
+      .prepare(
+        `SELECT q.user_jid AS user_jid, q.extras_json AS extras_json, q.enqueued_at AS at FROM apply_queue q
+         UNION ALL
+         SELECT a.user_jid AS user_jid, k.extras_json AS extras_json, a.created_at AS at FROM apply_kept k JOIN applications a ON a.id = k.application_id`,
+      )
+      .all() as Array<{ user_jid: string; extras_json: string; at: number }>;
+    const fact = db.prepare(
+      "INSERT OR IGNORE INTO profile_facts (user_jid, fact_key, label, value, source, updated_at) VALUES (?, ?, ?, ?, 'form', ?)",
+    );
+    for (const form of forms) {
+      let extras: Record<string, string> = {};
+      try {
+        const parsed = JSON.parse(String(form.extras_json || "{}")) as unknown;
+        if (parsed && typeof parsed === "object") extras = parsed as Record<string, string>;
+      } catch {
+        continue;
+      }
+      for (const kept of reusableAnswers(extras)) {
+        if (kept.target.kind === "fact") fact.run(String(form.user_jid), kept.target.key, kept.target.label, kept.value, Number(form.at) || now);
+        else {
+          const spec = fieldSpec(kept.target.key);
+          const changed = setIfEmpty(String(form.user_jid), spec.column, kept.value);
+          if (Number(changed.changes) > 0) meta.run(String(form.user_jid), spec.key, "form", Number(form.at) || now);
+        }
+      }
+    }
+    db.prepare("INSERT INTO app_meta (key, value) VALUES (?, ?)").run(PROFILE_RECORD_MARK, String(now));
+    db.exec("COMMIT");
+  } catch {
+    // Backfill is a nicety; never block boot on it. Nothing was half-written, and it retries next start.
+    db.exec("ROLLBACK");
+  }
 }
 
 function migrateProfiles(db: DatabaseSync): void {

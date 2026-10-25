@@ -72,6 +72,8 @@ export interface AppConfig {
   pairToken: string;
   /** Secret for GET /dashboard. Empty hides the page. */
   dashboardToken: string;
+  /** Secret for /admin/profiles. Falls back to PAIR_TOKEN when empty. */
+  adminToken: string;
   maxCvBytes: number;
   decision: DecisionSettings;
   chat: ChatSettings;
@@ -224,6 +226,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     listenRequired: Boolean(renderPort),
     pairToken: envValue(env, "PAIR_TOKEN"),
     dashboardToken: envValue(env, "DASHBOARD_TOKEN"),
+    adminToken: envValue(env, "ADMIN_TOKEN") || envValue(env, "PAIR_TOKEN"),
     maxCvBytes: intEnv(env, "MAX_CV_BYTES", 8_000_000, 100_000, 20_000_000),
     decision: decisionSettings(env),
     chat: chatSettings(env),

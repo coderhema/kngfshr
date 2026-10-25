@@ -26,6 +26,17 @@ export interface Profile {
   city?: string;
   /** LinkedIn, GitHub, and portfolio URLs read from the CV. */
   links?: string;
+  /** Roles the student is aiming for, comma separated. */
+  targetRoles?: string;
+  /** "intern", "entry", or "graduate". Empty until they say. */
+  careerLevel?: string;
+  linkedin?: string;
+  github?: string;
+  portfolio?: string;
+  payExpectation?: string;
+  /** Start date or notice period, as the student said it. */
+  availability?: string;
+  languages?: string;
   updatedAt: number;
 }
 

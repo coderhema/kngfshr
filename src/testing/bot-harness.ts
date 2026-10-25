@@ -296,6 +296,7 @@ export function setup(
     deliverNow?: (replies: Reply[]) => void | Promise<void>;
     readSlots?: ConstructorParameters<typeof KngfshrBot>[0]["readSlots"];
     readAnswers?: ConstructorParameters<typeof KngfshrBot>[0]["readAnswers"];
+    readProfile?: ConstructorParameters<typeof KngfshrBot>[0]["readProfile"];
     sleep?: (ms: number) => Promise<void>;
     presence?: PresenceController;
     log?: Logger;
@@ -346,6 +347,7 @@ export function setup(
     deliverNow: options.deliverNow,
     readSlots: options.readSlots,
     readAnswers: options.readAnswers,
+    readProfile: options.readProfile,
     fetchImpl:
       options.fetchImpl ??
       (async () => new Response("", { status: 200, headers: { "content-type": "text/html" } })),

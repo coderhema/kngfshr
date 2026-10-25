@@ -7,6 +7,7 @@ import { payLabel } from "./jobs/pay.js";
 import { stageLabel } from "./jobs/slots.js";
 import type { CatalogListing, OpportunityQuery, RemoteMode } from "./opportunities/types.js";
 import { sanitizeIdentity } from "./commands/profile.js";
+import { levelLabel } from "./profile/edit.js";
 import { educationLabel, remotePreferenceLabel, workAuthLabel } from "./opportunities/student.js";
 import { cleanApplyUrl, takeOpening } from "./jobs/search.js";
 import { timeInfo } from "./jobs/time-info.js";
@@ -102,9 +103,15 @@ export function profileSaved(profile: Profile, prefix: string): string {
   return ["Saved your profile.", ...profileLines(profile), "", `Search with ${prefix}jobs <role> in <location>, then ${prefix}apply <number>.`].join("\n");
 }
 
-export function profileSummary(profile: Profile): string {
-  return ["Your saved profile:", ...profileLines(profile)].join("\n");
+export function profileSummary(profile: Profile, facts: ReadonlyArray<{ label: string; value: string }> = []): string {
+  const lines = ["Your saved profile:", ...profileLines(profile)];
+  if (facts.length > 0) lines.push("", "Other answers I reuse on forms:", ...facts.slice(0, 15).map((fact) => bullet(`${fact.label}: ${fact.value}`)));
+  lines.push("", PROFILE_EDIT_HINT);
+  return lines.join("\n");
 }
+
+export const PROFILE_EDIT_HINT =
+  'To change something, reply like *update city Abuja* or just tell me ("I prefer remote"). *forget pay* removes a field.';
 
 /** About ten openings per WhatsApp message, and short enough that clip() does not cut a URL. */
 export const LISTINGS_PER_MESSAGE = 10;
@@ -491,11 +498,21 @@ function profileLines(profile: Profile): string[] {
   if (profile.field) lines.push(bullet(`Course: ${profile.field}`));
   if (profile.graduationYear) lines.push(bullet(`Graduation: ${profile.graduationYear}`));
   if (profile.city) lines.push(bullet(`Location: ${profile.city}`));
-  if (profile.links?.trim()) lines.push(bullet(`Links: ${profile.links.replace(/\n/g, ", ")}`));
+  if (profile.linkedin) lines.push(bullet(`LinkedIn: ${profile.linkedin}`));
+  if (profile.github) lines.push(bullet(`GitHub: ${profile.github}`));
+  if (profile.portfolio) lines.push(bullet(`Portfolio: ${profile.portfolio}`));
+  if (profile.links?.trim() && !profile.linkedin && !profile.github && !profile.portfolio) {
+    lines.push(bullet(`Links: ${profile.links.replace(/\n/g, ", ")}`));
+  }
   lines.push(bullet(`Based in: ${countryName(profile.basedCountry) || "not set"}`));
   lines.push(bullet(`Nationality: ${countryName(profile.nationality) || "not set"}`));
   lines.push(bullet(`Work authorisation: ${workAuthLabel(profile.workAuth)}`));
   lines.push(bullet(`Remote: ${remotePreferenceLabel(profile.wantsRemote)}`));
+  if (profile.targetRoles) lines.push(bullet(`Target roles: ${profile.targetRoles}`));
+  if (profile.careerLevel) lines.push(bullet(`Level: ${levelLabel(profile.careerLevel)}`));
+  if (profile.payExpectation) lines.push(bullet(`Pay expectation: ${profile.payExpectation}`));
+  if (profile.availability) lines.push(bullet(`Availability: ${profile.availability}`));
+  if (profile.languages) lines.push(bullet(`Languages: ${profile.languages}`));
   return lines;
 }
 
