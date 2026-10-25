@@ -50,6 +50,8 @@ export function startCvHost(options: {
   /** Secret for /admin/profiles. Empty hides the pages. */
   adminToken?: string;
   admin?: () => AdminStore | null;
+  /** GET /admin/diag/context-dev: one test people search. Same token as the admin pages. */
+  contextDevDiag?: () => Promise<Record<string, unknown>>;
   /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
   storage?: () => unknown;
   attempts?: number;
@@ -74,6 +76,7 @@ export function startCvHost(options: {
       storage: options.storage,
       adminToken: options.adminToken ?? "",
       admin: options.admin,
+      contextDevDiag: options.contextDevDiag,
     });
   });
   return bindCvHost(server, options);
@@ -91,9 +94,14 @@ function handleHttp(
     storage?: () => unknown;
     adminToken?: string;
     admin?: () => AdminStore | null;
+    contextDevDiag?: () => Promise<Record<string, unknown>>;
   },
 ): void {
   const url = requestUrl(request.url);
+  if (url && url.pathname === "/admin/diag/context-dev") {
+    writeContextDevDiag(request, response, url, options.adminToken ?? "", options.contextDevDiag);
+    return;
+  }
   if (url && url.pathname.startsWith("/admin/")) {
     if (!handleAdmin(request, response, url, options.adminToken ?? "", options.admin, tokenMatches, bearer)) response.writeHead(404).end();
     return;
@@ -297,6 +305,31 @@ function writeDashboard(
   }
   response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
   response.end(dashboardHtml(stats));
+}
+
+function writeContextDevDiag(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  token: string,
+  diag: (() => Promise<Record<string, unknown>>) | undefined,
+): void {
+  if (!token || !diag || request.method !== "GET") {
+    response.writeHead(404, { "Cache-Control": "no-store" }).end();
+    return;
+  }
+  if (!tokenMatches(token, url.searchParams.get("token") ?? "") && !tokenMatches(token, bearer(request.headers.authorization))) {
+    response.writeHead(401, { "Cache-Control": "no-store" }).end();
+    return;
+  }
+  void diag()
+    .then((result) => {
+      response.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" });
+      response.end(`${JSON.stringify(result, null, 2)}\n`);
+    })
+    .catch(() => {
+      if (!response.headersSent) response.writeHead(500, { "Cache-Control": "no-store" }).end();
+    });
 }
 
 function requestUrl(raw: string | undefined): URL | null {

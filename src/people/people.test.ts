@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { parseCommand } from "../commands/parse.js";
 import { Store } from "../store.js";
 import { BOT, NOW, USER, message, saveRichProfile, setup } from "../testing/bot-harness.js";
-import { CONTEXT_DEV_PEOPLE_URL, publicProfiles, searchPeople } from "./context-dev.js";
+import { CONTEXT_DEV_PEOPLE_URL, cleanApiKey, diagnosePeopleSearch, keyHint, publicProfiles, searchPeople } from "./context-dev.js";
+import { peopleErrorText } from "./lookup.js";
+import { startCvHost } from "../cv/host.js";
 import { PEOPLE_DAILY_LIMIT, PEOPLE_UNAVAILABLE, draftLinkedInNote, lookupPeople, peopleQuery } from "./lookup.js";
 import { parsePeopleAsk } from "./intent.js";
 import type { Logger } from "../types.js";
@@ -144,9 +146,9 @@ describe("lookupPeople", () => {
   it("maps out-of-credits and rate limits to errors", async () => {
     const store = Store.open(":memory:");
     const { fetchImpl } = mockApi([{ status: 401, body: { error_code: "USAGE_EXCEEDED", request_id: "r" } }]);
-    expect(await lookupPeople({ store, apiKey: "k", userJid: USER, target, now: NOW, fetchImpl })).toEqual({ kind: "error", code: "out_of_credits" });
+    expect(await lookupPeople({ store, apiKey: "k", userJid: USER, target, now: NOW, fetchImpl })).toMatchObject({ kind: "error", code: "out_of_credits" });
     const limited = mockApi([{ status: 429, body: { error_code: "RATE_LIMITED", request_id: "r" } }]);
-    expect(await lookupPeople({ store, apiKey: "k", userJid: "b@s.whatsapp.net", target, now: NOW, fetchImpl: limited.fetchImpl })).toEqual({
+    expect(await lookupPeople({ store, apiKey: "k", userJid: "b@s.whatsapp.net", target, now: NOW, fetchImpl: limited.fetchImpl })).toMatchObject({
       kind: "error",
       code: "rate_limited",
     });
@@ -215,5 +217,103 @@ describe("people lookups on WhatsApp", () => {
     seedSearch(without.store);
     const plain = await without.bot.handle(message({ id: "r2", text: "results" }), BOT);
     expect(plain.map((r) => r.text).join("\n")).not.toMatch(/who's hiring/);
+  });
+});
+
+describe("Context.dev failures", () => {
+  const target = { company: "Paystack", country: "NG", startup: false, engineering: false, listing: null };
+
+  it("maps the real error shapes to specific codes and keeps the API message", async () => {
+    const cases: Array<[number, Record<string, unknown>, string]> = [
+      [401, { message: "API key not found, are you sure you have the correct API key?", error_code: "NOT_FOUND", request_id: "r" }, "invalid_key"],
+      [402, { message: "Insufficient credits", error_code: "USAGE_EXCEEDED", request_id: "r" }, "out_of_credits"],
+      [403, { message: "Paid plan required", error_code: "PAID_PLAN_REQUIRED", request_id: "r" }, "plan_required"],
+      [403, { error_code: "INSUFFICIENT_PERMISSIONS", request_id: "r" }, "key_permissions"],
+      [404, { message: "The API endpoint you have tried to access does not exist.", error_code: "ENDPOINT_NOT_FOUND" }, "endpoint_not_found"],
+      [400, { message: "query: Required", error_code: "INPUT_VALIDATION_ERROR", request_id: "r" }, "bad_request"],
+      [408, { error_code: "REQUEST_TIMEOUT", request_id: "r" }, "timeout"],
+      [500, { error_code: "INTERNAL_ERROR", request_id: "r" }, "unavailable"],
+    ];
+    for (const [status, body, code] of cases) {
+      const store = Store.open(":memory:");
+      const { fetchImpl } = mockApi([{ status, body }]);
+      const outcome = await lookupPeople({ store, apiKey: "ctxt_secret_abc", userJid: USER, target, now: NOW, fetchImpl });
+      expect(outcome).toMatchObject({ kind: "error", code });
+      if (outcome.kind === "error") {
+        expect(outcome.detail).toContain(`status=${status}`);
+        expect(outcome.detail).not.toContain("ctxt_secret_abc");
+      }
+      // A failed lookup doesn't use up the student's daily lookups.
+      expect(store.peopleLookupsSince(USER, 0)).toBe(0);
+    }
+    expect(peopleErrorText("invalid_key")).toMatch(/isn't set up correctly/);
+    expect(peopleErrorText("out_of_credits")).toMatch(/out of lookups for now/);
+    expect(peopleErrorText("timeout")).toMatch(/took too long/);
+  });
+
+  it("treats a non-JSON 200 or a missing list as a bad response, and a network error as unavailable", async () => {
+    const html = (async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch;
+    await expect(searchPeople({ apiKey: "k", query: "x", fetchImpl: html })).rejects.toMatchObject({ code: "bad_response" });
+    const empty = (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as unknown as typeof fetch;
+    await expect(searchPeople({ apiKey: "k", query: "x", fetchImpl: empty })).rejects.toMatchObject({ code: "bad_response" });
+    const down = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    await expect(searchPeople({ apiKey: "k", query: "x", fetchImpl: down })).rejects.toMatchObject({ code: "unavailable" });
+    const slow = ((_: unknown, init?: RequestInit) =>
+      new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" }))))) as unknown as typeof fetch;
+    await expect(searchPeople({ apiKey: "k", query: "x", fetchImpl: slow, timeoutMs: 20 })).rejects.toMatchObject({ code: "timeout" });
+  });
+
+  it("reads nested or renamed result lists and person fields", async () => {
+    const body = {
+      data: {
+        people: [
+          { full_name: "Ngozi Eze", title: "Recruiter", company: "Paystack", city: "Lagos", country_code: "ng", linkedin_url: "https://linkedin.com/in/ngozi" },
+        ],
+      },
+    };
+    const fetchImpl = (async () => new Response(JSON.stringify(body), { status: 200 })) as unknown as typeof fetch;
+    const result = await searchPeople({ apiKey: "k", query: "x", fetchImpl });
+    expect(result.people).toEqual([
+      expect.objectContaining({ name: "Ngozi Eze", title: "Recruiter", company: "Paystack", city: "Lagos", countryCode: "NG", profiles: ["https://linkedin.com/in/ngozi"] }),
+    ]);
+  });
+
+  it("cleans pasted keys and reports only shape checks", async () => {
+    expect(cleanApiKey(' "Bearer ctxt_secret_abc" ')).toBe("ctxt_secret_abc");
+    const hint = keyHint('"ctxt_secret_abc"');
+    expect(hint).toEqual({ keyPresent: true, hasDocumentedPrefix: true, hadQuotes: true, hadBearerPrefix: false, hadInnerWhitespace: false });
+    let sent = "";
+    const fetchImpl = (async (_: unknown, init?: RequestInit) => {
+      sent = String((init?.headers as Record<string, string>).Authorization);
+      return new Response(JSON.stringify({ results: [] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    await searchPeople({ apiKey: "Bearer ctxt_secret_abc\n", query: "x", fetchImpl });
+    expect(sent).toBe("Bearer ctxt_secret_abc");
+  });
+
+  it("serves the diagnostic only with the admin token and never echoes the key", async () => {
+    const fetchImpl = (async () =>
+      new Response(JSON.stringify({ message: "API key not found", error_code: "NOT_FOUND", request_id: "r" }), { status: 401 })) as unknown as typeof fetch;
+    const diag = () => diagnosePeopleSearch({ apiKey: "ctxt_secret_zzz", fetchImpl });
+    const hosted = await startCvHost({ host: "127.0.0.1", port: 0, resolve: () => null, adminToken: "adm", contextDevDiag: diag });
+    try {
+      const base = `http://127.0.0.1:${hosted.port}/admin/diag/context-dev`;
+      expect((await fetch(base)).status).toBe(401);
+      const ok = await fetch(`${base}?token=adm`);
+      expect(ok.status).toBe(200);
+      const body = await ok.text();
+      expect(body).not.toContain("zzz");
+      expect(JSON.parse(body)).toMatchObject({ keyPresent: true, ok: false, httpStatus: 401, errorCode: "invalid_key", apiMessage: "API key not found", people: 0 });
+    } finally {
+      await new Promise<void>((resolve) => hosted.server.close(() => resolve()));
+    }
+    const hidden = await startCvHost({ host: "127.0.0.1", port: 0, resolve: () => null, adminToken: "", contextDevDiag: diag });
+    try {
+      expect((await fetch(`http://127.0.0.1:${hidden.port}/admin/diag/context-dev?token=x`)).status).toBe(404);
+    } finally {
+      await new Promise<void>((resolve) => hidden.server.close(() => resolve()));
+    }
   });
 });

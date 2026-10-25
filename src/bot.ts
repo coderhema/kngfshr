@@ -2163,7 +2163,7 @@ ${result.text}` : lead);
     });
     if (outcome.kind === "limit") return this.privateRoute(message, peopleLimitText());
     if (outcome.kind === "error") {
-      this.deps.log.warn(`Context.dev people search failed: ${outcome.code}`);
+      this.deps.log.warn(`Context.dev people search failed: ${outcome.detail}`);
       return this.privateRoute(message, peopleErrorText(outcome.code));
     }
     if (outcome.kind === "none") return this.privateRoute(message, noPeopleText(name));

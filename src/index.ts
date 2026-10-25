@@ -4,6 +4,7 @@ import { TregClient } from "./tinyfish/treg.js";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { modelProfileReader } from "./profile/statements.js";
+import { diagnosePeopleSearch } from "./people/context-dev.js";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
@@ -126,6 +127,7 @@ async function main(): Promise<void> {
       dashboardToken: config.dashboardToken,
       adminToken: config.adminToken,
       admin: () => held.store ?? null,
+      contextDevDiag: () => diagnosePeopleSearch({ apiKey: config.contextDevApiKey }),
       storage: () => storage,
       dashboard: () => ({
         ...(held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),

@@ -7,7 +7,7 @@
 import { startOfLagosDay } from "../jobs/apply-queue.js";
 import type { Store } from "../store.js";
 import type { Listing, Profile } from "../types.js";
-import { PeopleSearchError, searchPeople, type PersonHit } from "./context-dev.js";
+import { PeopleSearchError, SETUP_ERRORS, describePeopleError, searchPeople, type PeopleErrorCode, type PersonHit } from "./context-dev.js";
 
 export const PEOPLE_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 export const PEOPLE_DAILY_LIMIT = 5;
@@ -67,7 +67,7 @@ export type PeopleOutcome =
   | { kind: "ok"; people: PersonHit[]; cached: boolean }
   | { kind: "none"; cached: boolean }
   | { kind: "limit" }
-  | { kind: "error"; code: string };
+  | { kind: "error"; code: string; detail: string };
 
 /** One page per lookup (10 credits when nonempty). A country filter that finds nobody retries once worldwide; empty pages are free. */
 export async function lookupPeople(input: {
@@ -85,15 +85,16 @@ export async function lookupPeople(input: {
     return people.length > 0 ? { kind: "ok", people, cached: true } : { kind: "none", cached: true };
   }
   if (input.store.peopleLookupsSince(input.userJid, startOfLagosDay(input.now)) >= PEOPLE_DAILY_LIMIT) return { kind: "limit" };
-  input.store.notePeopleLookup(input.userJid, input.now);
   const query = peopleQuery(input.target);
   let people: PersonHit[];
   try {
     people = await fetchMatches(input, query, input.target.country ? [input.target.country] : []);
     if (people.length === 0 && input.target.country) people = await fetchMatches(input, query, []);
   } catch (error) {
-    return { kind: "error", code: error instanceof PeopleSearchError ? error.code : "unavailable" };
+    // Failed lookups cost nothing and don't count against the student's daily lookups.
+    return { kind: "error", code: error instanceof PeopleSearchError ? error.code : "unavailable", detail: describePeopleError(error) };
   }
+  input.store.notePeopleLookup(input.userJid, input.now);
   const shown = people.slice(0, PEOPLE_SHOWN);
   input.store.savePeopleCache(key, JSON.stringify(shown), input.now, PEOPLE_CACHE_MS);
   return shown.length > 0 ? { kind: "ok", people: shown, cached: false } : { kind: "none", cached: false };
@@ -150,7 +151,11 @@ export function noPeopleText(company: string): string {
 
 export function peopleErrorText(code: string): string {
   if (code === "rate_limited") return "Recruiter search is busy right now. Try again in a minute.";
-  if (code === "out_of_credits") return "Recruiter search has hit its monthly limit. Try again later.";
+  if (code === "out_of_credits") return "Recruiter search is out of lookups for now. Try again later.";
+  if (code === "timeout") return "Recruiter search took too long this time. Try again in a minute.";
+  if ((SETUP_ERRORS as readonly string[]).includes(code as PeopleErrorCode)) {
+    return "Recruiter search isn't set up correctly on our side yet. Try again later.";
+  }
   return "Recruiter search isn't working right now. Try again later.";
 }
 
