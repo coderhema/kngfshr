@@ -229,7 +229,7 @@ export function buildReport(rows: ReportRows, now: number, days: number): Report
 
   // Errors
   const logs = of(events, "log");
-  const shaped = counted(logs.map((row) => messageShape(row.error)), 10).map(({ key, count }) => ({ message: key, category: errorCategory(key), count }));
+  const shaped = counted(logs.map((row) => messageShape(row.error)), 25).map(({ key, count }) => ({ message: key, category: errorCategory(key), count }));
   const categories = counted(logs.map((row) => errorCategory(row.error)), 10).map(({ key, count }) => ({ category: key, count }));
   const people = of(events, "people").filter((row) => !["found", "none", "limit", "ok"].includes(row.outcome));
   const turns = of(events, "turn");

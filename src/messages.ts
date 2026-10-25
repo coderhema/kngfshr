@@ -11,6 +11,7 @@ import { levelLabel } from "./profile/edit.js";
 import { educationLabel, remotePreferenceLabel, workAuthLabel } from "./opportunities/student.js";
 import { cleanApplyUrl, takeOpening } from "./jobs/search.js";
 import { timeInfo } from "./jobs/time-info.js";
+import { applyWallFor } from "./jobs/apply-wall.js";
 import type { ApplicationRecord, ApplicationStatus, Listing, ListingDraft, Profile } from "./types.js";
 
 export function helpText(audience: "group" | "dm", prefix: string): string {
@@ -189,7 +190,12 @@ export function formatListingEntry(listing: Listing, now = Date.now()): string {
 function listingDetailLines(listing: Listing): string[] {
   const lines: string[] = [];
   const commitment = plain(listing.commitment);
-  const facts = [listingPay(listing), commitment.toLowerCase() === "job" ? "" : commitment, plain(listing.workplace)].filter(Boolean);
+  const facts = [
+    listingPay(listing),
+    commitment.toLowerCase() === "job" ? "" : commitment,
+    plain(listing.workplace),
+    applyWallFor(listing.url) ? "🔒 apply on site" : "",
+  ].filter(Boolean);
   lines.push(`  ${facts.join(" · ")}`);
   const summary = plain(listing.summary);
   if (summary) lines.push(`  ${summary}`);
@@ -533,7 +539,9 @@ export function formatPreview(listing: Listing, profile: Profile, delivery: CvDe
     bullet(`Skills: ${profile.skills}`),
     bullet(cvDeliveryLine(profile, delivery).replace(/\n/g, "\n  ")),
     "",
-    "Reply confirm to submit, or cancel to drop it. This preview expires in 10 minutes. Nothing is sent until you confirm.",
+    "Expires in 10 minutes. Nothing is sent until you reply.",
+    "",
+    "Reply *good* to submit or *cancel*.",
   ].join("\n");
 }
 

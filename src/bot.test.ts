@@ -266,7 +266,7 @@ describe("KngfshrBot", () => {
     const dm = preview.find((reply) => reply.jid === USER);
     expect(groupReply?.text).not.toContain("ada@university.edu");
     expect(dm?.text).toContain("ada@university.edu");
-    expect(dm?.text).toContain("confirm");
+    expect(dm?.text).toContain("Reply *good* to submit or *cancel*");
 
     const blocked = await bot.handle(
       message({ id: "c-group", text: "!confirm", chatJid: GROUP, senderJid: USER, isGroup: true }),
@@ -287,6 +287,53 @@ describe("KngfshrBot", () => {
     const again = await bot.handle(message({ id: "c2", text: "confirm" }), BOT);
     expect(tinyfish.started).toHaveLength(1);
     expect(again[0]?.text).toContain("Nothing is waiting");
+  });
+
+  it("submits a pending preview when the student replies good", async () => {
+    const { bot, tinyfish } = setup();
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse in Lagos" }), BOT);
+    const preview = await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    const text = preview.map((reply) => reply.text).join("\n");
+    expect(text).toContain("Reply *good* to submit or *cancel*.");
+    expect(tinyfish.started).toHaveLength(0);
+    await bot.handle(message({ id: "g1", text: "good" }), BOT);
+    expect(tinyfish.started).toHaveLength(1);
+  });
+
+  it("gives the employer link and a retry when no form filler can start, never 'Filling the form'", async () => {
+    const { bot, tinyfish } = setup(
+      {},
+      {
+        browser: {
+          holdsBeforeSubmit: () => true,
+          startFailure: () => "TinyFish browser create refused (HTTP 402, out of credits)",
+          async startApplication() {
+            return null;
+          },
+          async applicationRun() {
+            return null;
+          },
+          async cancelApplication() {},
+          async confirmationImage() {
+            return null;
+          },
+          async submitFilled() {
+            return null;
+          },
+        },
+      },
+    );
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    const started = (await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT)).map((reply) => reply.text).join("\n");
+    expect(started).toContain("I couldn't open the form");
+    expect(started).toContain("Nothing was submitted");
+    expect(started).toMatch(/https?:\/\//);
+    expect(started).toContain("*retry*");
+    expect(started).not.toContain("Filling the");
+    expect(started).not.toContain("402");
+    expect(tinyfish.started).toHaveLength(0);
   });
 
   it("stops a browser fill before submit and submits only when the owner confirms", async () => {
@@ -388,7 +435,7 @@ describe("KngfshrBot", () => {
     expect(store.latestByStatus(USER, "running")?.runId).toBe("hq:browser-1");
     const next = await bot.handle(message({ id: "q1", text: "Yes" }), BOT);
     expect(answers).toEqual(["Work authorization:Yes"]);
-    expect(next[0]?.text.toLowerCase()).toContain("confirm");
+    expect(next[0]?.text.toLowerCase()).toContain("good");
     expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
   });
 
@@ -1205,8 +1252,8 @@ describe("KngfshrBot", () => {
 
     session.wall.value = "ready";
     const preview = await bot.handle(message({ id: "d1", text: "done" }), BOT);
-    expect(preview[0]?.text).toContain("Reply confirm to submit");
-    expect(preview[0]?.text).toContain("Nothing is sent until you confirm");
+    expect(preview[0]?.text).toContain("Reply *good* to submit");
+    expect(preview[0]?.text).toContain("or *cancel*");
     expect(preview[0]?.text).toContain("ada@university.edu");
     expect(preview[0]?.text).toContain("2 of 2 left today");
     expect(session.filled[0]).toContain("ada@university.edu");
@@ -1215,7 +1262,7 @@ describe("KngfshrBot", () => {
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
 
     const again = await bot.handle(message({ id: "d2", text: "done" }), BOT);
-    expect(again[0]?.text).toContain("Reply confirm to submit");
+    expect(again[0]?.text).toContain("Reply *good* to submit");
     expect(session.submitted).toEqual([]);
 
     const finished = await bot.handle(message({ id: "y1", text: "confirm" }), BOT);
@@ -1244,7 +1291,7 @@ describe("KngfshrBot", () => {
     expect(waiting).toEqual([]);
     session.wall.value = "ready";
     const preview = await bot.refreshApplications();
-    expect(preview[0]?.text).toContain("Reply confirm to submit");
+    expect(preview[0]?.text).toContain("Reply *good* to submit");
     expect(store.latestByStatus(USER, "running")?.runId).toBe("sf:live-1");
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
     expect(session.submitted).toEqual([]);
@@ -2124,7 +2171,7 @@ describe("KngfshrBot", () => {
 
     const again = await bot.handle(message({ id: "link-again", text: "https://jobs.example/data-intern" }), BOT);
     expect(again[0]?.text).not.toContain("still need");
-    expect(again[0]?.text).toContain("yes");
+    expect(again[0]?.text).toContain("good");
 
     const quiet = await bot.handle(
       message({
@@ -2149,7 +2196,7 @@ describe("KngfshrBot", () => {
       }),
       BOT,
     );
-    expect(mentioned.find((reply) => reply.jid === USER)?.text).toContain("yes");
+    expect(mentioned.find((reply) => reply.jid === USER)?.text).toContain("good");
     expect(mentioned.find((reply) => reply.jid === GROUP)?.text).toContain("check your DM");
     expect(tinyfish.inspected).toContain("https://jobs.example/group-role");
   });
@@ -2717,7 +2764,7 @@ describe("KngfshrBot", () => {
     expect(tinyfish.started).toHaveLength(0);
     const preview = await bot.handle(message({ id: "go", text: "ok" }), BOT);
     expect(tinyfish.inspected.length).toBeGreaterThan(0);
-    expect(preview.map((reply) => reply.text).join("\n").toLowerCase()).toContain("yes");
+    expect(preview.map((reply) => reply.text).join("\n").toLowerCase()).toContain("good");
     expect(tinyfish.started).toHaveLength(0);
     const submitted = await bot.handle(message({ id: "yes", text: "yes" }), BOT);
     expect(submitted[0]?.text).toContain("Submitting");

@@ -148,7 +148,7 @@ describe("LinkedIn offsite apply", () => {
     expect(stayed.unresolvedLinkedIn).toBe(true);
   });
 
-  it("applies on the Avature form instead of asking for a LinkedIn login", async () => {
+  it("resolves LinkedIn to the Avature page and flags its account wall upfront", async () => {
     const filler: ApplyFiller = {
       async startApplication() {
         return null;
@@ -199,8 +199,9 @@ describe("LinkedIn offsite apply", () => {
     await saveRichProfile(bot);
     const replies = await bot.handle(message({ id: "apply-link", text: LINKEDIN }), BOT);
     const text = replies.map((reply) => reply.text).join("\n");
-    expect(text).toContain(FORM);
-    expect(text).toContain("yes");
+    // Avature forms sit behind an account, so the student gets the employer link upfront.
+    expect(text).toContain("needs an account on Avature");
+    expect(text).toContain("avature.net");
     expect(text).not.toContain("needs a LinkedIn login");
     expect(tinyfish.inspected).toEqual([]);
   });

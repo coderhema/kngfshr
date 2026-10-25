@@ -37,6 +37,7 @@ import { isDecisionAuthError } from "./decision/parse.js";
 import type { SteerDecision } from "./decision/steer.js";
 import { applicationGoal, applyBlocker, blockerSentence, formatRunOutcome, interpretRun, readApplicationResult, skipsSignIn, stepFailureText, type RunOutcome } from "./jobs/apply.js";
 import { proofCaption, startOfZonedDay, triesLeftLine, unconfirmedText } from "./jobs/apply-queue.js";
+import { applyWallFor, applyWallText, wallKey } from "./jobs/apply-wall.js";
 import { beginQueuedApplication, canFillFirst, pumpApplyQueue, switchApplyProvider, type ApplySessionSettings } from "./jobs/apply-session.js";
 import { imageFromSource, isImage, saveProof } from "./jobs/proof.js";
 import {
@@ -87,6 +88,7 @@ import {
   applyAnswer,
   applyPreview,
   blockerText,
+  CONFIRM_LINE,
   declinesCv,
   enteredLines,
   fieldLabel,
@@ -375,11 +377,8 @@ export class KngfshrBot {
     for (const started of pumped) {
       const running = this.deps.store.getApplication(started.applicationId);
       if (running?.runId) this.holdRun(running);
-      replies.push(
-        ...this.withSticker(started.userJid, "progress", [
-          { jid: started.userJid, text: this.withTries(started.userJid, started.text, now) },
-        ]),
-      );
+      const line = { jid: started.userJid, text: this.withTries(started.userJid, started.text, now) };
+      replies.push(...(started.failed ? [line] : this.withSticker(started.userJid, "progress", [line])));
     }
     const sessionMs = this.deps.config.applySessionMinutes * 60_000;
     for (const application of this.deps.store.listByStatus("running", 20)) {
@@ -894,7 +893,7 @@ export class KngfshrBot {
       return this.withSticker(
         message.chatJid,
         "greeting",
-        this.spoken(message, text, `Hi. Your ${title} application is still waiting. Reply confirm to submit or cancel to drop it. Nothing was submitted.`),
+        this.spoken(message, text, `Hi. Your ${title} application is still waiting. Nothing was submitted. Reply *good* to submit or *cancel*.`),
       );
     }
     const draft = this.deps.store.getSearchDraft(message.senderJid, this.now());
@@ -1103,9 +1102,12 @@ export class KngfshrBot {
     if (limited === "silent") return [];
     if (limited === "warn") return this.say(message.chatJid, APPLY_COOLDOWN);
     const applyUrl = await this.employerApplyUrl(url, hint.company);
-    if (isLinkedInJobUrl(applyUrl)) {
-      this.deps.log.info("Employer apply URL unresolved; LinkedIn login required.");
-      return this.linkedInHandoff(message, applyUrl, listingId, hint);
+    // Account and captcha walls are caught here, before any paid browser session opens.
+    const wall = applyWallFor(applyUrl, this.learnedWalls());
+    if (wall) {
+      this.deps.log.info(`Apply wall before fill: ${wall.site} (${wall.kind}).`);
+      recordEvent({ type: "apply_failed", student: message.senderJid, source: atsOf(applyUrl), outcome: "wall", error: `Needs ${wall.kind} on ${wall.site}` });
+      return this.deliverApply(message, applyWallText(wall, { title: hint.title, company: hint.company, url: applyUrl }));
     }
     const profile = this.deps.store.getProfile(message.senderJid);
     const prior = this.deps.store.getIntake(message.senderJid);
@@ -1157,32 +1159,13 @@ export class KngfshrBot {
     return url;
   }
 
-  /** Name, email, and phone, then the guided handoff. Steel never opens a LinkedIn login wall. */
-  private async linkedInHandoff(
-    message: InboundMessage,
-    url: string,
-    listingId: string,
-    hint: { title: string; company: string },
-  ): Promise<Reply[]> {
-    const intake: ApplyIntake = {
-      userJid: message.senderJid,
-      url,
-      title: hint.title,
-      company: hint.company,
-      location: "",
-      fields: [
-        { key: "name", label: "name" },
-        { key: "email", label: "email" },
-        { key: "phone", label: "phone" },
-      ],
-      extras: {},
-      eligibilityNote: "",
-      createdAt: this.now(),
-      stage: "fields",
-      cvDeclined: true,
-      listingId,
-    };
-    return this.advanceIntake(message, intake, listingId);
+  /** Boards that walled a fill in the last 30 days. */
+  private learnedWalls(): Set<string> {
+    try {
+      return new Set(this.deps.store.walledApplyUrls(this.now() - 30 * 86_400_000).map(wallKey).filter(Boolean));
+    } catch {
+      return new Set();
+    }
   }
 
   private async openForm(message: InboundMessage, url: string, listingId: string, cvDeclined: boolean): Promise<Reply[]> {
@@ -1428,6 +1411,7 @@ export class KngfshrBot {
       url: intake.url || application.url,
       eligibilityNote: intake.eligibilityNote,
       lines: enteredLines(profile, asked, intake.extras),
+      reference: application.id.slice(0, 8),
     });
     const brief = this.deps.store.listingBrief(listingId);
     this.scheduleSavedJob(message.senderJid, {
@@ -1440,7 +1424,7 @@ export class KngfshrBot {
     });
     const replies = this.deliverApply(
       message,
-      `${preview}\n\nReference: ${application.id.slice(0, 8)}`,
+      preview,
       confirmPrompt(),
       summaryBind(application.id),
     );
@@ -2669,7 +2653,9 @@ ${result.text}` : lead);
     const proof = filledProofText(this.filledLines(application.id, application.userJid, sessionId), Boolean(imagePath));
     recordEvent({ type: "apply_screenshot", student: application.userJid, source: atsOf(this.deps.store.getApplication(application.id)?.url ?? ""), outcome: imagePath ? "image" : "text" });
     const cvUrl = this.deps.store.getProfile(application.userJid)?.cvUrl ?? "";
-    const body = hideCvLink(`${text}\n\n${proof}`, cvUrl);
+    // One clear last line: the student replies good or cancel.
+    const lead = text.replace(CONFIRM_LINE, "").replace(/Expires in 10 minutes\. Nothing is sent until you reply\./, "").trim();
+    const body = hideCvLink(`${lead}\n\n${proof}\n\n${CONFIRM_LINE}`, cvUrl);
     return {
       jid: application.userJid,
       text: this.withTries(application.userJid, body, now),
@@ -2750,6 +2736,7 @@ ${result.text}` : lead);
     const started = await pumpApplyQueue(this.queueInput(now));
     const mine = started.find((item) => item.applicationId === application.id);
     if (!mine) return null;
+    if (mine.failed) return [{ jid: application.userJid, text: mine.text }];
     const running = this.deps.store.getApplication(application.id);
     if (running?.runId) this.holdRun(running);
     return [{ jid: application.userJid, text: `That page had closed, so I'm filling ${application.title} again and will submit it as you approved.` }];
@@ -2791,7 +2778,18 @@ ${result.text}` : lead);
     if (isCancelWord(text) && !isHeldFill(this.deps.store.latestByStatus(message.senderJid, "running")?.runId)) text = message.text;
     if (/^retry$/i.test(text)) return this.retryFailed(message);
     const running = this.deps.store.latestByStatus(message.senderJid, "running");
+    // The preview says "Reply good to submit": "good", "looks good", "perfect" confirm a waiting preview too.
+    if (
+      !message.isGroup &&
+      !(running?.runId && running.userJid === message.senderJid) &&
+      !isExplicitConfirm(message.text) &&
+      isApproval(message.text) &&
+      this.deps.store.peekPending(message.senderJid, this.now()).kind === "ready"
+    ) {
+      return this.confirm(message);
+    }
     if (!running?.runId || running.userJid !== message.senderJid) return null;
+    if (!message.isGroup && isSignInReady(running.runId) && isApproval(message.text)) return this.confirm(message);
     // Missing-field answers always go to the form, never to Jev, and use the raw text so a
     // numbered list is not read as a pick from search results.
     if (isNeedAnswers(running.runId)) return this.answerMissing(message, message.text.trim() || text, running);
@@ -2882,7 +2880,7 @@ ${result.text}` : lead);
       case "filled": {
         this.deps.store.markApplication(running.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
         const profile = this.deps.store.getProfile(running.userJid);
-        const preview = profile ? this.signInPreview(running, profile) : `I've filled ${running.title}. Reply confirm to submit.`;
+        const preview = profile ? this.signInPreview(running, profile) : `I've filled ${running.title}. Nothing is submitted yet.`;
         return [await this.confirmShot(running, preview, now, sessionId)];
       }
       case "ask":
@@ -2915,7 +2913,8 @@ ${result.text}` : lead);
       profile,
       extras: kept.extras,
       uploadField: kept.uploadField,
-      ...(this.deps.browser ? { fillFirst: "await" as const } : {}),
+      // Fill-first only when a filler can hold the form; otherwise the normal fillers run after this explicit retry.
+      ...(canFillFirst(this.deps.tinyfish, this.deps.browser ?? null) ? { fillFirst: "await" as const } : {}),
       vault: this.deps.vault,
       tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
@@ -3032,7 +3031,7 @@ ${result.text}` : lead);
     const running = this.deps.store.latestByStatus(message.senderJid, "running");
     if (!running?.runId || !isSignInWait(running.runId)) {
       if (running?.runId && isSignInReady(running.runId)) {
-        return this.say(message.chatJid, "You're in. Reply confirm to submit, or cancel to drop it.");
+        return this.say(message.chatJid, "You're in. Reply *good* to submit or *cancel*.");
       }
       return this.say(message.chatJid, "Nothing is waiting for done.");
     }

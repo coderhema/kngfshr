@@ -200,7 +200,7 @@ async function main(): Promise<void> {
   };
   const refresher = new CatalogRefresher({
     store,
-    client: new HttpSourceClient(process.env.BACKGROUND_TINYFISH === "on" ? { tinyfish } : {}),
+    client: new HttpSourceClient(process.env.BACKGROUND_TINYFISH === "on" ? { tinyfish, treg } : { treg }),
     sources,
     log,
     clock: { now: () => Date.now() },

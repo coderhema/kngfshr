@@ -45,6 +45,26 @@ describe("Steel form fill", () => {
     expect(result.image?.[0]).toBe(0xff);
   });
 
+  it("leaves honeypot and captcha-token fields alone instead of asking the student", async () => {
+    const page = scripted({
+      fields: [
+        { id: "email", kind: "email", label: "Email", required: true },
+        { id: "name", kind: "text", label: "Full name", required: true },
+        { id: "trap", kind: "text", label: "Please leave this field blank", required: true },
+        { id: "token", kind: "text", label: "g recaptcha response", required: true },
+      ],
+      after: "Thank you for applying. Your application has been received.",
+    });
+    const result = await fillConfirmedApplication(page, {
+      startUrl: "https://acme.bamboohr.com/careers/12",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+    });
+    expect(page.filled.map(([id]) => id)).toEqual(["email", "name"]);
+    expect(result.asks).toEqual([]);
+  });
+
   it("does not submit a login, a leftover captcha, or a required field we do not have", async () => {
     const login = scripted({
       fields: [{ id: "password", kind: "password", label: "Password", required: true }],

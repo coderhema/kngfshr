@@ -172,7 +172,7 @@ describe("slot memory across turns", () => {
     store.rememberOutbound({ messageId: "list-1", chatJid: USER, kind: "results", searchId: search?.id ?? "", applicationId: "", now: NOW });
 
     await chat.say("apply to this", { replyTo: { id: "list-1", senderJid: "", text: "• *1. Ward nurse* — Kuda, Lagos" } });
-    expect(chat.transcript[1]).toContain("confirm");
+    expect(chat.transcript[1]).toContain("good");
     expect(tinyfish.started).toEqual([]);
 
     await chat.say("confirm");

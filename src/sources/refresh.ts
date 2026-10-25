@@ -41,8 +41,7 @@ export class CatalogRefresher {
           `Catalog ${source.id}: ${listings.length} postings${result.complete ? "" : " (partial)"}.`,
         );
       } catch (error) {
-        const name = error instanceof Error ? error.name : "error";
-        this.options.log.warn(`Catalog ${source.id} failed (${name}).`);
+        this.options.log.warn(`Catalog ${source.id} failed (${failureText(error)}).`);
       }
     }
     this.options.store.retireSources(
@@ -65,4 +64,16 @@ export class CatalogRefresher {
     }
     return [...classified, ...postings.slice(MAX_CLASSIFIED)];
   }
+}
+
+/** Error name plus a short, scrubbed message: enough to tell a 403 from a timeout. */
+export function failureText(error: unknown): string {
+  if (!(error instanceof Error)) return "error";
+  const message = error.message
+    .replace(/https?:\/\/\S+/g, "<url>")
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, "<id>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+  return message ? `${error.name}: ${message}` : error.name;
 }

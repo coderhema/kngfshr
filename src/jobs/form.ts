@@ -296,12 +296,17 @@ export function matchFieldOption(field: NeededField, text: string): string | nul
   return [...new Set(picked as string[])].join(", ");
 }
 
+/** The one line every preview ends with. "good", "yes", "confirm", or "1" submit; only "cancel" or "2" cancel. */
+export const CONFIRM_LINE = "Reply *good* to submit or *cancel*.";
+
 export function applyPreview(input: {
   title: string;
   company: string;
   url: string;
   eligibilityNote: string;
   lines: readonly string[];
+  /** Short application id, shown small above the one reply line. */
+  reference?: string;
 }): string {
   const body = [
     `I'll apply to *${input.title}* at ${input.company}.`,
@@ -309,8 +314,9 @@ export function applyPreview(input: {
     "",
     "I'll enter:",
     ...(input.lines.length > 0 ? input.lines.map((line) => `- ${line}`) : ["- the details already on file"]),
+    ...(input.reference ? ["", `Ref ${input.reference}`] : []),
     "",
-    "Reply *yes* to confirm. Nothing is sent until you do.",
+    CONFIRM_LINE,
   ].join("\n");
   return input.eligibilityNote ? `${input.eligibilityNote}\n\n${body}` : body;
 }

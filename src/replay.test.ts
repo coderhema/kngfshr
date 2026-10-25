@@ -310,29 +310,13 @@ describe("live transcript replay", () => {
     expect(deviceList).not.toContain("Set your level and field");
 
     const ask = (await bot.handle(message({ id: "a1", text: "!apply to 1" }), BOT)).map((reply) => reply.text).join("\n");
-    expect(ask.toLowerCase()).toContain("name");
-    expect(ask).toContain("I need 3 answers");
-    expect(ask.toLowerCase()).not.toContain("phone");
-    expect(ask).not.toContain("This posting needs a LinkedIn login");
-
-    const phoneAsk = (
-      await bot.handle(message({ id: "a2", text: "name: Tolulope Olugbemi\nemail: olugbemiopedepo@gmail.com" }), BOT)
-    )
-      .map((reply) => reply.text)
-      .join("\n");
-    expect(phoneAsk.toLowerCase()).toContain("phone");
-    expect(phoneAsk).not.toContain("This posting needs a LinkedIn login");
-    expect(phoneAsk).not.toContain("Olugbemi email");
-
-    const handed = (await bot.handle(message({ id: "a3", text: "phone: +2348012345678" }), BOT))
-      .map((reply) => reply.text)
-      .join("\n");
-    expect(handed).toContain("needs an account");
-    expect(handed).toContain("https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true");
-    expect(handed.toLowerCase()).not.toContain("password");
-    expect(handed).not.toContain("couldn't open a sign-in page");
-    expect(handed).not.toMatch(/still need/i);
-    expect(session.opened).toEqual(["https://linkedin.com/jobs/view/software-engineer-1002"]);
+    // LinkedIn Easy Apply needs the student's own account: say so upfront, give the link, open nothing.
+    expect(ask).toContain("🔒");
+    expect(ask).toContain("needs an account on LinkedIn");
+    expect(ask).toContain("https://linkedin.com/jobs/view/software-engineer-1002");
+    expect(ask).toContain("cover note");
+    expect(ask.toLowerCase()).not.toContain("password");
+    expect(session.opened).toEqual([]);
     expect(tinyfish.started).toEqual([]);
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
   });

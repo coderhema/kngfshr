@@ -8,6 +8,8 @@ export interface CvFile {
 
 /** Fills a confirmed form in a fresh cloud browser and keeps the confirmation screenshot. */
 export interface ApplyFiller {
+  /** Why the last startApplication returned null. */
+  startFailure?(): string;
   startApplication(input: {
     task: string;
     startUrl: string;
@@ -71,6 +73,8 @@ export interface BrowserApplyClient {
   cancelApplication(taskId: string): Promise<void>;
   /** False when nothing can fill a form. Absent means it can. */
   fillsApplications?(): boolean;
+  /** Why the last startApplication returned null, e.g. "busy (HTTP 429)". Empty when unknown. */
+  startFailure?(): string;
   confirmationImage?(taskId: string): Promise<Uint8Array | null>;
   readPage?(url: string): Promise<string | null>;
   /** Click Apply on a public page and return the employer URL the click opens. */
@@ -111,6 +115,11 @@ export class ApplyBrowsers implements BrowserApplyClient {
 
   fillsApplications(): boolean {
     return this.fill !== null;
+  }
+
+  startFailure(): string {
+    if (!this.fill) return "no form filler is configured (TinyFish key missing)";
+    return this.fill.startFailure?.() ?? "";
   }
 
   async startApplication(input: Parameters<ApplyFiller["startApplication"]>[0]): Promise<{ taskId: string } | null> {

@@ -203,7 +203,7 @@ export function confirmPrompt(): ReplyPrompt {
     allowPoll: true,
     title: "Submit this application?",
     buttonText: "Reply",
-    footer: "Nothing is sent until you confirm.",
+    footer: "Reply good to submit or cancel.",
     sections: [
       {
         title: "Application",

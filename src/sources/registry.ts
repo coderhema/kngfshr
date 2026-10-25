@@ -87,6 +87,7 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     organisation: "Jobberman",
     url: "https://www.jobberman.com/jobs",
     audienceHint: "nigeria-board",
+    country: "NG",
   }),
   spec({
     id: "board:myjobmag",
@@ -94,13 +95,15 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     organisation: "MyJobMag",
     url: "https://www.myjobmag.com/jobs",
     audienceHint: "nigeria-board",
+    country: "NG",
   }),
   spec({
     id: "board:hotnigerianjobs",
     adapter: "page",
     organisation: "Hot Nigerian Jobs",
-    url: "https://www.hotnigerianjobs.com/",
+    url: "https://www.hotnigerianjobs.com/feed/",
     audienceHint: "nigeria-board",
+    country: "NG",
   }),
   spec({
     id: "board:opportunity-desk",
@@ -120,7 +123,7 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     id: "board:after-school",
     adapter: "page",
     organisation: "After School Africa",
-    url: "https://www.afterschoolafrica.com/",
+    url: "https://www.afterschoolafrica.com/career/jobs/",
     audienceHint: "africa-opportunity",
   }),
   spec({
@@ -136,6 +139,7 @@ export const DEFAULT_SOURCE_SPECS: SourceSpec[] = [
     organisation: "BrighterMonday",
     url: "https://www.brightermonday.co.ke/jobs",
     audienceHint: "africa-opportunity",
+    country: "KE",
   }),
   spec({
     id: "board:gradcracker",

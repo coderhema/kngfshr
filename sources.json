@@ -256,21 +256,24 @@
     "adapter": "page",
     "organisation": "Jobberman",
     "url": "https://www.jobberman.com/jobs",
-    "audienceHint": "nigeria-board"
+    "audienceHint": "nigeria-board",
+    "country": "NG"
   },
   {
     "id": "board:myjobmag",
     "adapter": "page",
     "organisation": "MyJobMag",
     "url": "https://www.myjobmag.com/jobs",
-    "audienceHint": "nigeria-board"
+    "audienceHint": "nigeria-board",
+    "country": "NG"
   },
   {
     "id": "board:hotnigerianjobs",
     "adapter": "page",
     "organisation": "Hot Nigerian Jobs",
-    "url": "https://www.hotnigerianjobs.com/",
-    "audienceHint": "nigeria-board"
+    "url": "https://www.hotnigerianjobs.com/feed/",
+    "audienceHint": "nigeria-board",
+    "country": "NG"
   },
   {
     "id": "board:opportunity-desk",
@@ -290,7 +293,7 @@
     "id": "board:after-school",
     "adapter": "page",
     "organisation": "After School Africa",
-    "url": "https://www.afterschoolafrica.com/",
+    "url": "https://www.afterschoolafrica.com/career/jobs/",
     "audienceHint": "africa-opportunity"
   },
   {
@@ -305,7 +308,8 @@
     "adapter": "page",
     "organisation": "BrighterMonday",
     "url": "https://www.brightermonday.co.ke/jobs",
-    "audienceHint": "africa-opportunity"
+    "audienceHint": "africa-opportunity",
+    "country": "KE"
   },
   {
     "id": "board:gradcracker",

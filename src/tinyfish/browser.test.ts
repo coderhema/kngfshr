@@ -129,6 +129,12 @@ describe("TinyFishBrowser", () => {
     const poor = new TinyFishBrowser({ apiKey: "tf_test", log: silentLogger, timeoutMs: 60_000, fetchImpl: broke.fetchImpl, sleep: async () => {} });
     expect(await poor.startApplication({ task: TASK, startUrl: "https://jobs.example" })).toBeNull();
     expect(broke.calls).toHaveLength(1);
+    expect(poor.startFailure()).toBe("TinyFish browser create refused (HTTP 402, out of credits)");
+
+    const keyless = new TinyFishBrowser({ apiKey: " ", log: silentLogger, timeoutMs: 60_000, fetchImpl: broke.fetchImpl, sleep: async () => {} });
+    expect(await keyless.startApplication({ task: TASK, startUrl: "https://jobs.example" })).toBeNull();
+    expect(keyless.startFailure()).toBe("TinyFish API key is empty");
+    expect(broke.calls).toHaveLength(1);
   });
 
   it("keeps at most five sessions open and starts the sixth after one is deleted", async () => {

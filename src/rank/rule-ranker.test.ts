@@ -361,4 +361,55 @@ describe("RuleRanker", () => {
     });
     expect(hits.map((hit) => hit.listing.externalId)).toEqual(["fresh", "old", "undated", "junior"]);
   });
+
+  it("keeps same-country listings with no city for a city search, and puts fillable boards over account walls", () => {
+    const hits = ranker.rank({
+      student: student(),
+      now: NOW,
+      limit: 5,
+      query: query({ role: "analyst", location: "Lagos" }),
+      listings: [
+        listing({
+          sourceId: "workday:acme",
+          externalId: "wd",
+          title: "Data analyst intern",
+          organisation: "Acme",
+          url: "https://acme.wd3.myworkdayjobs.com/careers/job/1",
+          locationText: "Lagos, Nigeria",
+          description: "Internship for undergraduates. Excel and sql.",
+        }),
+        listing({
+          sourceId: "greenhouse:kuda",
+          externalId: "gh",
+          title: "Data analyst intern",
+          organisation: "Kuda",
+          url: "https://boards.greenhouse.io/kuda/jobs/1",
+          locationText: "Lagos, Nigeria",
+          description: "Internship for undergraduates. Excel and sql.",
+        }),
+        listing({
+          sourceId: "board:jobberman",
+          externalId: "jb",
+          title: "Data analyst intern",
+          organisation: "Jobberman",
+          url: "https://www.jobberman.com/listings/data-analyst-intern-x",
+          locationText: "Nigeria",
+          description: "Internship for undergraduates. Excel and sql.",
+        }),
+        listing({
+          sourceId: "lever:far",
+          externalId: "far",
+          title: "Data analyst intern",
+          organisation: "Far",
+          url: "https://jobs.lever.co/far/1",
+          locationText: "Nairobi, Kenya",
+          description: "Internship for undergraduates. Excel and sql.",
+        }),
+      ],
+    });
+    const orgs = hits.map((hit) => hit.listing.organisation);
+    expect(orgs).toContain("Jobberman");
+    expect(orgs).not.toContain("Far");
+    expect(orgs.indexOf("Kuda")).toBeLessThan(orgs.indexOf("Acme"));
+  });
 });

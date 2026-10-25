@@ -2,7 +2,7 @@ import { looksLikeInternship } from "../jobs/constraints.js";
 import { oneLineSummary } from "../sources/posted.js";
 import { deadlineFromText, parseDeadlineDate } from "../sources/deadline.js";
 import { payFromText } from "../jobs/listed-pay.js";
-import { countryCodeFor, countryName, normalizeCountryCode } from "./places.js";
+import { countryCodeFor, countryName, countryQueryCode, normalizeCountryCode } from "./places.js";
 import type {
   AccessFlag,
   CatalogListing,
@@ -214,6 +214,8 @@ function detectSkills(blob: string): string[] {
 function cityFrom(location: string): string {
   const first = location.split(",")[0]?.trim() ?? "";
   if (!first || /remote|hybrid|anywhere/i.test(first)) return "";
+  // "Nigeria" on a local board is the country, not a city.
+  if (countryQueryCode(first)) return "";
   return first.slice(0, 80);
 }
 

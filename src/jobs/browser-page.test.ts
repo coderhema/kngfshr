@@ -6,7 +6,8 @@ import { chromium } from "playwright-core";
 import { describe, expect, it } from "vitest";
 
 import type { Logger } from "../types.js";
-import { adaptPlaywrightPage, assemblePageFields, cleanFieldLabel, optionRank, pickWorkdayApplyId } from "./browser-page.js";
+import { OPEN_FORM } from "../steel/fill.js";
+import { adaptPlaywrightPage, assemblePageFields, cleanFieldLabel, controlFromRaw, optionRank, pickEmbeddedForm, pickWorkdayApplyId } from "./browser-page.js";
 
 describe("combobox option rank", () => {
   it("prefers the choice that starts with the profile value", () => {
@@ -294,3 +295,41 @@ function chromePath(): string {
   ];
   return candidates.find((path) => path.length > 0 && existsSync(path)) ?? "chrome";
 }
+
+describe("apply button fallbacks", () => {
+  it("picks an embedded ATS form and skips tracking frames", () => {
+    expect(
+      pickEmbeddedForm([
+        "https://www.googletagmanager.com/ns.html?id=GTM-1",
+        "https://boards.greenhouse.io/analytics/pixel",
+        "https://boards.greenhouse.io/embed/job_app?for=acme&token=123",
+      ]),
+    ).toBe("https://boards.greenhouse.io/embed/job_app?for=acme&token=123");
+    expect(pickEmbeddedForm(["https://www.youtube.com/embed/x"])).toBe("");
+  });
+
+  it("matches multilingual and soft apply buttons", () => {
+    for (const label of ["Apply for this job", "Postuler", "Jetzt bewerben", "Candidatar-se", "I'm interested", "Start application", "Submit your CV"]) {
+      expect(OPEN_FORM.test(label), label).toBe(true);
+    }
+    expect(OPEN_FORM.test("Share this job")).toBe(false);
+  });
+
+  it("hides a select the page already answered with a blank-label option (BambooHR country)", () => {
+    const control = controlFromRaw({
+      id: "country",
+      tag: "select",
+      type: "select",
+      name: "countryId",
+      accept: "",
+      labelParts: ["Country*"],
+      placeholder: "",
+      groupParts: [],
+      options: [""],
+      nativeRequired: true,
+      ariaRequired: false,
+      prefilled: true,
+    });
+    expect(control).toMatchObject({ type: "hidden", required: false });
+  });
+});

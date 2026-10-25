@@ -603,7 +603,7 @@ function startApplication(args: Record<string, unknown>, ctx: StudentToolContext
     expiresAt: ctx.now + ctx.config.confirmTtlMs,
   });
   ctx.privateNotes.push(
-    `${formatPreview(listing, profile, cvDelivery(profile, ctx.config.cvPublicBase))}\n\nReference: ${application.id.slice(0, 8)}\nReply confirm to submit. Nothing has been sent.`,
+    `${formatPreview(listing, profile, cvDelivery(profile, ctx.config.cvPublicBase))}`,
   );
   return JSON.stringify({ preview_ready: true, title: quarantineData(listing.title, 120), rank, submitted: false });
 }

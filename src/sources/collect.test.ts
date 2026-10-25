@@ -308,7 +308,7 @@ describe("source adapters", () => {
       audienceHint: "nigeria-board",
       text: [
         "[Privacy policy](https://www.jobberman.com/privacy)",
-        "[Graduate intern — Lagos](https://www.jobberman.com/jobs/graduate-intern)",
+        "[Graduate intern — Lagos](https://www.jobberman.com/listings/graduate-intern)",
         '<a href="/listings/nurse-job">Nurse vacancy</a>',
       ].join("\n"),
     });
@@ -339,10 +339,10 @@ describe("source adapters", () => {
           description: "Build React features for the checkout team.",
           employmentType: "INTERN",
           jobLocationType: "TELECOMMUTE",
-          url: "https://www.jobberman.com/jobs/frontend-intern-react-lagos",
+          url: "https://www.jobberman.com/listings/frontend-intern-react-lagos",
         }),
         "</script>",
-        "[Frontend Intern](https://www.jobberman.com/jobs/frontend-intern-react-lagos)",
+        "[Frontend Intern](https://www.jobberman.com/listings/frontend-intern-react-lagos)",
       ].join("\n"),
     });
     expect(jsonLd[0]).toMatchObject({
@@ -357,7 +357,7 @@ describe("source adapters", () => {
       text: [
         "[Nurse vacancy](https://www.jobberman.com/listings/nurse-job-lagos-ward)",
         "Lagos hospital",
-        "[Frontend Intern](https://www.jobberman.com/jobs/frontend-intern-react-lagos)",
+        "[Frontend Intern](https://www.jobberman.com/listings/frontend-intern-react-lagos)",
         "Posted 3 days ago",
       ].join("\n"),
     });
@@ -369,7 +369,7 @@ describe("source adapters", () => {
     const extracted = listingsToMarkdown({
       listings: [{
         title: "Frontend Intern",
-        url: "https://www.jobberman.com/jobs/frontend-intern-react-lagos",
+        url: "https://www.jobberman.com/listings/frontend-intern-react-lagos",
         posted: "2026-10-11",
         commitment: "internship",
         workplace: "on-site",

@@ -1,4 +1,4 @@
-import type { Locator, Page } from "playwright-core";
+import type { Frame, Locator, Page } from "playwright-core";
 
 import type { FieldKind, PageField, SteelPage } from "../steel/fill.js";
 import type { Logger } from "../types.js";
@@ -78,6 +78,7 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
       await locator.check({ timeout: CONTROL_TIMEOUT_MS });
     },
     click: (pattern) => clickNamed(page, pattern, log),
+    embeddedFormUrl: () => embeddedFormUrl(page),
     async screenshot() {
       return new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
     },
@@ -257,17 +258,39 @@ async function clickWorkdayApply(page: Page, pattern: RegExp): Promise<boolean> 
 }
 
 async function clickLabeled(page: Page, pattern: RegExp): Promise<boolean> {
-  const buttons = page.locator("button, [role=button], input[type=submit], a, [data-automation-id]");
-  const count = await buttons.count();
-  for (let index = 0; index < Math.min(count, 60); index += 1) {
+  // Main page first, then same-page iframes (embedded career widgets).
+  const roots: Array<Page | Frame> = [page, ...page.frames().filter((frame) => frame !== page.mainFrame()).slice(0, 6)];
+  for (const root of roots) {
+    if (await clickLabeledIn(page, root, pattern)) return true;
+  }
+  return false;
+}
+
+const CLICK_SCAN_LIMIT = 150;
+
+async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp): Promise<boolean> {
+  const buttons = root.locator("button, [role=button], input[type=submit], input[type=button], a, [data-automation-id], [data-qa*=apply], [class*=apply-button], [id*=apply-button]");
+  const count = await buttons.count().catch(() => 0);
+  for (let index = 0; index < Math.min(count, CLICK_SCAN_LIMIT); index += 1) {
     const item = buttons.nth(index);
     if (!(await item.isVisible().catch(() => false))) continue;
-    const visible = (await item.innerText().catch(() => "")) || (await item.getAttribute("value")) || "";
+    const visible = (await item.innerText().catch(() => "")) || (await item.getAttribute("value").catch(() => "")) || "";
     const aria = (await item.getAttribute("aria-label").catch(() => "")) ?? "";
+    const title = (await item.getAttribute("title").catch(() => "")) ?? "";
     const automation = (await item.getAttribute("data-automation-id").catch(() => "")) ?? "";
     const named = workdayApplyLabel(automation);
-    const name = (visible || aria || named).replace(/\s+/g, " ").trim();
-    if (!name || DENY.test(name) || !pattern.test(name)) continue;
+    const name = (visible || aria || title || named).replace(/\s+/g, " ").trim();
+    if (!name || name.length > 80 || DENY.test(name) || !pattern.test(name)) continue;
+    // A link that opens a new tab would leave this page behind: follow it here instead.
+    const href = await newTabHref(item);
+    if (href) {
+      const opened = await page
+        .goto(href, { waitUntil: "domcontentloaded", timeout: 30_000 })
+        .then(() => true)
+        .catch(() => false);
+      if (opened) return true;
+      continue;
+    }
     try {
       await item.click({ timeout: 5_000 });
       return true;
@@ -276,6 +299,31 @@ async function clickLabeled(page: Page, pattern: RegExp): Promise<boolean> {
     }
   }
   return false;
+}
+
+/** http(s) href of a link that opens in a new tab, else "". */
+async function newTabHref(item: Locator): Promise<string> {
+  const tag = await item.evaluate((node) => node.tagName.toLowerCase()).catch(() => "");
+  if (tag !== "a") return "";
+  const target = ((await item.getAttribute("target").catch(() => "")) ?? "").toLowerCase();
+  if (target !== "_blank") return "";
+  const href = await item.evaluate((node) => (node as HTMLAnchorElement).href).catch(() => "");
+  return /^https?:\/\//i.test(href) ? href : "";
+}
+
+/** src of an iframe that holds a known applicant form (Greenhouse, Lever, Ashby, ...), else "". */
+export async function embeddedFormUrl(page: Page): Promise<string> {
+  const sources = await page
+    .locator("iframe[src]")
+    .evaluateAll((frames) => frames.map((frame) => (frame as HTMLIFrameElement).src))
+    .catch(() => [] as string[]);
+  return pickEmbeddedForm(sources);
+}
+
+const EMBEDDED_ATS = /^https:\/\/(?:[\w-]+\.)*(?:greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|bamboohr\.com|jobvite\.com|recruitee\.com|personio\.(?:de|com)|teamtailor\.com|breezy\.hr|jazzhr\.com|applytojob\.com)\//i;
+
+export function pickEmbeddedForm(sources: readonly string[]): string {
+  return sources.find((src) => EMBEDDED_ATS.test(src) && !/\/(?:analytics|pixel|tracking)\b/i.test(src)) ?? "";
 }
 
 const CONTROL_TIMEOUT_MS = 4_000;
@@ -374,6 +422,11 @@ async function readFields(page: Page): Promise<PageField[]> {
             .join(" ")],
         options: node.tagName === "SELECT" ? [...(node as unknown as HTMLSelectElement).options].map((option) => option.textContent ?? "") : [],
         nativeRequired: node.required === true,
+        // A styled dropdown (BambooHR Country) keeps an invisible <select> with one blank-label option already chosen.
+        prefilled:
+          node.tagName === "SELECT" &&
+          (node as unknown as HTMLSelectElement).value !== "" &&
+          [...(node as unknown as HTMLSelectElement).options].every((option) => !(option.textContent ?? "").trim()),
         ariaRequired: node.getAttribute("aria-required") === "true" || node.closest("[aria-required='true']") !== null,
       };
     }),
@@ -394,6 +447,8 @@ export interface RawPageControl {
   options: readonly string[];
   nativeRequired: boolean;
   ariaRequired: boolean;
+  /** Already answered by the page itself; never asked or overwritten. */
+  prefilled?: boolean;
 }
 
 /** Strip icon fallback text and squash whitespace. Runs in Node, never inside page.evaluate. */
@@ -417,6 +472,9 @@ export function controlFromRaw(raw: RawPageControl): PageControl {
     .filter((option) => option.length > 0)
     .slice(0, 12);
   const starred = /\*/.test(label) || /\*/.test(group);
+  if (raw.prefilled) {
+    return { id: raw.id, type: "hidden", label, group, name: raw.name, required: false, tag: "input", options: [] };
+  }
   return {
     id: raw.id,
     type: raw.type,

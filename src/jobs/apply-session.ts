@@ -9,6 +9,7 @@ import type { Profile } from "../types.js";
 import type { TinyFish } from "../tinyfish/client.js";
 import { TinyFishError } from "../tinyfish/client.js";
 import { applicationGoal, skipsSignIn } from "./apply.js";
+import { atsOf, recordEvent, scrub } from "../report/events.js";
 import {
   busyApplyMessage,
   chooseProvider,
@@ -35,7 +36,7 @@ export interface ApplySessionSettings {
 }
 
 export type ApplyStart =
-  | { kind: "started"; applicationId: string; userJid: string; title: string; text: string; provider: ApplyProviderName; held: boolean }
+  | { kind: "started"; applicationId: string; userJid: string; title: string; text: string; provider: ApplyProviderName; held: boolean; failed?: boolean }
   | { kind: "queued"; text: string; position: number }
   | { kind: "busy"; text: string }
   | { kind: "quota"; text: string }
@@ -84,7 +85,8 @@ export async function beginQueuedApplication(input: {
   input.store.markApplication(input.application.id, "running", "Queued.", input.now);
   const started = await pumpApplyQueue(input);
   const mine = started.find((item) => item.applicationId === input.application.id);
-  if (mine) return mine;
+  // A start that failed is a failure for the caller, never "Filling the form now".
+  if (mine) return mine.failed ? { kind: "failed", text: mine.text } : mine;
   const position = input.store.applyQueuePosition(input.application.id);
   return {
     kind: "queued",
@@ -138,9 +140,11 @@ export async function pumpApplyQueue(input: {
       store: input.store,
       now: input.now,
     });
-    if (!run) {
+    if (!run.started) {
       input.store.finishApply(application.id);
       input.store.forgetApplyUse(application.id);
+      const why = run.reasons.join("; ") || "no filler is available";
+      recordEvent({ type: "log", source: atsOf(application.url), outcome: "warn", error: scrub(`Apply start failed: ${why}`, 200) });
       input.store.markApplication(application.id, "failed", "No filler could start that application.", input.now);
       started.push({
         kind: "started",
@@ -149,7 +153,8 @@ export async function pumpApplyQueue(input: {
         title: application.title,
         provider: available[0] ?? "tinyfish",
         held: false,
-        text: `I couldn't start the application for ${application.title}. Apply again when you're ready.`,
+        failed: true,
+        text: startFailedText(application.title, application.url),
       });
       continue;
     }
@@ -202,7 +207,7 @@ export async function switchApplyProvider(input: {
       }
     }
   const queued = input.store.applyTicket(input.application.id);
-  const run = await startFill({
+  const switched = await startFill({
     providers: [next],
     application: input.application,
     profile,
@@ -216,7 +221,8 @@ export async function switchApplyProvider(input: {
     store: input.store,
     now: input.now,
   });
-  if (!run) return null;
+  if (!switched.started) return null;
+  const run = switched;
   input.store.markApplyStarted(input.application.id, run.provider, input.now, true);
   input.store.markApplication(input.application.id, "running", "Filling the form another way.", input.now, run.runId);
   return { runId: run.runId, provider: run.provider };
@@ -235,17 +241,25 @@ async function startFill(input: {
   browser: BrowserApplyClient | null;
   store: Store;
   now: number;
-}): Promise<{ runId: string; provider: ApplyProviderName; fallbackUsed: boolean; held: boolean } | null> {
+}): Promise<
+  | { started: true; runId: string; provider: ApplyProviderName; fallbackUsed: boolean; held: boolean }
+  | { started: false; reasons: string[] }
+> {
   let fallbackUsed = false;
+  const reasons: string[] = [];
+  if (input.providers.length === 0) reasons.push("no filler can hold a form for review (the browser filler is not configured)");
   for (const provider of input.providers) {
     const run = await runProvider(provider, input);
-    if (run) return { ...run, fallbackUsed, held: provider === "browser" && input.browser?.holdsBeforeSubmit?.() === true };
+    if ("runId" in run) {
+      return { started: true, ...run, fallbackUsed, held: provider === "browser" && input.browser?.holdsBeforeSubmit?.() === true };
+    }
+    reasons.push(`${provider}: ${run.reason}`);
     if (provider === "tinyfish" ? input.tinyfish : input.browser) {
       input.store.recordApplyOutcome(provider, false, input.now);
     }
     fallbackUsed = true;
   }
-  return null;
+  return { started: false, reasons };
 }
 
 async function runProvider(
@@ -261,13 +275,13 @@ async function runProvider(
     tinyfish: TinyFish | null;
     browser: BrowserApplyClient | null;
   },
-): Promise<{ runId: string; provider: ApplyProviderName } | null> {
+): Promise<{ runId: string; provider: ApplyProviderName } | { reason: string }> {
   const delivery = cvDelivery(input.profile, input.publicBase);
   const task = applicationGoal(input.profile, input.application, delivery, input.extras, {
     uploadField: input.uploadField,
   });
   if (provider === "tinyfish") {
-    if (!input.tinyfish) return null;
+    if (!input.tinyfish) return { reason: "TinyFish is not configured" };
     try {
       const started = await input.tinyfish.startApplication({
         url: input.application.url,
@@ -283,11 +297,12 @@ async function runProvider(
           // A timed-out start should not keep running beside the backup.
         }
       }
-      return null;
+      const detail = error instanceof Error ? `${error.name}: ${error.message}` : "start failed";
+      return { reason: scrub(detail, 120) };
     }
   }
   if (provider === "browser") {
-    if (!input.browser) return null;
+    if (!input.browser) return { reason: "no browser filler is configured" };
     const stored = input.profile.cvToken && input.vault ? input.vault.bytesFor(input.profile.cvToken) : null;
     const cv = stored
       ? { bytes: stored.bytes, fileName: input.profile.cvFileName || "cv", mime: stored.mime }
@@ -298,7 +313,8 @@ async function runProvider(
       cv,
       countryCode: input.proxyCountry,
     });
-    return started ? { runId: storedBrowserRun(started.taskId), provider } : null;
+    if (started) return { runId: storedBrowserRun(started.taskId), provider };
+    return { reason: input.browser.startFailure?.() || "the browser session did not open" };
   }
   return assertNever(provider);
 }
@@ -338,4 +354,14 @@ function availableProviders(tinyfish: TinyFish | null, browser: BrowserApplyClie
   if (tinyfish) names.push("tinyfish");
   if (browser && (browser.fillsApplications?.() ?? true)) names.push("browser");
   return names;
+}
+
+/** What the student reads when no filler opened: the direct link, so they are never stuck. */
+export function startFailedText(title: string, url: string): string {
+  const link = /^https?:\/\//i.test(url) ? `\n${url}` : "";
+  return [
+    `I couldn't open the form for ${title} right now. Nothing was submitted.`,
+    `You can apply yourself on the employer's page:${link}`,
+    "Or reply *retry* in a few minutes and I'll try again. Reply to this message with *cover note* if you want me to draft one.",
+  ].join("\n");
 }

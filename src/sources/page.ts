@@ -18,6 +18,7 @@ export function pageSource(spec: SourceSpec): Source {
         organisation: spec.organisation,
         pageUrl: spec.url,
         audienceHint: spec.audienceHint,
+        ...(spec.country ? { countryCode: spec.country } : {}),
       };
       let text = "";
       try {
@@ -40,17 +41,125 @@ export function extractPostings(input: {
   pageUrl: string;
   text: string;
   audienceHint: IngestedPosting["audienceHint"];
+  /** Board-wide country (e.g. NG for Jobberman) when a posting names none. */
+  countryCode?: string;
   now?: number;
 }): IngestedPosting[] {
   const now = input.now ?? Date.now();
   const found = new Map<string, IngestedPosting>();
+  collectRss(input.text, input, found, now);
   collectMarkdown(input.text, input, found);
   collectAnchors(input.text, input, found);
   mergeJsonLd(input.text, input, found, now);
   attachWindow(input.text, found, now);
-  const matches = [...found.values()].filter((item) => OPPORTUNITY.test(`${item.title} ${item.url}`) && !isNavUrl(item.url));
+  const boardPattern = listingPatternFor(input.pageUrl);
+  const matches = [...found.values()].filter((item) =>
+    boardPattern && sameSite(item.url, input.pageUrl)
+      ? boardPattern.test(pathOf(item.url))
+      : OPPORTUNITY.test(`${item.title} ${item.url}`) && !isNavUrl(item.url) && !(boardPattern && isBoardChrome(item.url)),
+  );
   matches.sort((left, right) => Number(isListingUrl(right.url)) - Number(isListingUrl(left.url)));
-  return matches.slice(0, 40);
+  const country = (input.countryCode ?? "").trim().toUpperCase();
+  return matches.slice(0, 40).map((item) => {
+    const dated = item.postedAt ?? dateFromPath(item.url, now);
+    return { ...item, postedAt: dated, ...(country && !item.countryCode ? { countryCode: country } : {}) };
+  });
+}
+
+/** WordPress permalinks carry the publish date: /2026/10/24/slug/. */
+function dateFromPath(url: string, now: number): number | null {
+  const match = /\/(20\d{2})\/(\d{2})\/(\d{2})\//.exec(pathOf(url));
+  if (!match) return null;
+  const at = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isFinite(at) && at <= now + 86_400_000 ? at : null;
+}
+
+/**
+ * Known boards: the path shape of a single posting. Category, company and pagination links
+ * on these boards look like jobs to the generic filter, so only these paths count.
+ */
+const BOARD_LISTINGS: Array<[RegExp, RegExp]> = [
+  [/(?:^|\.)jobberman\.com$/, /^\/listings\/[^/]+/],
+  [/(?:^|\.)brightermonday\.co\.(?:ke|ug|tz)$/, /^\/listings\/[^/]+/],
+  [/(?:^|\.)myjobmag\.(?:com|co\.ke|co\.za|co\.uk)$|(?:^|\.)myjobmagghana\.com$/, /^\/job\/[^/]+/],
+  [/(?:^|\.)hotnigerianjobs\.com$/, /^\/hotjobs\/\d+\//],
+  [/(?:^|\.)eurobrussels\.com$/, /^\/job_display\/\d+\//],
+  [/(?:^|\.)afterschoolafrica\.com$/, /^\/\d{4,}\/[^/]+/],
+  [/(?:^|\.)opportunitydesk\.org$|(?:^|\.)opportunitiesforyouth\.org$/, /^\/20\d{2}\/\d{2}\/\d{2}\/[^/]+/],
+];
+
+export function listingPatternFor(pageUrl: string): RegExp | null {
+  let host = "";
+  try {
+    host = new URL(pageUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  for (const [hostPattern, path] of BOARD_LISTINGS) if (hostPattern.test(host)) return path;
+  return null;
+}
+
+/** Off-site links on a known board page are ads, socials and sister sites; only ATS-like paths pass. */
+function isBoardChrome(url: string): boolean {
+  return !isListingUrl(url);
+}
+
+function pathOf(url: string): string {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "";
+  }
+}
+
+function sameSite(url: string, pageUrl: string): boolean {
+  try {
+    const root = (value: string) => new URL(value).hostname.toLowerCase().replace(/^www\./, "");
+    return root(url) === root(pageUrl);
+  } catch {
+    return false;
+  }
+}
+
+/** RSS 2.0 / Atom items: WordPress boards publish dated feeds that are cheaper and fresher than the homepage. */
+function collectRss(
+  text: string,
+  input: {
+    sourceId: string;
+    organisation: string;
+    pageUrl: string;
+    audienceHint: IngestedPosting["audienceHint"];
+  },
+  found: Map<string, IngestedPosting>,
+  now: number,
+): void {
+  if (!/<(?:rss|feed)\b/i.test(text.slice(0, 2_000))) return;
+  for (const match of text.matchAll(/<(item|entry)\b[^>]*>([\s\S]*?)<\/\1>/gi)) {
+    const body = match[2] ?? "";
+    const title = cleanTitle(decodeHtml(unwrapCdata(tagText(body, "title"))).replace(/<[^>]+>/g, " "));
+    const link = unwrapCdata(tagText(body, "link")) || (/<link\b[^>]*href=["']([^"']+)["']/i.exec(body)?.[1] ?? "");
+    const url = link ? resolveUrl(input.pageUrl, decodeHtml(link.trim())) : null;
+    if (!url || title.length < 2 || found.has(urlKey(url))) continue;
+    const date = unwrapCdata(tagText(body, "pubDate") || tagText(body, "published") || tagText(body, "updated"));
+    const summary = htmlToText(unwrapCdata(tagText(body, "description") || tagText(body, "summary"))).slice(0, 600);
+    found.set(
+      urlKey(url),
+      posting({
+        ...barePosting(input, title, url),
+        description: summary || title,
+        postedAt: date ? parsePostedAt(date, now) : null,
+      }),
+    );
+  }
+}
+
+function tagText(body: string, tag: string): string {
+  const match = new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i").exec(body);
+  return (match?.[1] ?? "").trim();
+}
+
+function unwrapCdata(value: string): string {
+  return value.replace(/^<!\[CDATA\[/, "").replace(/\]\]>$/, "").trim();
 }
 
 function isListingUrl(url: string): boolean {
@@ -89,7 +198,7 @@ function collectMarkdown(
 ): void {
   const pattern = /\[([^\]]{2,140})\]\(([^)\s]+)\)/g;
   for (const match of text.matchAll(pattern)) {
-    const title = cleanTitle(match[1] ?? "");
+    const title = cleanTitle(decodeHtml(match[1] ?? ""));
     const href = match[2] ?? "";
     remember(found, input, title, href);
   }
@@ -108,8 +217,8 @@ function collectAnchors(
   const pattern = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   for (const match of text.matchAll(pattern)) {
     const href = match[1] ?? "";
-    const title = cleanTitle((match[2] ?? "").replace(/<[^>]+>/g, " "));
-    remember(found, input, title, href);
+    const title = cleanTitle(decodeHtml((match[2] ?? "").replace(/<[^>]+>/g, " ")));
+    remember(found, input, title, decodeHtml(href));
   }
 }
 
@@ -343,6 +452,10 @@ function htmlToText(value: string): string {
 
 function decodeHtml(value: string): string {
   return value
+    .replace(/&nbsp;|&#160;/g, " ")
+    .replace(/&#8211;|&ndash;/g, "–")
+    .replace(/&#8217;|&rsquo;/g, "’")
+    .replace(/&#038;/g, "&")
     .replace(/&quot;|&#34;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
     .replace(/&lt;/g, "<")

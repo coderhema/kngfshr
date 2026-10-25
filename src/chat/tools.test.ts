@@ -170,7 +170,7 @@ describe("student chat tools", () => {
     const preview = await runStudentTool("start_application", JSON.stringify({ rank: 1 }), ctx);
     expect(preview).toContain('"submitted":false');
     expect(preview).not.toContain("ada@university.edu");
-    expect(ctx.privateNotes[0]).toContain("Reply confirm");
+    expect(ctx.privateNotes[0]).toContain("Reply *good* to submit");
     expect(ctx.privateNotes[0]).toContain("ada@university.edu");
     expect(started).toEqual([]);
 
@@ -382,7 +382,7 @@ describe("student chat tools", () => {
     const ready = await runStudentTool("start_apply", JSON.stringify({ rank: 1, name: "" }), ctx);
     expect(ready).toContain('"submitted":false');
     expect(ready).not.toContain("ada@university.edu");
-    expect(ctx.privateNotes[0]).toContain("Reply confirm");
+    expect(ctx.privateNotes[0]).toContain("Reply *good* to submit");
 
     const held = await runStudentTool("submit_opportunity", "{}", ctx);
     expect(held).toContain("needs_explicit_confirm");

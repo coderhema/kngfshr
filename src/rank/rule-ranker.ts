@@ -1,3 +1,4 @@
+import { applyabilityBonus } from "../jobs/apply-wall.js";
 import { assertNever } from "../assert-never.js";
 import {
   companyMatches,
@@ -84,7 +85,7 @@ function scoreOne(
     fit += 4;
   }
   if (deadlineSoon(listing.deadlineAt, now)) fit += 4;
-  const score = relevance * 40 + Math.min(35, fit) - titlePenalty(unaskedTitleIssue(listing.title, query.role));
+  const score = relevance * 40 + Math.min(35, fit) + placeBonus(listing, query.location) + applyabilityBonus(listing.url) - titlePenalty(unaskedTitleIssue(listing.title, query.role));
   return {
     listing,
     score,
@@ -137,7 +138,11 @@ function roleBody(listing: CatalogListing): string {
   return `${listing.snippet} ${listing.field} ${listing.skills.join(" ")}`;
 }
 
-/** A named city must appear on the listing. A country name still allows a remote role with no city. */
+/**
+ * A named city must appear on the listing, unless the listing names no city at all and is in
+ * that city's country (local boards like Jobberman often omit the city). A country name still
+ * allows a remote role with no city.
+ */
 function placeMatches(listing: CatalogListing, location: string): boolean {
   const place = location.trim().toLowerCase();
   if (!place || isRemoteWord(place)) return true;
@@ -145,7 +150,17 @@ function placeMatches(listing: CatalogListing, location: string): boolean {
   if (cityMatches(city, place)) return true;
   const country = countryQueryCode(place);
   if (country) return countryMatches(listing, country);
-  return false;
+  const home = countryCodeFor(place);
+  return !city && Boolean(home) && listing.country === home;
+}
+
+/** Stated city first, then same-country listings with no city, so local jobs lead. */
+function placeBonus(listing: CatalogListing, location: string): number {
+  const place = location.trim().toLowerCase();
+  if (!place || isRemoteWord(place)) return 0;
+  if (cityMatches(listing.city.trim().toLowerCase(), place)) return 10;
+  const home = countryQueryCode(place) ?? countryCodeFor(place);
+  return home && listing.country === home ? 6 : 0;
 }
 
 function cityMatches(city: string, place: string): boolean {

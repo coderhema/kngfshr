@@ -55,6 +55,7 @@ export class TinyFishBrowser implements ApplyFiller {
   private readonly held = new Map<string, HeldFill>();
   private readonly aborted = new Set<string>();
   private readonly slots: SlotGate;
+  private lastFailure = "";
 
   constructor(
     private readonly options: {
@@ -82,6 +83,11 @@ export class TinyFishBrowser implements ApplyFiller {
     return true;
   }
 
+  /** Why the last session create gave up. Logged so a failed start is never silent. */
+  startFailure(): string {
+    return this.lastFailure;
+  }
+
   pendingAsk(sessionId: string): { label: string; options: string[]; kind?: FieldAsk["kind"]; multi?: boolean } | null {
     const ask = this.held.get(sessionId)?.ask ?? null;
     return ask
@@ -95,7 +101,11 @@ export class TinyFishBrowser implements ApplyFiller {
     cv?: CvFile | null;
     countryCode?: string | null;
   }): Promise<{ taskId: string } | null> {
-    if (!this.options.apiKey.trim()) return null;
+    this.lastFailure = "";
+    if (!this.options.apiKey.trim()) {
+      this.lastFailure = "TinyFish API key is empty";
+      return null;
+    }
     const session = await this.createSession({
       url: input.startUrl,
       timeoutMs: this.options.timeoutMs,
@@ -373,6 +383,7 @@ export class TinyFishBrowser implements ApplyFiller {
       }
     }
     this.options.log.warn("TinyFish browser session stayed busy. Giving up.");
+    this.lastFailure = `TinyFish browser stayed busy after ${CREATE_ATTEMPTS} tries (${this.lastFailure || "busy"})`;
     return null;
   }
 
@@ -395,10 +406,12 @@ export class TinyFishBrowser implements ApplyFiller {
       });
       if (RETRY_CREATE.has(response.status)) {
         this.options.log.info(`TinyFish browser create busy status=${response.status}`);
+        this.lastFailure = `HTTP ${response.status}`;
         return { kind: "retry", waitMs: retryAfterMs(response.headers.get("retry-after")) ?? backoffMs(attempt) };
       }
       if (!response.ok) {
         this.options.log.warn(`TinyFish browser create failed status=${response.status}`);
+        this.lastFailure = `TinyFish browser create refused (HTTP ${response.status}${response.status === 401 || response.status === 403 ? ", key rejected" : response.status === 402 ? ", out of credits" : ""})`;
         return { kind: "stop" };
       }
       const record = asRecord((await response.json()) as unknown);
@@ -406,11 +419,13 @@ export class TinyFishBrowser implements ApplyFiller {
       const cdpUrl = record ? stringField(record, "cdp_url") : "";
       if (!sessionId || !cdpUrl) {
         if (sessionId) await this.deleteSession(sessionId);
+        this.lastFailure = "TinyFish browser create returned no session";
         return { kind: "stop" };
       }
       return { kind: "ready", session: { sessionId, cdpUrl } };
     } catch {
       this.options.log.warn("TinyFish browser create failed status=network");
+      this.lastFailure = "TinyFish browser create hit a network error or timeout";
       return { kind: "stop" };
     }
   }

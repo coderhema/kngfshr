@@ -51,6 +51,8 @@ export interface SteelPage {
   check(id: string): Promise<void>;
   /** Click the first control whose visible name matches and is not a login or signup. */
   click(pattern: RegExp): Promise<boolean>;
+  /** src of an iframe holding a known applicant form, or "". */
+  embeddedFormUrl?(): Promise<string>;
   screenshot(): Promise<Uint8Array>;
   wait(ms: number): Promise<void>;
 }
@@ -100,9 +102,11 @@ export interface FillResult {
 }
 
 const SUBMIT = /^(apply|apply now|submit|submit application|send|send application)$/i;
-const OPEN_FORM = /\bapply\b/i;
+/** "Apply", "Apply for this job", "I'm interested", and the same in French, German, Spanish, Portuguese, Dutch, Italian. */
+export const OPEN_FORM =
+  /\b(?:apply|postuler|je postule|candidater|bewerben|jetzt bewerben|candidatar(?:-se|se)?|candidatura|postular(?:me|se)?|postula(?:ci[oó]n)?|aplicar|solliciteer|solliciteren|candidati|candidatati|i'?m interested|start (?:your |my )?application|begin (?:your )?application|submit (?:your |my )?(?:cv|resume|r[eé]sum[eé]))\b/i;
 const APPLY_NOW = /^apply now$/i;
-const APPLY_MANUAL = /\b(?:apply manually|autofill with resume)\b/i;
+const APPLY_MANUAL = /\b(?:apply manually|autofill with resume|apply without (?:an )?account|continue as guest|apply as guest)\b/i;
 const COOKIE = /^(accept all|accept all cookies|accept cookies|allow all|allow all cookies|i agree|got it)$/i;
 
 /** Read the "Use only these details" lines from an application goal. */
@@ -200,6 +204,19 @@ export async function fillConfirmedApplication(page: SteelPage, input: FillInput
       fields = await page.fields();
     }
   }
+  if (!formFields(fields) && page.embeddedFormUrl) {
+    // Career pages often embed the ATS form in an iframe; open it directly so its fields are readable.
+    const embedded = await page.embeddedFormUrl().catch(() => "");
+    if (embedded && embedded !== page.url()) {
+      await page.goto(embedded);
+      await page.click(COOKIE);
+      fields = await page.fields();
+      if (!formFields(fields) && (await page.click(OPEN_FORM))) {
+        await page.wait(300);
+        fields = await page.fields();
+      }
+    }
+  }
   fields = await page.fields();
   if (!formFields(fields) && (await captchaStillBlocking(page, input, "wall"))) {
     return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
@@ -210,6 +227,12 @@ export async function fillConfirmedApplication(page: SteelPage, input: FillInput
   if (!formFields(fields)) {
     const ats = boardSignIn(await page.text(), page.url());
     if (ats) return halted(page, "sign_in", ats === "account" ? "The site asked to create an account." : "The site asked for a login.", ats, []);
+    // Slow single-page apps render the button late: one more look before giving up.
+    await page.wait(2_000);
+    if (await page.click(OPEN_FORM)) await page.wait(1_000);
+    fields = await page.fields();
+  }
+  if (!formFields(fields)) {
     return halted(page, "click_apply", "I could not find an Apply button, so nothing was submitted.", null, []);
   }
 
@@ -515,7 +538,11 @@ function applicationReached(fields: readonly PageField[]): boolean {
   });
 }
 
+/** Honeypots ("Please leave this field blank") and captcha token boxes must stay empty. */
+const TRAP_FIELD = /\bleave (?:this )?(?:field )?(?:blank|empty)\b|\brecaptcha\b|\bh-?captcha\b|\bhoneypot\b|\bcf-turnstile\b/i;
+
 function isSearchField(field: PageField): boolean {
+  if (TRAP_FIELD.test(field.label) || TRAP_FIELD.test(field.name ?? "")) return true;
   if (field.kind !== "text") return false;
   const label = field.label.trim().toLowerCase();
   const name = (field.name ?? "").trim().toLowerCase();

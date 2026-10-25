@@ -24,6 +24,7 @@ import { NEW_PROFILE_COLUMNS, fieldSpec, PROFILE_FIELDS, isSecretLabel, type Pro
 import { FORM_FIELD_KEYS, type FormFieldKey, type NeededField } from "./jobs/form.js";
 import { parseStoredDraft, type SearchDraft } from "./jobs/search-draft.js";
 import { atsOf, scrub, type EventInput } from "./report/events.js";
+import { WALL_SUMMARY } from "./jobs/apply-wall.js";
 import { addBucket, emptyCounts, hashUser, recentDays, utcDay, type TrafficHit, type TrafficSnapshot } from "./stats/traffic.js";
 import type {
   ApplicationRecord,
@@ -674,6 +675,17 @@ export class Store {
   }
 
   /** Raw, anonymized rows for the admin report. */
+  /** Boards where a recent fill hit a captcha or login wall, keyed like wallKey(url). */
+  walledApplyUrls(since: number): string[] {
+    const rows = this.db
+      .prepare(
+        `SELECT l.url AS url, a.summary AS summary FROM applications a JOIN listings l ON l.id = a.listing_id
+         WHERE a.status = 'failed' AND a.updated_at >= ? ORDER BY a.updated_at DESC LIMIT 500`,
+      )
+      .all(since) as Array<{ url: string; summary: string | null }>;
+    return rows.filter((row) => WALL_SUMMARY.test(row.summary ?? "")).map((row) => row.url);
+  }
+
   reportRows(since: number): ReportRows {
     const salt = this.trafficSalt();
     const hash = (jid: string) => hashUser(jid, salt).slice(0, 16);
