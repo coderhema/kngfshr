@@ -37,6 +37,8 @@ export function linkedInSearchUrl(input: {
   companyId?: string;
   /** Posted-within window in seconds (`f_TPR=r86400` is the last 24 hours). Defaults to 30 days. */
   pastSeconds?: number;
+  /** LinkedIn's own remote filter (`f_WT=2`). */
+  remote?: boolean;
 }): string {
   const past = input.pastSeconds && input.pastSeconds > 0 ? Math.min(Math.round(input.pastSeconds), LINKEDIN_PAST_MONTH_SECONDS) : LINKEDIN_PAST_MONTH_SECONDS;
   const params = new URLSearchParams({
@@ -50,6 +52,7 @@ export function linkedInSearchUrl(input: {
   const place = input.location.trim();
   if (place) params.set("location", place);
   if (input.internship) params.set("f_E", "1");
+  if (input.remote) params.set("f_WT", "2");
   void input.now;
   return `${GUEST_SEARCH}?${params.toString()}`;
 }
@@ -77,8 +80,9 @@ export function parseLinkedInGuestHtml(html: string, now: number): LinkedInCard[
   return cards;
 }
 
-function linkedInHits(cards: readonly LinkedInCard[]): SearchHit[] {
-  return cards.map((card) => ({
+/** With `remote`, LinkedIn filtered to remote roles, so every card is remote even when it shows the employer's city. */
+function linkedInHits(cards: readonly LinkedInCard[], remote = false): SearchHit[] {
+  return cards.map((card) => ({ ...card, remote: card.remote || remote })).map((card) => ({
     title: card.title,
     siteName: card.company,
     url: card.url,
@@ -101,7 +105,7 @@ export class LinkedInGuest {
     } = {},
   ) {}
 
-  async search(input: { keywords: string; location: string; now: number; internship?: boolean; pastSeconds?: number }): Promise<SearchHit[]> {
+  async search(input: { keywords: string; location: string; now: number; internship?: boolean; pastSeconds?: number; remote?: boolean }): Promise<SearchHit[]> {
     const keywords = input.keywords.trim();
     if (!keywords) return [];
     const url = linkedInSearchUrl(input);
@@ -117,7 +121,7 @@ export class LinkedInGuest {
       });
       if (!response.ok) return [];
       const html = await response.text();
-      const hits = linkedInHits(parseLinkedInGuestHtml(html, input.now));
+      const hits = linkedInHits(parseLinkedInGuestHtml(html, input.now), input.remote === true);
       this.cache.set(url, { at: this.options.now?.() ?? Date.now(), hits });
       return hits;
     } catch {

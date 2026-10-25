@@ -1,3 +1,4 @@
+import type { SteelSessionApi } from "../jobs/fill-sessions.js";
 import Steel, { APIError } from "steel-sdk";
 
 type SessionCreateParams = Steel.SessionCreateParams;
@@ -490,6 +491,25 @@ export function redactSteelBody(value: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 360);
+}
+
+/** Steel sessions for the form filler when TinyFish cannot open a browser. Paid options fall back to plain. */
+export function steelFillApi(apiKey: string, options: { paid?: boolean; gateway?: SteelGateway } = {}): SteelSessionApi {
+  const gateway = options.gateway ?? officialSteel(apiKey);
+  const paid = options.paid ?? steelPaidFromEnv();
+  return {
+    async create(timeoutMs) {
+      const timeout = Math.max(timeoutMs, steelSessionTimeoutFromEnv());
+      try {
+        return await gateway.create(steelSessionBody(timeout, paid));
+      } catch (error) {
+        if (!paid || !paidOptionRejected(error)) throw error;
+        return gateway.create(steelSessionBody(timeout, false));
+      }
+    },
+    release: (sessionId) => gateway.release(sessionId),
+    connectUrl: (sessionId) => steelConnectUrl(sessionId, apiKey),
+  };
 }
 
 function officialSteel(apiKey: string): SteelGateway {

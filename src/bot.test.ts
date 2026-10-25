@@ -1680,7 +1680,9 @@ describe("KngfshrBot", () => {
     expect(status[0]?.text).toContain("don't have any applications");
     const french = await quiet.bot.handle(message({ id: "d5", text: "je cherche un stage" }), BOT);
     expect(french[0]?.text.toLowerCase()).toContain("lagos");
-    expect(french.map((reply) => reply.text).join("\n")).not.toContain("http");
+    // No nurse internship is open, so the nearest real roles come back, labelled as not internships.
+    expect(french[0]?.text).toContain("Closest real matches");
+    expect(french[0]?.text).toContain("(not internships)");
 
     const hello = await bot.handle(message({ id: "d6", text: "Hello" }), BOT);
     expect(hello[0]?.text).toContain("Hey");

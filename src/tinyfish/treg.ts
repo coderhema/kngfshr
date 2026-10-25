@@ -8,6 +8,8 @@ import type { SearchHit } from "../types.js";
 export const TREG_BASE = "https://treg.to/call";
 export const TREG_MAX_COST_USD = "0.02";
 const TREG_TIMEOUT_MS = 30_000;
+/** A refused token or an empty balance is skipped this long instead of failing every search. */
+export const TREG_COOLDOWN_MS = 30 * 60_000;
 
 export interface TregPage {
   url: string;
@@ -17,6 +19,8 @@ export interface TregPage {
 
 export class TregClient {
   private readonly fetchImpl: typeof fetch;
+  private offUntil = 0;
+  private offReason = "";
 
   constructor(
     private readonly options: { token: string; fetchImpl?: typeof fetch; timeoutMs?: number; maxCostUsd?: string },
@@ -63,6 +67,7 @@ export class TregClient {
   }
 
   private async call(endpoint: string, payload: Record<string, unknown>): Promise<unknown> {
+    if (Date.now() < this.offUntil) throw new Error(`treg ${endpoint} skipped: ${this.offReason}`);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.options.timeoutMs ?? TREG_TIMEOUT_MS);
     timer.unref?.();
@@ -79,7 +84,14 @@ export class TregClient {
         signal: controller.signal,
       });
       const text = await response.text();
-      if (!response.ok) throw new Error(`treg ${endpoint} ${response.status}: ${redactSecret(text, this.options.token).slice(0, 200)}`);
+      if (!response.ok) {
+        const reason = tregErrorText(response.status, redactSecret(text, this.options.token));
+        if (response.status === 401 || response.status === 402 || response.status === 403) {
+          this.offUntil = Date.now() + TREG_COOLDOWN_MS;
+          this.offReason = reason;
+        }
+        throw new Error(`treg ${endpoint} ${reason}`);
+      }
       return JSON.parse(text) as unknown;
     } finally {
       clearTimeout(timer);
@@ -102,4 +114,34 @@ function siteName(url: string): string {
 
 function redactSecret(text: string, secret: string): string {
   return secret ? text.split(secret).join("[redacted]") : text;
+}
+
+/**
+ * The error code and message first, so a short report line still says why ("402 insufficient_balance: …").
+ * treg puts them in `detail` (a string or an object), `error`, `code`, or `message`.
+ */
+export function tregErrorText(status: number, body: string): string {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    parsed = null;
+  }
+  const pick = (value: unknown, key: string): string => {
+    if (!value || typeof value !== "object") return "";
+    const found = (value as Record<string, unknown>)[key];
+    return typeof found === "string" ? found.trim() : "";
+  };
+  const detail = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>).detail : undefined;
+  const code = pick(detail, "error") || pick(detail, "code") || pick(parsed, "error") || pick(parsed, "code");
+  const message =
+    (typeof detail === "string" ? detail.trim() : "") || pick(detail, "message") || pick(parsed, "message") || (parsed ? "" : body.trim());
+  const hint =
+    code === "insufficient_balance" || /insufficient.balance/i.test(message)
+      ? " (top up treg)"
+      : status === 401 || /not authenticated|invalid.*token|token.*invalid/i.test(message)
+        ? " (check TREG_TOKEN)"
+        : "";
+  const head = code ? `${status} ${code}` : String(status);
+  return `${head}${hint}${message ? `: ${message}` : ""}`.slice(0, 200);
 }

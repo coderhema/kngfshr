@@ -3,6 +3,7 @@ import { chromium, type Page } from "playwright-core";
 import { assertNever } from "../assert-never.js";
 import type { ApplyFiller, CvFile } from "../jobs/apply-browsers.js";
 import { adaptPlaywrightPage, firstPage, uploadFile, type CdpBrowser, type UploadFile } from "../jobs/browser-page.js";
+import type { FillSessionSource } from "../jobs/fill-sessions.js";
 import { employerUrlFromPages } from "../jobs/linkedin-apply.js";
 import { isImage } from "../jobs/proof.js";
 import { stepFailureText } from "../jobs/apply.js";
@@ -22,7 +23,12 @@ const READ_TIMEOUT_MS = 60_000;
 export interface TinyFishBrowserSession {
   sessionId: string;
   cdpUrl: string;
+  /** Set on a fallback session (Steel, local Chrome): attach through it instead of the TinyFish cdp_url. */
+  connect?: () => Promise<CdpBrowser>;
 }
+
+/** After TinyFish says it is out of credits or rejects the key, skip it for this long. */
+export const TINYFISH_COOLDOWN_MS = 30 * 60_000;
 
 interface RunState {
   status: RunSnapshot["status"];
@@ -56,6 +62,10 @@ export class TinyFishBrowser implements ApplyFiller {
   private readonly aborted = new Set<string>();
   private readonly slots: SlotGate;
   private lastFailure = "";
+  /** TinyFish refused for credits or key: until this time, go straight to the fallbacks. */
+  private tinyfishOffUntil = 0;
+  private tinyfishOffReason = "";
+  private readonly foreign = new Map<string, FillSessionSource>();
 
   constructor(
     private readonly options: {
@@ -69,6 +79,9 @@ export class TinyFishBrowser implements ApplyFiller {
       openPage?: (browser: CdpBrowser, file: UploadFile | null) => SteelPage;
       captchaWaitMs?: number;
       sessionLimit?: number;
+      /** Tried in order when TinyFish cannot open a browser for a form fill (credits, 4xx/5xx, timeout). */
+      fallbacks?: readonly FillSessionSource[];
+      now?: () => number;
     },
   ) {
     this.slots = new SlotGate(options.sessionLimit ?? BROWSER_SESSION_LIMIT);
@@ -95,22 +108,18 @@ export class TinyFishBrowser implements ApplyFiller {
       : null;
   }
 
+  /** True while TinyFish is skipped after a credits or key refusal. */
+  tinyfishCoolingDown(): boolean {
+    return this.now() < this.tinyfishOffUntil;
+  }
+
   async startApplication(input: {
     task: string;
     startUrl: string;
     cv?: CvFile | null;
     countryCode?: string | null;
   }): Promise<{ taskId: string } | null> {
-    this.lastFailure = "";
-    if (!this.options.apiKey.trim()) {
-      this.lastFailure = "TinyFish API key is empty";
-      return null;
-    }
-    const session = await this.createSession({
-      url: input.startUrl,
-      timeoutMs: this.options.timeoutMs,
-      countryCode: input.countryCode ?? null,
-    });
+    const session = await this.openFillSession(input);
     if (!session) return null;
     this.runs.set(session.sessionId, { status: "RUNNING", image: null });
     const job = this.drive(session, input).finally(() => {
@@ -186,12 +195,12 @@ export class TinyFishBrowser implements ApplyFiller {
   }
 
   async readPage(url: string): Promise<string | null> {
-    if (!this.options.apiKey.trim()) return null;
+    if (!this.options.apiKey.trim() || this.tinyfishCoolingDown()) return null;
     const session = await this.createSession({ url, timeoutMs: READ_TIMEOUT_MS, countryCode: null });
     if (!session) return null;
     let browser: CdpBrowser | null = null;
     try {
-      browser = await this.attach(session.cdpUrl);
+      browser = await this.attach(session);
       const page = firstPage(browser);
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
       return await page.content();
@@ -208,12 +217,12 @@ export class TinyFishBrowser implements ApplyFiller {
    * Open a public LinkedIn job and click Apply. The employer URL is the new tab or the page the click navigates to.
    */
   async captureApplyUrl(url: string): Promise<string | null> {
-    if (!this.options.apiKey.trim()) return null;
+    if (!this.options.apiKey.trim() || this.tinyfishCoolingDown()) return null;
     const session = await this.createSession({ url, timeoutMs: READ_TIMEOUT_MS, countryCode: null });
     if (!session) return null;
     let browser: CdpBrowser | null = null;
     try {
-      browser = await this.attach(session.cdpUrl);
+      browser = await this.attach(session);
       const page = firstPage(browser);
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
       const found = new Set<string>([page.url()]);
@@ -250,7 +259,7 @@ export class TinyFishBrowser implements ApplyFiller {
         this.runs.set(session.sessionId, { status: "CANCELLED", image: null });
         return;
       }
-      browser = await this.attach(session.cdpUrl);
+      browser = await this.attach(session);
       const page = this.options.openPage ? this.options.openPage(browser, file) : adaptPlaywrightPage(browser, file, this.options.log);
       const held: HeldFill = {
         browser,
@@ -363,6 +372,32 @@ export class TinyFishBrowser implements ApplyFiller {
     await this.release(sessionId);
   }
 
+  /** TinyFish first, unless it is cooling down; then each fallback in order. Reasons are kept for the log. */
+  private async openFillSession(input: { startUrl: string; countryCode?: string | null }): Promise<TinyFishBrowserSession | null> {
+    const reasons: string[] = [];
+    this.lastFailure = "";
+    if (!this.options.apiKey.trim()) {
+      reasons.push("TinyFish API key is empty");
+    } else if (this.tinyfishCoolingDown()) {
+      reasons.push(`${this.tinyfishOffReason} (skipped for ${Math.ceil((this.tinyfishOffUntil - this.now()) / 60_000)} more min)`);
+    } else {
+      const session = await this.createSession({ url: input.startUrl, timeoutMs: this.options.timeoutMs, countryCode: input.countryCode ?? null });
+      if (session) return session;
+      reasons.push(this.lastFailure || "TinyFish browser create failed");
+    }
+    for (const source of this.options.fallbacks ?? []) {
+      const opened = await source.open({ url: input.startUrl, timeoutMs: this.options.timeoutMs }).catch(() => null);
+      if (opened) {
+        this.foreign.set(opened.sessionId, source);
+        this.options.log.info(`Form fill fell back to ${source.name} (${reasons.join("; ").slice(0, 160)}).`);
+        return { sessionId: opened.sessionId, cdpUrl: "", connect: opened.connect };
+      }
+      reasons.push(`${source.name}: ${source.failure() || "no session"}`);
+    }
+    this.lastFailure = reasons.join("; ");
+    return null;
+  }
+
   private async createSession(input: { url: string; timeoutMs: number; countryCode: string | null }): Promise<TinyFishBrowserSession | null> {
     for (let attempt = 0; attempt < CREATE_ATTEMPTS; attempt += 1) {
       await this.slots.acquire();
@@ -411,7 +446,14 @@ export class TinyFishBrowser implements ApplyFiller {
       }
       if (!response.ok) {
         this.options.log.warn(`TinyFish browser create failed status=${response.status}`);
-        this.lastFailure = `TinyFish browser create refused (HTTP ${response.status}${response.status === 401 || response.status === 403 ? ", key rejected" : response.status === 402 ? ", out of credits" : ""})`;
+        const text = await response.text().catch(() => "");
+        const credits = response.status === 402 || /INSUFFICIENT_CREDITS|insufficient credits|out of credits/i.test(text);
+        const keyRejected = response.status === 401 || response.status === 403;
+        this.lastFailure = `TinyFish browser create refused (HTTP ${response.status}${keyRejected && !credits ? ", key rejected" : credits ? ", out of credits" : ""})`;
+        if (credits || keyRejected) {
+          this.tinyfishOffUntil = this.now() + TINYFISH_COOLDOWN_MS;
+          this.tinyfishOffReason = credits ? "TinyFish is out of credits" : "TinyFish rejected the API key";
+        }
         return { kind: "stop" };
       }
       const record = asRecord((await response.json()) as unknown);
@@ -432,6 +474,12 @@ export class TinyFishBrowser implements ApplyFiller {
 
   private async release(sessionId: string): Promise<void> {
     if (!sessionId) return;
+    const source = this.foreign.get(sessionId);
+    if (source) {
+      this.foreign.delete(sessionId);
+      await source.release(sessionId);
+      return;
+    }
     this.slots.finish(sessionId);
     await this.deleteSession(sessionId);
   }
@@ -460,10 +508,16 @@ export class TinyFishBrowser implements ApplyFiller {
     this.options.log.warn("TinyFish browser delete was not confirmed. The inactivity timeout ends it.");
   }
 
-  private async attach(cdpUrl: string): Promise<CdpBrowser> {
+  private async attach(session: TinyFishBrowserSession): Promise<CdpBrowser> {
+    if (session.connect) return session.connect();
+    const cdpUrl = session.cdpUrl;
     const browser = this.options.connect ? await this.options.connect(cdpUrl) : await chromium.connectOverCDP(cdpUrl);
     await this.sleep(CONNECT_SETTLE_MS);
     return browser;
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
   }
 
   private fetch(url: string, init: RequestInit): Promise<Response> {

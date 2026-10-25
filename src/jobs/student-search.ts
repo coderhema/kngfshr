@@ -11,7 +11,7 @@ import type { RateLimiter } from "../rate-limit.js";
 import type { Store } from "../store.js";
 import type { TinyFish } from "../tinyfish/client.js";
 import { silentLogger, type Logger, type Profile, type SavedSearch } from "../types.js";
-import { mergeSearchQuery } from "./constraints.js";
+import { mergeSearchQuery, specificRolePhrase } from "./constraints.js";
 import { findRankedListings } from "./find.js";
 import { linkedOpenings } from "./open-link.js";
 import { newestFirst, splitByPosted } from "./posted-window.js";
@@ -135,6 +135,18 @@ async function finish(
       broadened = wider;
     }
   }
+  let closest: ClosestTry | null = null;
+  if (found.ranked.length === 0) {
+    for (const option of closestQueries(query)) {
+      const retry = await find(option.query);
+      const near = closestHits(retry.ranked, query.role);
+      if (near.length === 0) continue;
+      log.info("Student search showed the closest real matches past an empty exact match");
+      found = { ...retry, ranked: near };
+      closest = option;
+      break;
+    }
+  }
   if (found.ranked.length === 0) {
     const options = found.miss ? missOptions(query) : [];
     store.saveSearchDraft(userJid, { ...remembered, offer: options[0]?.id ?? null, offers: options.map((option) => option.id) }, now);
@@ -186,9 +198,11 @@ async function finish(
       snippet: quarantineData(scrubSecrets([hit.listing.snippet, hit.reasons.join(" · ")].filter(Boolean).join(" — "), secrets)),
     })),
   });
-  noteSearch("results", broadened ? "broadened" : "exact", search.listings.length);
+  noteSearch("results", closest ? "closest" : broadened ? "broadened" : "exact", search.listings.length);
   const pages = formatListingMessages(search.listings);
-  const echo = broadened
+  const echo = closest
+    ? `${filterEcho(closest.query)}\n${closest.note}`
+    : broadened
     ? `${filterEcho(broadened)}\nNothing open matched ${filterEcho(query).replace(/^Looking for: /, "")} exactly, so I widened it.`
     : filterEcho(found.asked);
   const notes = [dated.note, found.widened ? COUNTRY_WIDENED : "", found.partial ? STILL_CHECKING_SOURCES : ""].filter(Boolean).join("\n");
@@ -274,4 +288,45 @@ export function takeProfileTip(store: Store, userJid: string, now: number): bool
 
 function sawProfileTip(store: Store, userJid: string): boolean {
   return store.recentChat(userJid, 40).some((turn) => turn.role === "assistant" && turn.content.includes(RANKING_HINT));
+}
+
+export interface ClosestTry {
+  query: OpportunityQuery;
+  /** Said above the list, so the student knows these are not what they asked for. */
+  note: string;
+}
+
+/**
+ * After the exact search and broaden() both come back empty: the nearest real roles, clearly labelled.
+ * An internship becomes entry-level and junior roles of the same kind. A city miss keeps its "Want remote?" offer.
+ * Role and company stay, because a list of unrelated jobs helps nobody.
+ */
+export function closestQueries(query: OpportunityQuery): ClosestTry[] {
+  const role = query.role.trim();
+  if (query.programme || query.company.trim() || !specificRolePhrase(role)) return [];
+  const place = query.location.trim();
+  const where = query.remoteOnly ? " remote" : place && !/^remote$/i.test(place) ? ` in ${place}` : "";
+  const out: ClosestTry[] = [];
+  if (query.type === "internship" || query.stage === "internship") {
+    out.push({
+      query: { ...query, type: null, stage: null, level: null, pay: null, posted: null },
+      note: `No open ${role} internships${where} right now. Closest real matches: entry-level and junior ${role} roles (not internships), so check the level and requirements before you apply.`,
+    });
+  }
+  return out;
+}
+
+const SENIOR_TITLE = /\b(senior|sr\.?|staff|principal|lead|head|director|manager|vp|chief|architect|expert)\b/i;
+const JUNIOR_TITLE = /\b(junior|jr\.?|entry[- ]level|graduate|new grad|associate|intern(?:ship)?|trainee|apprentice|early career)\b/i;
+
+/** Senior titles are not a near match for a student; junior and entry-level titles go first. */
+export function closestHits(hits: readonly RankedHit[], role: string): RankedHit[] {
+  const asked = role.toLowerCase();
+  const kept = hits.filter((hit) => {
+    const match = hit.listing.title.match(SENIOR_TITLE);
+    return !match || asked.includes(match[1]?.toLowerCase() ?? "");
+  });
+  const junior = kept.filter((hit) => JUNIOR_TITLE.test(hit.listing.title));
+  const rest = kept.filter((hit) => !JUNIOR_TITLE.test(hit.listing.title));
+  return [...junior, ...rest];
 }

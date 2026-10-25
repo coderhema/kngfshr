@@ -62,7 +62,7 @@ export function parseSearchText(input: string): ParsedSearch {
 export function searchFromSlots(slots: Slots): ParsedSearch {
   const remoteOnly = slots.workplace === "remote";
   return {
-    role: slots.role,
+    role: cleanRole(slots.role),
     location: slots.location || (remoteOnly ? "remote" : ""),
     type: stageType(slots.stage),
     country: remoteOnly && !slots.location ? null : slots.country,
@@ -111,7 +111,7 @@ export function mergeSearchQuery(
 ): OpportunityQuery {
   const location = command.locationWaived ? "" : command.location || saved?.location || "";
   return {
-    role: command.roleWaived ? "" : command.role,
+    role: command.roleWaived ? "" : cleanRole(command.role),
     location,
     type: command.opportunityType ?? saved?.type ?? null,
     country: command.locationWaived ? null : (command.country ?? (saved?.country || null)),
@@ -129,7 +129,7 @@ export function mergeSearchQuery(
 }
 
 export function specificRolePhrase(role: string): string {
-  return tokensOf(normalizeRole(role))
+  return tokensOf(normalizeRole(cleanRole(role)))
     .filter((token) => !GENERIC.has(token) && !FILLER.has(token))
     .join(" ");
 }
@@ -142,15 +142,47 @@ export function roleAlternatives(role: string): string[] {
 
 export function rolePhrases(role: string): string[] {
   const phrases: string[] = [];
+  const add = (item: string) => {
+    if (!phrases.includes(item)) phrases.push(item);
+  };
   for (const part of roleAlternatives(role)) {
     const phrase = specificRolePhrase(part);
     if (!phrase) continue;
     const mapped = ROLE_SYNONYMS[phrase];
-    for (const item of mapped ?? [phrase]) {
-      if (!phrases.includes(item)) phrases.push(item);
-    }
+    for (const item of mapped ?? [phrase]) add(item);
+    if (!mapped) for (const item of builderVariants(phrase)) add(item);
   }
   return phrases;
+}
+
+const BUILDER_NOUN = /^(.+?)\s+(?:developer|engineer|engineering|programmer|dev)$/;
+
+/**
+ * "frontend developer" also means "Frontend Engineer", "Frontend Software Engineering Intern" and "React Developer":
+ * the same discipline with a different job noun, or the discipline's own synonyms.
+ */
+function builderVariants(phrase: string): string[] {
+  const head = BUILDER_NOUN.exec(phrase)?.[1]?.trim() ?? "";
+  if (!head) return [];
+  const heads = [head, ...(ROLE_SYNONYMS[head] ?? [])];
+  const out: string[] = [];
+  for (const item of heads) {
+    for (const noun of ["developer", "engineer", "engineering", "programmer", "software engineer", "software engineering", "software developer", "web developer"]) {
+      out.push(`${item} ${noun}`);
+    }
+  }
+  // A discipline with its own synonyms (frontend, backend) is specific enough on its own.
+  if (ROLE_SYNONYMS[head]) out.push(...(ROLE_SYNONYMS[head] ?? []));
+  return out;
+}
+
+/** "data analyst full" from "full internship" or "full-time": employment words, not part of the role. */
+export function cleanRole(role: string): string {
+  return role
+    .replace(/\b(?:full|part)[-\s]?time\b/gi, " ")
+    .replace(/\bfull\b(?![-\s]?stack)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** 3 exact title, 2 title contains the role, 1 description only, 0 no match. */

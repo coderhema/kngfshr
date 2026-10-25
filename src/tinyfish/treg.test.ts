@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { TinyFishClient } from "./client.js";
-import { TregClient } from "./treg.js";
+import { TregClient, tregErrorText } from "./treg.js";
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -70,5 +70,21 @@ describe("treg fallback for TinyFish Search and Fetch", () => {
     });
     await expect(treg.search("x")).rejects.toThrow(/\[redacted\]/);
     await expect(treg.search("x")).rejects.not.toThrow(/s3cret-token/);
+  });
+
+  it("puts treg's error code first so a short report line still says why", () => {
+    expect(tregErrorText(402, JSON.stringify({ detail: { error: "insufficient_balance", message: "Balance too low", balance_micro: 0 } }))).toBe(
+      "402 insufficient_balance (top up treg): Balance too low",
+    );
+    expect(tregErrorText(401, JSON.stringify({ detail: "not authenticated" }))).toBe("401 (check TREG_TOKEN): not authenticated");
+    expect(tregErrorText(503, "upstream down")).toBe("503: upstream down");
+  });
+
+  it("skips treg for a while after it refuses the balance", async () => {
+    const fetchImpl = vi.fn(async () => json({ detail: { error: "insufficient_balance" } }, 402));
+    const treg = new TregClient({ token: "tok-123456", fetchImpl: fetchImpl as unknown as typeof fetch });
+    await expect(treg.search("x")).rejects.toThrow(/402 insufficient_balance/);
+    await expect(treg.extract("https://example.com")).rejects.toThrow(/skipped: 402 insufficient_balance/);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

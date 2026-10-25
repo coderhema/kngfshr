@@ -4,7 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { CdpBrowser, UploadFile } from "../jobs/browser-page.js";
 import type { SteelPage } from "../steel/fill.js";
 import { silentLogger } from "../types.js";
-import { TinyFishBrowser, timeoutSeconds } from "./browser.js";
+import { SteelFillSessions } from "../jobs/fill-sessions.js";
+import { TINYFISH_COOLDOWN_MS, TinyFishBrowser, timeoutSeconds } from "./browser.js";
 import { backoffMs, retryAfterMs, SlotGate } from "./gate.js";
 
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x00, 0x00, 0xd9]);
@@ -135,6 +136,87 @@ describe("TinyFishBrowser", () => {
     expect(await keyless.startApplication({ task: TASK, startUrl: "https://jobs.example" })).toBeNull();
     expect(keyless.startFailure()).toBe("TinyFish API key is empty");
     expect(broke.calls).toHaveLength(1);
+  });
+
+  it("falls back to Steel when TinyFish is out of credits, skips TinyFish for 30 minutes, and holds the fill for a good", async () => {
+    let now = 1_000;
+    const { calls, fetchImpl } = recorder(() =>
+      new Response(JSON.stringify({ error: { code: "INSUFFICIENT_CREDITS", message: "Run not started" } }), { status: 403 }),
+    );
+    const steelOps: string[] = [];
+    const steel = new SteelFillSessions({
+      log: silentLogger,
+      api: {
+        async create() {
+          steelOps.push("create");
+          return { id: `st-${steelOps.length}` };
+        },
+        async release(id) {
+          steelOps.push(`release ${id}`);
+        },
+        connectUrl: (id) => `wss://connect.steel.dev?sessionId=${id}`,
+      },
+      connect: async (url) => {
+        steelOps.push(`connect ${url}`);
+        return emptyBrowser();
+      },
+    });
+    const page = confirmationPage();
+    const browser = new TinyFishBrowser({
+      apiKey: "tf_test",
+      log: silentLogger,
+      timeoutMs: 60_000,
+      captchaWaitMs: 0,
+      fetchImpl,
+      sleep: async () => {},
+      now: () => now,
+      fallbacks: [steel],
+      openPage: () => page,
+    });
+    const started = await browser.startApplication({
+      task: TASK,
+      startUrl: "https://jobs.ashbyhq.com/andela/1/application",
+      cv: { bytes: new Uint8Array([1, 2]), fileName: "Ada.pdf", mime: "application/pdf" },
+    });
+    expect(started).toEqual({ taskId: "steel:st-1" });
+    await browser.settle();
+    expect(browser.tinyfishCoolingDown()).toBe(true);
+    const held = await browser.applicationRun("steel:st-1");
+    expect(held?.result).toMatchObject({ submitted: false, ready: true, step: "confirm" });
+    expect(steelOps).toEqual(["create", "connect wss://connect.steel.dev?sessionId=st-1"]);
+    const submitted = await browser.submitFilled("steel:st-1");
+    expect(submitted?.result).toMatchObject({ submitted: true });
+    expect(steelOps.at(-1)).toBe("release st-1");
+    expect(calls.filter((call) => call.method === "DELETE")).toEqual([]);
+
+    // Inside the cooldown TinyFish is not called again; after it, TinyFish is tried first again.
+    await browser.startApplication({ task: TASK, startUrl: "https://jobs.example/2" });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+    expect(await browser.readPage("https://jobs.example/slow")).toBeNull();
+    expect(calls).toHaveLength(1);
+    now += TINYFISH_COOLDOWN_MS + 1;
+    await browser.startApplication({ task: TASK, startUrl: "https://jobs.example/3" });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
+    await browser.settle();
+  });
+
+  it("names every browser that failed when no fallback opens one", async () => {
+    const { fetchImpl } = recorder(() => new Response("credits", { status: 402 }));
+    const steel = new SteelFillSessions({
+      log: silentLogger,
+      api: {
+        async create() {
+          throw Object.assign(new Error("limit"), { status: 429 });
+        },
+        async release() {},
+        connectUrl: () => "",
+      },
+    });
+    const browser = new TinyFishBrowser({ apiKey: "tf_test", log: silentLogger, timeoutMs: 60_000, fetchImpl, sleep: async () => {}, fallbacks: [steel] });
+    expect(await browser.startApplication({ task: TASK, startUrl: "https://jobs.example" })).toBeNull();
+    expect(browser.startFailure()).toBe("TinyFish browser create refused (HTTP 402, out of credits); steel: Steel session create failed (HTTP 429)");
+    expect(await browser.startApplication({ task: TASK, startUrl: "https://jobs.example" })).toBeNull();
+    expect(browser.startFailure()).toMatch(/^TinyFish is out of credits \(skipped for 30 more min\); steel:/);
   });
 
   it("keeps at most five sessions open and starts the sixth after one is deleted", async () => {

@@ -14,7 +14,8 @@ import QRCode from "qrcode";
 
 import { assertNever } from "./assert-never.js";
 import { KngfshrBot } from "./bot.js";
-import { SteelClient } from "./steel/client.js";
+import { SteelClient, steelFillApi } from "./steel/client.js";
+import { LocalChromeSessions, SteelFillSessions, type FillSessionSource } from "./jobs/fill-sessions.js";
 import { TinyFishBrowser } from "./tinyfish/browser.js";
 import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { HttpChatClient } from "./chat/client.js";
@@ -184,8 +185,15 @@ async function main(): Promise<void> {
   const outreachRepo = OutreachRepo.open(join(config.dataDir, "outreach.sqlite"));
   outreachGate.repo = outreachRepo;
   const sessionMs = config.applySessionMinutes * 60_000;
+  // Form fill: TinyFish browser first; Steel, then local Chrome (only when LOCAL_CHROME_PATH is set) when it can't open one.
+  const fillFallbacks: FillSessionSource[] = [];
+  if (config.steelApiKey) fillFallbacks.push(new SteelFillSessions({ api: steelFillApi(config.steelApiKey), log }));
+  const localChrome = (process.env.LOCAL_CHROME_PATH ?? "").trim();
+  if (localChrome) fillFallbacks.push(new LocalChromeSessions({ executablePath: localChrome, log }));
   const browser = new ApplyBrowsers(
-    config.tinyFishApiKey ? new TinyFishBrowser({ apiKey: config.tinyFishApiKey, log, timeoutMs: sessionMs }) : null,
+    config.tinyFishApiKey || fillFallbacks.length > 0
+      ? new TinyFishBrowser({ apiKey: config.tinyFishApiKey, log, timeoutMs: sessionMs, fallbacks: fillFallbacks })
+      : null,
     config.steelApiKey ? new SteelClient({ apiKey: config.steelApiKey, log, timeoutMs: sessionMs }) : null,
   );
   const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);
