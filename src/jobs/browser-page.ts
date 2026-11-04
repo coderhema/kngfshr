@@ -35,7 +35,11 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
     },
     url: () => page.url(),
     async text() {
-      return page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+      const body = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+      // DataDome (SmartRecruiters) draws its bot check inside a captcha-delivery iframe; the body alone looks empty.
+      const checks = page.frames().filter((frame) => /captcha-delivery\.com|\/captcha\//i.test(frame.url()));
+      const framed = await Promise.all(checks.slice(0, 2).map((frame) => frame.locator("body").innerText({ timeout: 3_000 }).catch(() => "")));
+      return [body, ...framed].filter(Boolean).join("\n");
     },
     async fields() {
       const read = await readFields(page);
@@ -48,7 +52,8 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
       const role = await locator.getAttribute("role").catch(() => null);
       const popup = await locator.getAttribute("aria-haspopup").catch(() => null);
       try {
-        if (role === "combobox" || popup === "listbox" || popup === "true") return await chooseCombo(page, locator, value);
+        const auto = await locator.getAttribute("aria-autocomplete").catch(() => null);
+        if (role === "combobox" || popup === "listbox" || popup === "true" || auto === "list" || auto === "both") return await chooseCombo(page, locator, value);
         await locator.fill(value, { timeout: CONTROL_TIMEOUT_MS });
         // Read it back: only a value that is really in the box counts as filled.
         const back = await locator.inputValue({ timeout: CONTROL_TIMEOUT_MS }).catch(() => "");
@@ -81,6 +86,7 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
       await locator.check({ timeout: CONTROL_TIMEOUT_MS });
     },
     click: (pattern) => clickNamed(page, pattern, log),
+    findButton: (pattern) => findNamed(page, pattern),
     embeddedFormUrl: () => embeddedFormUrl(page),
     async screenshot() {
       return new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
@@ -293,7 +299,9 @@ async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp): 
     const title = (await item.getAttribute("title").catch(() => "")) ?? "";
     const automation = (await item.getAttribute("data-automation-id").catch(() => "")) ?? "";
     const named = workdayApplyLabel(automation);
-    const name = (visible || aria || title || named).replace(/\s+/g, " ").trim();
+    // A shadow-DOM button (SmartRecruiters spl-button) shows its slotted text on the host, not on itself.
+    const hosted = visible || aria || title || named ? "" : await shadowHostText(item);
+    const name = (visible || aria || title || named || hosted).replace(/\s+/g, " ").trim();
     if (!name || name.length > 80 || DENY.test(name) || !pattern.test(name)) continue;
     // A link that opens a new tab would leave this page behind: follow it here instead.
     const href = await newTabHref(item);
@@ -313,6 +321,30 @@ async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp): 
     }
   }
   return false;
+}
+
+async function shadowHostText(item: Locator): Promise<string> {
+  return item
+    .evaluate((node) => {
+      const root = node.getRootNode() as ShadowRoot;
+      return root.host ? ((root.host as HTMLElement).innerText ?? "").slice(0, 100) : "";
+    })
+    .catch(() => "");
+}
+
+/** The first visible control named by pattern, and whether it can be clicked. Nothing is clicked. */
+async function findNamed(page: Page, pattern: RegExp): Promise<"enabled" | "disabled" | null> {
+  const buttons = page.locator("button, [role=button], input[type=submit]");
+  const count = await buttons.count().catch(() => 0);
+  for (let index = 0; index < Math.min(count, CLICK_SCAN_LIMIT); index += 1) {
+    const item = buttons.nth(index);
+    if (!(await item.isVisible().catch(() => false))) continue;
+    const own = ((await item.innerText().catch(() => "")) || (await item.getAttribute("value").catch(() => "")) || (await item.getAttribute("aria-label").catch(() => "")) || "").trim();
+    const name = (own || (await shadowHostText(item))).replace(/\s+/g, " ").trim();
+    if (!name || DENY.test(name) || !pattern.test(name)) continue;
+    return (await item.isEnabled().catch(() => false)) ? "enabled" : "disabled";
+  }
+  return null;
 }
 
 /** http(s) href of a link that opens in a new tab, else "". */
@@ -431,6 +463,8 @@ async function readFields(page: Page): Promise<PageField[]> {
           node.getAttribute("aria-label") ?? "",
           node.parentElement?.tagName === "LABEL" ? (node.parentElement.textContent ?? "") : "",
           node.previousElementSibling?.textContent ?? "",
+          // SmartRecruiters web components keep the visible label on the shadow host (spl-checkbox, spl-input).
+          (((node.getRootNode() as ShadowRoot).host as HTMLElement | undefined)?.innerText ?? "").slice(0, 150),
         ],
         placeholder: node.getAttribute("placeholder") ?? "",
         groupParts: [fieldset?.querySelector("legend")?.textContent ?? "", groupNode?.getAttribute("aria-label") ?? "", (groupNode?.getAttribute("aria-labelledby") ?? "")
@@ -488,7 +522,7 @@ export function controlFromRaw(raw: RawPageControl): PageControl {
     .map((option) => tidyPageText(option))
     .filter((option) => option.length > 0)
     .slice(0, 12);
-  const starred = /\*/.test(label) || /\*/.test(group);
+  const starred = /\*/.test(label) || /\*/.test(group) || raw.labelParts.some((part) => part.trim() === "*");
   if (raw.prefilled) {
     return { id: raw.id, type: "hidden", label, group, name: raw.name, required: false, tag: "input", options: [] };
   }
@@ -651,7 +685,8 @@ async function readComboOptions(page: Page, locator: Locator): Promise<string[]>
     const options = controls
       ? page.locator(`[id="${controls.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"] [role="option"]`)
       : page.locator('[role="option"], [class*="select__option"]');
-    await options.first().waitFor({ state: "visible", timeout: 1_500 }).catch(() => undefined);
+    // Search-as-you-type lists (SmartRecruiters City) fetch suggestions from the server; give them a few seconds.
+  await options.first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
     const count = Math.min(await options.count(), 60);
     for (let index = 0; index < count; index += 1) {
       const name = ((await options.nth(index).innerText({ timeout: 300 }).catch(() => "")) || "").replace(/\s+/g, " ").trim();
@@ -695,7 +730,8 @@ async function pickOption(page: Page, locator: Locator, value: string): Promise<
     expanded = await locator.getAttribute("aria-expanded");
   }
   const options = controls ? page.locator(`[id="${controls.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"] [role="option"]`) : page.locator('[role="option"]');
-  await options.first().waitFor({ state: "visible", timeout: 1_500 }).catch(() => undefined);
+  // Search-as-you-type lists (SmartRecruiters City) fetch suggestions from the server; give them a few seconds.
+  await options.first().waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
   const count = await options.count();
   let best = -1;
   let bestRank = 99;

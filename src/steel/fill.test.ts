@@ -743,3 +743,66 @@ describe("bot check pages", () => {
     expect(result.submitted).toBe(false);
   });
 });
+
+describe("multi-step submit", () => {
+  function stepPage(opts: { steps: number; submitState?: "enabled" | "disabled" }) {
+    let step = 0;
+    const clicks: string[] = [];
+    let text = "Form";
+    const page: SteelPage = {
+      goto: async () => undefined,
+      url: () => "https://jobs.smartrecruiters.com/oneclick-ui/company/A/publication/x",
+      text: async () => text,
+      fields: async () => [],
+      fill: async () => true,
+      select: async () => undefined,
+      upload: async () => undefined,
+      check: async () => undefined,
+      click: async (pattern) => {
+        if (step < opts.steps && pattern.test("Next")) { step += 1; clicks.push("next"); return true; }
+        if (step >= opts.steps && pattern.test("Submit")) { clicks.push("submit"); text = "Thank you for applying!"; return true; }
+        return false;
+      },
+      findButton: async (pattern) => (step >= opts.steps && pattern.test("Submit") ? (opts.submitState ?? "enabled") : null),
+      screenshot: async () => new Uint8Array([1]),
+      wait: async () => undefined,
+    };
+    return { page, clicks };
+  }
+
+  it("clicks Next through the steps, then Submit, and reports success only on a confirmation", async () => {
+    const { page, clicks } = stepPage({ steps: 2 });
+    const result = await submitFilledPage(page);
+    expect(clicks).toEqual(["next", "next", "submit"]);
+    expect(result.submitted).toBe(true);
+  });
+
+  it("dry run finds an enabled submit button and never clicks it", async () => {
+    const { page, clicks } = stepPage({ steps: 1 });
+    const result = await submitFilledPage(page, { dryRun: true });
+    expect(clicks).toEqual(["next"]);
+    expect(result.submitted).toBe(false);
+    expect(result.readyToSubmit).toBe(true);
+    expect(result.notes).toMatch(/Not clicked/);
+  });
+
+  it("does not claim success when no confirmation appears", async () => {
+    const { page } = stepPage({ steps: 0 });
+    page.click = async () => true;
+    const result = await submitFilledPage(page);
+    expect(result.submitted).toBe(false);
+  });
+});
+
+describe("SmartRecruiters controls", () => {
+  it("reads the consent checkbox label from its shadow host and marks a lone * as required", async () => {
+    const { controlFromRaw } = await import("../jobs/browser-page.js");
+    const control = controlFromRaw({
+      id: "noPolicy", tag: "input", type: "checkbox", name: "", accept: "",
+      labelParts: ["", "", "", "*", "", "Please be informed that your application to this job offer will trigger some processing of your personal data"],
+      placeholder: "", groupParts: [], options: [], nativeRequired: false, ariaRequired: false,
+    });
+    expect(control.required).toBe(true);
+    expect(control.label).toMatch(/personal data/);
+  });
+});

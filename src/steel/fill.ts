@@ -52,6 +52,8 @@ export interface SteelPage {
   check(id: string): Promise<void>;
   /** Click the first control whose visible name matches and is not a login or signup. */
   click(pattern: RegExp): Promise<boolean>;
+  /** Find a visible button by name without clicking it. For dry runs. */
+  findButton?(pattern: RegExp): Promise<"enabled" | "disabled" | null>;
   /** src of an iframe holding a known applicant form, or "". */
   embeddedFormUrl?(): Promise<string>;
   screenshot(): Promise<Uint8Array>;
@@ -104,7 +106,10 @@ export interface FillResult {
   filled: FilledValue[];
 }
 
-const SUBMIT = /^(apply|apply now|submit|submit application|send|send application)$/i;
+const SUBMIT = /^(apply|apply now|submit|submit application|submit my application|send|send application|send my application|finish|complete application)$/i;
+/** Steps before the last page of a multi-step form (SmartRecruiters, Workable, Teamtailor). */
+const NEXT_STEP = /^(next|continue|next step|save and continue|save & continue|review|review application)$/i;
+const MAX_FORM_STEPS = 5;
 /** "Apply", "Apply for this job", "I'm interested", and the same in French, German, Spanish, Portuguese, Dutch, Italian. */
 export const OPEN_FORM =
   /\b(?:apply|postuler|je postule|candidater|bewerben|jetzt bewerben|candidatar(?:-se|se)?|candidatura|postular(?:me|se)?|postula(?:ci[oó]n)?|aplicar|solliciteer|solliciteren|candidati|candidatati|i'?m interested|start (?:your |my )?application|begin (?:your )?application|submit (?:your |my )?(?:cv|resume|r[eé]sum[eé]))\b/i;
@@ -343,7 +348,7 @@ export function pageWall(text: string, url: string, fields: readonly PageField[]
 /** Click submit on a form that was already filled. Does not read or write password fields. */
 export async function submitFilledPage(
   page: SteelPage,
-  options: { captchaWaitMs?: number; onCaptcha?: () => Promise<"clear" | "blocked"> } = {},
+  options: { captchaWaitMs?: number; onCaptcha?: () => Promise<"clear" | "blocked">; dryRun?: boolean } = {},
 ): Promise<FillResult> {
   const fields = await page.fields();
   const blocked = blockerFrom(await page.text(), page.url(), fields);
@@ -357,6 +362,19 @@ export async function submitFilledPage(
   };
   if (await captchaStillBlocking(page, input, "confirm")) {
     return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
+  }
+  // Multi-step forms: Next until a Submit shows. A step that adds required fields stops for the student.
+  for (let step = 0; step < MAX_FORM_STEPS; step += 1) {
+    if (options.dryRun) {
+      if (await page.findButton?.(SUBMIT)) break;
+    } else if (!page.findButton || (await page.findButton(SUBMIT))) break;
+    if (!(await page.click(NEXT_STEP))) break;
+    await page.wait(1_500);
+  }
+  if (options.dryRun) {
+    const state = (await page.findButton?.(SUBMIT)) ?? null;
+    const notes = state === "enabled" ? "Dry run: the submit button is ready. Not clicked." : state === "disabled" ? "Dry run: the submit button is disabled." : "Dry run: no submit button found.";
+    return { ...(await halted(page, "submit", notes, null, [])), readyToSubmit: state === "enabled" };
   }
   const clicked = await page.click(SUBMIT);
   if (!clicked) return halted(page, "submit", "I could not find a submit button, so nothing was submitted.", null, []);
@@ -489,7 +507,7 @@ async function writeField(
         filled.push({ label: field.label, value: [...new Set(wanted)].join(", ") });
         return;
       }
-      if (field.required && /\b(terms|privacy|consent|agree)\b/i.test(field.label)) {
+      if (field.required && /\b(terms|privacy|consent|agree|personal data|data processing)\b/i.test(field.label)) {
         await page.check(field.id);
         filled.push({ label: field.label || "Confirmation", value: "yes" });
       } else if (field.required) asks.push({ label: field.label || "Confirmation", options: [] });
@@ -799,7 +817,7 @@ async function settleAfterSubmit(page: SteelPage, budgetMs = 8_000): Promise<str
 
 export function confirmed(text: string, url = ""): boolean {
   if (/\/confirmation(?:[/?#]|$)|[?&]submitted=true/i.test(url)) return true;
-  return /\b(thank you for applying|thanks for applying|application (?:has been |was )?received|successfully submitted|we have received your application|your application has been submitted|application has been submitted|thanks? you for your application)\b/i.test(text);
+  return /\b(thank you for applying|thanks for applying|application (?:has been |was )?received|successfully submitted|we have received your application|your application has been submitted|application has been submitted|thanks? you for your application|your application (?:has been |was )?sent|application sent successfully|we'?ve received your application)\b/i.test(text);
 }
 
 function confirmationLine(text: string): string {
