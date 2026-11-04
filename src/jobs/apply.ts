@@ -32,6 +32,7 @@ export type RunOutcome =
 
 const STEP_NAMES: Record<string, string> = {
   open_page: "Opening the apply page",
+  page_load: "Loading the application page",
   click_apply: "Clicking Apply",
   fill_fields: "Filling the form",
   upload_cv: "Uploading the CV",

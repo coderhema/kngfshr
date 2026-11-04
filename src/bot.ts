@@ -2602,7 +2602,7 @@ ${result.text}` : lead);
     this.deps.store.markApplication(application.id, "running", `need:${needed.join("|")}`, now, storedNeedAnswers());
     this.holdRun(application);
     const text = askMissingOne(application.title, needed, true);
-    return this.stopReply(application, text, snapshot, now);
+    return this.stopReply(application, text, snapshot, now, undefined, true);
   }
 
   private pauseForQuestion(
@@ -2692,14 +2692,10 @@ ${result.text}` : lead);
 
   /** Every field and value: what the filler reported, else the profile plus saved answers. */
   private filledLines(applicationId: string, userJid: string, sessionId: string): Array<{ label: string; value: string }> {
-    const reported = this.heldFields.get(sessionId) ?? [];
-    if (reported.length > 0) return reported;
-    const profile = this.deps.store.getProfile(userJid);
-    const extras = this.deps.store.applyTicket(applicationId)?.extras ?? {};
-    return [
-      ...(profile ? profileFilledLines(profile) : []),
-      ...Object.entries(extras).map(([label, value]) => ({ label, value })),
-    ];
+    // Only what the filler wrote and read back. The saved profile is not proof anything is on the page.
+    void applicationId;
+    void userJid;
+    return this.heldFields.get(sessionId) ?? [];
   }
 
   private async submitHeldFill(
@@ -3325,7 +3321,7 @@ ${result.text}` : lead);
     this.deps.store.noteApplyUse(application.userJid, application.id, now);
     this.deps.store.markApplyStarted(application.id, "browser", now, true);
     this.deps.store.markApplication(application.id, "running", "Waiting for you to finish the captcha.", now, storedSignInWait(handed.sessionId));
-    const proof = filledProofText(handed.fields.length > 0 ? handed.fields : profileFilledLines(profile), Boolean(handed.image && isImage(handed.image)));
+    const proof = filledProofText(handed.fields, Boolean(handed.image && isImage(handed.image)));
     let imagePath = "";
     if (handed.image && isImage(handed.image)) {
       imagePath = saveProof(this.deps.config.proofDir, `${application.id}-captcha`, handed.image) ?? "";
@@ -3411,10 +3407,11 @@ ${result.text}` : lead);
     snapshot: RunSnapshot,
     now: number,
     presetImage?: Uint8Array | null,
+    asking = false,
   ): Promise<Reply> {
     const parsed = readApplicationResult(snapshot.result);
-    const profile = this.deps.store.getProfile(application.userJid);
-    const fields = parsed.fields && parsed.fields.length > 0 ? parsed.fields : profile ? profileFilledLines(profile) : [];
+    // Only fields the filler wrote and read back on the page. Never the saved profile standing in for them.
+    const fields = (parsed.fields ?? []).filter((field) => field.label.trim() && field.value.trim());
     let imagePath = "";
     try {
       const bytes =
@@ -3427,12 +3424,19 @@ ${result.text}` : lead);
     } catch {
       this.deps.log.warn("Stop screenshot failed.");
     }
-    const proof = filledProofText(fields, Boolean(imagePath));
-    const body = text.includes("What I filled:") ? text : `${text}\n\n${proof}`;
+    let body = text;
+    if (fields.length > 0) {
+      if (!text.includes("What I filled:")) body = `${text}\n\n${filledProofText(fields, Boolean(imagePath))}`;
+    } else if (!asking) {
+      const url = this.deps.store.getApplication(application.id)?.url ?? "";
+      const plain = /didn't finish loading|nothing was filled/i.test(text) ? "" : "\n\nNothing was filled on the page.";
+      body = `${text}${plain}${url && !text.includes(url) ? `\nApply directly: ${url}` : ""}`;
+    }
+    const caption = fields.length > 0 ? `Filled, not submitted\n${application.title}` : `Not filled, not submitted\n${application.title}`;
     return {
       jid: application.userJid,
       text: this.withTries(application.userJid, body, now),
-      ...(imagePath ? { imagePath, imageCaption: `Filled, not submitted\n${application.title}` } : {}),
+      ...(imagePath ? { imagePath, imageCaption: caption } : {}),
     };
   }
 

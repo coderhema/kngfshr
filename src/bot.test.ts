@@ -949,9 +949,7 @@ describe("KngfshrBot", () => {
     expect(ask).not.toContain("CV");
     expect(text).not.toContain("Per the task");
     expect(text.toLowerCase()).not.toContain("no cv file or link is available");
-    expect(text).toContain("What I filled:");
-    expect(text).toContain("Phone: +2348012345678");
-    expect(text).toContain("I couldn't take a screenshot of the page.");
+    expect(text).not.toContain("What I filled:");
     expect(text).toContain("1 of 2 left today");
     expect(store.latestByStatus(USER, "running")?.runId).toBe("na:");
     expect(store.latestByStatus(USER, "running")?.summary).toBe("need:Address|Salary|Notice period");
@@ -1140,8 +1138,7 @@ describe("KngfshrBot", () => {
     const stopped = await bot.handle(message({ id: "x1", text: "cancel" }), BOT);
     expect(tinyfish.cancelled).toEqual(["run-1"]);
     expect(stopped[0]?.text).toContain("I asked TinyFish to stop");
-    expect(stopped[0]?.text).toContain("What I filled:");
-    expect(stopped[0]?.text).toContain("Ada Lovelace");
+    expect(stopped[0]?.text).toContain("Nothing was filled on the page.");
     expect(stopped[0]?.text).toContain("2 of 2 left today");
     expect(stopped[0]?.imagePath).toContain(proofDir);
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
@@ -1494,7 +1491,7 @@ describe("KngfshrBot", () => {
     expect(updates[0]?.text).toContain("https://apply.workable.com/j/nurse");
     expect(updates[0]?.text).not.toContain("Copy these answers");
     expect(updates[0]?.text).toContain("1 of 2 left today");
-    expect(updates[0]?.text).toContain("What I filled:");
+    expect(updates[0]?.text).toContain("Nothing was filled on the page.");
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(1);
     expect(store.latestByStatus(USER, "failed")?.status).toBe("failed");
   });

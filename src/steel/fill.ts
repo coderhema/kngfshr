@@ -2,6 +2,7 @@ import { assertNever } from "../assert-never.js";
 import { fitAnswer } from "../jobs/missing-answers.js";
 import { LONG_OPTION_LIST, matchOptions, profileOption } from "../jobs/option-match.js";
 import { skipsSignIn } from "../jobs/apply.js";
+import { smartRecruitersApplyUrl } from "./smartrecruiters.js";
 
 export type FieldKind = "text" | "email" | "tel" | "url" | "number" | "date" | "file" | "select" | "radio" | "checkbox" | "password" | "hidden";
 
@@ -83,6 +84,8 @@ export interface FillInput {
   stay?: boolean;
   /** Poll Steel's captcha solver. Absent waits captchaWaitMs and re-reads the page. */
   onCaptcha?: () => Promise<"clear" | "blocked">;
+  /** Rewrites a job page to its application form (SmartRecruiters). Defaults to the public API lookup. */
+  resolveUrl?: (url: string) => Promise<string>;
 }
 
 export interface FillResult {
@@ -178,7 +181,25 @@ export function profileFromTask(task: string): FillProfile {
  * Login, a new account, and a captcha Steel could not clear stop without submitting.
  */
 export async function fillConfirmedApplication(page: SteelPage, input: FillInput): Promise<FillResult> {
-  if (!input.stay) await page.goto(input.startUrl);
+  const first = await fillOnce(page, input);
+  // A page still showing a spinner gets one fresh load before the student hears it failed.
+  if (first.step !== "page_load" || input.stay) return first;
+  return fillOnce(page, input);
+}
+
+/** Little or no text and no controls: the page is still loading (a spinner), not a page without an Apply button. */
+export function pageStillLoading(text: string, fields: readonly PageField[]): boolean {
+  if (fields.some((field) => field.kind !== "hidden")) return false;
+  const words = text.replace(/\s+/g, " ").trim();
+  return words.length < 80 || /^(loading|please wait)\b/i.test(words);
+}
+
+async function fillOnce(page: SteelPage, input: FillInput): Promise<FillResult> {
+  if (!input.stay) {
+    const resolve = input.resolveUrl ?? ((url: string) => smartRecruitersApplyUrl(url));
+    const start = await resolve(input.startUrl).catch(() => input.startUrl);
+    await page.goto(start);
+  }
   await page.click(COOKIE);
   let fields = await page.fields();
   const early = blockerFrom(await page.text(), page.url(), fields);
@@ -233,7 +254,12 @@ export async function fillConfirmedApplication(page: SteelPage, input: FillInput
     fields = await page.fields();
   }
   if (!formFields(fields)) {
-    return halted(page, "click_apply", "I could not find an Apply button, so nothing was submitted.", null, []);
+    const text = await page.text();
+    if (captchaChallenge(text)) return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
+    if (pageStillLoading(text, fields)) {
+      return halted(page, "page_load", "The application page didn't finish loading, so nothing was filled or submitted.", null, []);
+    }
+    return halted(page, "click_apply", "I could not find an Apply button, so nothing was filled or submitted.", null, []);
   }
 
   const written = await writeFields(page, fields, input.profile);
@@ -556,7 +582,11 @@ function valueFor(field: PageField, profile: FillProfile): string {
     .filter(([key, value]) => key.length > 1 && value.trim() && text.includes(key.toLowerCase()))
     .sort((left, right) => right[0].length - left[0].length)[0];
   const saved = extra?.[1]?.trim() ?? "";
-  if (field.kind === "url" || isProfileUrlLabel(text)) return firstUrl(saved) || firstUrl(profile.links);
+  if (field.kind === "url" || isProfileUrlLabel(text)) {
+    const site = text.match(/\b(linkedin|github|twitter|facebook|behance|dribbble)\b/)?.[1];
+    if (site) return siteUrl(saved, site) || siteUrl(profile.links, site);
+    return firstUrl(saved) || firstUrl(profile.links);
+  }
   if (field.kind === "number") return numberValue(saved) || numberValue(profileNumber(text, profile));
   if (field.kind === "date") return dateValue(saved) || dateValue(/graduat/.test(text) ? profile.graduationYear : "");
   if (saved) return saved;
@@ -620,6 +650,15 @@ function dateValue(raw: string): string {
   const text = raw.trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
   if (/^(19|20)\d{2}$/.test(text)) return `${text}-01-01`;
+  return "";
+}
+
+/** A link on the named site only: a GitHub URL never goes into a LinkedIn box. */
+function siteUrl(raw: string, site: string): string {
+  for (const part of raw.split(/[\s,;]+/)) {
+    const url = firstUrl(part);
+    if (url && new RegExp(`(^|[./])${site}\\.com/`, "i").test(url)) return url;
+  }
   return "";
 }
 
@@ -736,7 +775,11 @@ function blockerFrom(
 
 /** A challenge the student or Steel must solve. A footer badge is not one of these. */
 function captchaChallenge(text: string): boolean {
-  return /\b(not a robot|verify you are human|please (?:solve|complete) the captcha|i'?m not a robot|select all (?:images|squares))\b/i.test(text);
+  return (
+    /\b(not a robot|verify you are human|please (?:solve|complete) the captcha|i'?m not a robot|select all (?:images|squares))\b/i.test(text) ||
+    // SmartRecruiters / DataDome bot check.
+    /\bverification required\b[\s\S]{0,400}\bunusual activity\b/i.test(text)
+  );
 }
 
 /** A captcha is mentioned. On a page that already has fields, this is not a reason to stop. */

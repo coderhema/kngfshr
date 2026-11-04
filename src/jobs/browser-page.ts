@@ -31,6 +31,7 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
   return {
     async goto(url) {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      await settle(page);
     },
     url: () => page.url(),
     async text() {
@@ -49,7 +50,9 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
       try {
         if (role === "combobox" || popup === "listbox" || popup === "true") return await chooseCombo(page, locator, value);
         await locator.fill(value, { timeout: CONTROL_TIMEOUT_MS });
-        return true;
+        // Read it back: only a value that is really in the box counts as filled.
+        const back = await locator.inputValue({ timeout: CONTROL_TIMEOUT_MS }).catch(() => "");
+        return back.trim().length > 0;
       } catch {
         return false;
       }
@@ -86,6 +89,17 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
       await page.waitForTimeout(ms);
     },
   };
+}
+
+/** Up to ~25s for a script-heavy page to render: network quiet, then a form control or an apply button visible. */
+export async function settle(page: Page, budgetMs = 25_000): Promise<void> {
+  const started = Date.now();
+  await page.waitForLoadState("networkidle", { timeout: 10_000 }).catch(() => undefined);
+  const left = Math.max(1_000, budgetMs - (Date.now() - started));
+  const ready = page
+    .locator("input:not([type=hidden]), textarea, select, button, [role=button], a[href*='apply' i]")
+    .first();
+  await ready.waitFor({ state: "visible", timeout: left }).catch(() => undefined);
 }
 
 export function uploadFile(cv: { bytes: Uint8Array; fileName: string; mime: string }): UploadFile {
@@ -365,6 +379,9 @@ function rememberControls(controls: Map<string, ControlHint>, fields: readonly P
 
 /** The id Playwright stored may already be gone. The label and name are still on the new node. */
 async function findControl(page: Page, id: string, hint: ControlHint | undefined): Promise<Locator | null> {
+  // SmartRecruiters puts the same id on a web-component host and its inner <input>; prefer the real control.
+  const control = page.locator(`input${cssId(id)}, textarea${cssId(id)}, select${cssId(id)}`);
+  if ((await control.count().catch(() => 0)) > 0) return control.first();
   const byId = page.locator(cssId(id));
   if ((await byId.count().catch(() => 0)) > 0) return byId.first();
   const name = hint?.name.trim() ?? "";

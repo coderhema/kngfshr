@@ -663,3 +663,83 @@ function scripted(input: {
   };
   return page;
 }
+
+describe("slow pages and SmartRecruiters", () => {
+  it("reports a page that never rendered as not loaded, retries once, and fills nothing", async () => {
+    const { fillConfirmedApplication: fill, pageStillLoading } = await import("./fill.js");
+    const gotos: string[] = [];
+    const page = {
+      goto: async (url: string) => void gotos.push(url),
+      url: () => "https://jobs.example/apply",
+      text: async () => "",
+      fields: async () => [],
+      fill: async () => true,
+      select: async () => undefined,
+      upload: async () => undefined,
+      check: async () => undefined,
+      click: async () => false,
+      screenshot: async () => new Uint8Array([1]),
+      wait: async () => undefined,
+    };
+    const result = await fill(page, {
+      startUrl: "https://jobs.example/apply",
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      resolveUrl: async (url) => url,
+      profile: { name: "A B", email: "a@b.c", phone: "", school: "", field: "", level: "", graduationYear: "", city: "", links: "", skills: "", extras: {} },
+    });
+    expect(result.step).toBe("page_load");
+    expect(result.filled).toEqual([]);
+    expect(result.submitted).toBe(false);
+    expect(result.notes).toMatch(/didn't finish loading/);
+    expect(gotos).toHaveLength(2);
+    expect(pageStillLoading("Loading...", [])).toBe(true);
+    expect(pageStillLoading("x".repeat(300), [])).toBe(false);
+  });
+
+  it("maps a SmartRecruiters job page to its oneclick application form", async () => {
+    const { smartRecruitersApplyUrl, smartRecruitersJob } = await import("./smartrecruiters.js");
+    const job = "https://jobs.smartrecruiters.com/Ajua/743999722999120-senior-product-engineer-front-end-engineer";
+    expect(smartRecruitersJob(job)).toEqual({ company: "Ajua", id: "743999722999120" });
+    expect(smartRecruitersJob("https://jobs.smartrecruiters.com/oneclick-ui/company/Ajua/publication/x")).toBeNull();
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      calls.push(String(url));
+      return Response.json({ uuid: "2a99b515-90a4-4d55-aba9-73704c7de33e", company: { identifier: "Ajua" } });
+    }) as unknown as typeof fetch;
+    expect(await smartRecruitersApplyUrl(job, fetchImpl)).toBe(
+      "https://jobs.smartrecruiters.com/oneclick-ui/company/Ajua/publication/2a99b515-90a4-4d55-aba9-73704c7de33e?dcr_ci=Ajua",
+    );
+    expect(calls[0]).toBe("https://api.smartrecruiters.com/v1/companies/Ajua/postings/743999722999120");
+    const failing = (async () => new Response("", { status: 404 })) as unknown as typeof fetch;
+    expect(await smartRecruitersApplyUrl(job, failing)).toBe(job);
+    expect(await smartRecruitersApplyUrl("https://boards.greenhouse.io/x/jobs/1", fetchImpl)).toBe("https://boards.greenhouse.io/x/jobs/1");
+  });
+});
+
+describe("bot check pages", () => {
+  it("treats the SmartRecruiters verification page as a captcha, not a missing Apply button", async () => {
+    const page = {
+      goto: async () => undefined,
+      url: () => "https://jobs.smartrecruiters.com/oneclick-ui/company/Ajua/publication/x",
+      text: async () => "Verification Required\nRETRY\nWhy is this step needed?\nWe detected unusual activity from your device or network.",
+      fields: async () => [],
+      fill: async () => true,
+      select: async () => undefined,
+      upload: async () => undefined,
+      check: async () => undefined,
+      click: async () => false,
+      screenshot: async () => new Uint8Array([1]),
+      wait: async () => undefined,
+    };
+    const result = await fillConfirmedApplication(page, {
+      startUrl: page.url(), cvPath: "", captchaWaitMs: 0, submit: false, resolveUrl: async (url) => url,
+      onCaptcha: async () => "blocked",
+      profile: { name: "A B", email: "a@b.c", phone: "", school: "", field: "", level: "", graduationYear: "", city: "", links: "", skills: "", extras: {} },
+    });
+    expect(result.wall).toBe("captcha");
+    expect(result.filled).toEqual([]);
+    expect(result.submitted).toBe(false);
+  });
+});
