@@ -123,6 +123,7 @@ export interface ChatSettings {
   nvidiaModel: string;
   /** Primary chat model (LLM_MODEL), tried before the NVIDIA model. Blank turns it off. */
   llmModel: string;
+  nimFallbackModels: string[];
   /** OpenAI-compatible base for LLM_MODEL (LLM_BASE_URL). Defaults to NVIDIA NIM. */
   llmBaseUrl: string;
   /** LLM_API_KEY; blank uses NVIDIA_API_KEY on NIM or OPENROUTER_API_KEY on OpenRouter. */
@@ -452,7 +453,8 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
   return {
     nvidiaApiKey: envValue(env, "NVIDIA_API_KEY"),
     nvidiaModel: tokenEnv(env, "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
-    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "z-ai/glm-5.3-flash"),
+    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "nvidia/nemotron-3.5-bolt-e4b"),
+    nimFallbackModels: (env.LLM_FALLBACK_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b").split(",").map((m) => m.trim()).filter((m) => m && m !== "off"),
     llmBaseUrl: llmBaseUrl(env),
     llmApiKey: envValue(env, "LLM_API_KEY"),
     nvidiaEnableThinking: thinkingEnabled(env, "NVIDIA_ENABLE_THINKING"),

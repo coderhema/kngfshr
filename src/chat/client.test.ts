@@ -75,6 +75,7 @@ describe("HttpChatClient", () => {
     const seen: Array<{ url: string; authorization: string | null; body: Record<string, unknown> }> = [];
     const client = new HttpChatClient({
       nvidiaApiKey: "nvapi-test",
+      nimFallbackModels: [],
       cerebrasApiKey: "csk-test",
       openRouterApiKey: "sk-or-test",
       model: "qwen-3.8-27b",

@@ -612,6 +612,7 @@ function openChatClient(config: AppConfig, warn: (message: string) => void): Htt
     nvidiaApiKey: config.chat.nvidiaApiKey,
     nvidiaModel: config.chat.nvidiaModel,
     llmModel: config.chat.llmModel,
+    nimFallbackModels: config.chat.nimFallbackModels,
     llmBaseUrl: config.chat.llmBaseUrl,
     llmApiKey: config.chat.llmApiKey,
     enableThinking: config.chat.nvidiaEnableThinking,
