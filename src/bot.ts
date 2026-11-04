@@ -4,6 +4,7 @@ import { isSkipAnswer, looksLikeAnswerList, type AnswerReader } from "./jobs/mis
 import { isOtherOption, LONG_OPTION_LIST, matchOptions, profileOption } from "./jobs/option-match.js";
 
 import { assertNever } from "./assert-never.js";
+import type { MorningPicks } from "./picks/morning.js";
 import { announcementAudience, announcementBody, announceGapMs, latestAnnouncement } from "./announce/changelog.js";
 import { draftIsEmpty, mergeProfile, rememberFields } from "./commands/profile.js";
 import { activatedText, commandFingerprint, decideInbound, isApproval, isCancelWord, isExplicitCancel, isExplicitConfirm, parseCommand, parseFieldEdit, parseProfileFields, type Command, type JobsCommand } from "./commands/parse.js";
@@ -207,6 +208,11 @@ import { pickSticker, stickerDue, type Sticker, type StickerMood } from "./stick
 import { heardEcho, heardLine, LOW_CONFIDENCE, MAX_VOICE_BYTES, MAX_VOICE_SECONDS, UNUSABLE_CONFIDENCE, type Transcript } from "./voice/deepgram.js";
 import { extractInviteCode } from "./whatsapp/invites.js";
 
+/** Morning picks look for due students this often. */
+const MORNING_CHECK_MS = 5 * 60_000;
+/** At most this many picks per check, so a big audience spreads across checks. */
+const MORNING_SENDS_PER_RUN = 40;
+
 export interface BotDeps {
   store: Store;
   tinyfish: TinyFish;
@@ -257,6 +263,8 @@ export interface BotDeps {
   /** Chats that could not render a button, list, or poll. Shared with the sender. */
   interactive?: RenderBook;
   presence?: PresenceController;
+  /** Daily picks. Absent in tests unless a test passes one, so nothing is searched or sent by default. */
+  morning?: MorningPicks | null;
 }
 
 interface RunHold {
@@ -291,6 +299,8 @@ export class KngfshrBot {
   private readonly searching = new Map<string, number>();
   private readonly specs = new SpecBook();
   private deployAnnounced = false;
+  private morningRunning = false;
+  private morningCheckedAt = 0;
 
   constructor(private readonly deps: BotDeps) {
     this.groups = new GroupQueue({
@@ -414,6 +424,7 @@ export class KngfshrBot {
     replies.push(...(await this.maybeAnnounceOnDeploy()));
     replies.push(...this.reminderCardReplies());
     replies.push(...this.dueReminderReplies());
+    this.maybeMorningPicks();
     return replies.map((reply) => ({ ...reply, text: clip(toWhatsAppMarkdown(reply.text)), stickerPath: reply.stickerPath }));
   }
 
@@ -566,6 +577,8 @@ export class KngfshrBot {
         return this.announce(message, command.send);
       case "updates":
         return this.updates(message, command.enabled);
+      case "morning_picks":
+        return this.setMorningPicks(message, command.enabled);
       case "polls":
         return this.setPolls(message, command.enabled);
       case "reminders":
@@ -4058,6 +4071,49 @@ ${result.text}` : lead);
     const body = announcementBody(latest);
     if (!send) return this.say(message.chatJid, `Preview:\n${body}\n\nReply ${this.prefix}announce send to deliver this once.`);
     return this.deliverAnnouncement(latest.version, body, message.chatJid);
+  }
+
+  private setMorningPicks(message: InboundMessage, enabled: boolean): Reply[] {
+    this.deps.store.setMorningPicks(message.senderJid, enabled, this.now());
+    if (!enabled) return this.say(message.chatJid, "Morning picks are off. Reply *morning picks on* any time to get them again.");
+    const profile = this.deps.store.getProfile(message.senderJid);
+    const hasRoles = Boolean(profile?.targetRoles?.trim() || profile?.field.trim());
+    const text = hasRoles
+      ? "Morning picks are on. Around 8:30 each morning I'll send up to 5 fresh startups or roles that fit you."
+      : "Morning picks are on. Tell me the roles you want first, like *set my target roles to data analyst*, and I'll start sending them around 8:30 each morning.";
+    return this.say(message.chatJid, text);
+  }
+
+  /** Runs in the background so the WhatsApp poll loop never waits on the staggered sends. */
+  private maybeMorningPicks(): void {
+    const morning = this.deps.morning;
+    if (!morning || !morning.enabled() || this.morningRunning || !this.deps.deliverNow) return;
+    const now = this.now();
+    if (now - this.morningCheckedAt < MORNING_CHECK_MS) return;
+    this.morningCheckedAt = now;
+    this.morningRunning = true;
+    void this.sendMorningPicks(morning, now)
+      .catch((error) => this.deps.log.warn(`Morning picks failed: ${error instanceof Error ? error.message : "error"}`))
+      .finally(() => {
+        this.morningRunning = false;
+      });
+  }
+
+  async sendMorningPicks(morning: MorningPicks, now: number): Promise<number> {
+    const plan = await morning.plan(now, { dueOnly: true, limit: MORNING_SENDS_PER_RUN });
+    let sent = 0;
+    for (const item of plan.planned) {
+      // Claim the day first, so a crash or a second process never sends the same morning twice.
+      if (!this.deps.store.claimMorningDay(item.userJid, item.day, this.now())) continue;
+      if (sent > 0) await (this.deps.sleep ?? delay)(announceGapMs(this.unitRandom()));
+      await this.deps.deliverNow?.([{ jid: item.userJid, text: clip(toWhatsAppMarkdown(item.text)) }]);
+      this.deps.store.rememberMorningSeen(item.userJid, item.picks.map((pick) => pick.key), this.now());
+      sent += 1;
+    }
+    if (plan.planned.length > 0 || sent > 0) {
+      this.deps.log.info(`Morning picks sent=${sent} skipped=${plan.skipped.length} queries=${plan.queriesUsed}/${plan.queryCap}`);
+    }
+    return sent;
   }
 
   private updates(message: InboundMessage, enabled: boolean): Reply[] {

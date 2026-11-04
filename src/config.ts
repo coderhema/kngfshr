@@ -112,6 +112,10 @@ export interface AppConfig {
   xBearerToken: string;
   /** Context.dev people search, used only when a student asks who to reach out to. Blank turns it off. */
   contextDevApiKey: string;
+  /** MORNING_PICKS=off stops the daily picks. On by default; still needs EXA_API_KEY. */
+  morningPicks: boolean;
+  /** Exa searches Morning picks may run per day across all students. Two per shared group. */
+  morningPicksMaxQueries: number;
 }
 
 export interface ChatSettings {
@@ -262,6 +266,8 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     dataDir: dataDirEnv(env),
     xBearerToken: envValue(env, "X_BEARER_TOKEN"),
     contextDevApiKey: envValue(env, "CONTEXT_DEV_API_KEY"),
+    morningPicks: boolEnv(env, "MORNING_PICKS", true),
+    morningPicksMaxQueries: intEnv(env, "MORNING_PICKS_MAX_QUERIES", 10, 0, 60),
   };
 }
 

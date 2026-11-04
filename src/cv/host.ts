@@ -56,6 +56,8 @@ export function startCvHost(options: {
   contextDevDiag?: () => Promise<Record<string, unknown>>;
   /** GET /admin/report(.json): student diagnostics for the last N days. Same token as the admin pages. */
   report?: (days: number) => Report | null;
+  /** GET /admin/morning-picks?dry=1: what Morning picks would send. Never sends. Same token as the admin pages. */
+  morningPreview?: () => Promise<unknown>;
   /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
   storage?: () => unknown;
   attempts?: number;
@@ -82,6 +84,7 @@ export function startCvHost(options: {
       admin: options.admin,
       contextDevDiag: options.contextDevDiag,
       report: options.report,
+      morningPreview: options.morningPreview,
     });
   });
   return bindCvHost(server, options);
@@ -101,9 +104,14 @@ function handleHttp(
     admin?: () => AdminStore | null;
     contextDevDiag?: () => Promise<Record<string, unknown>>;
     report?: (days: number) => Report | null;
+    morningPreview?: () => Promise<unknown>;
   },
 ): void {
   const url = requestUrl(request.url);
+  if (url && /^\/admin\/morning-picks(?:\.json)?\/?$/.test(url.pathname)) {
+    writeMorningPreview(request, response, url, options.adminToken ?? "", options.morningPreview);
+    return;
+  }
   if (url && url.pathname === "/admin/diag/context-dev") {
     writeContextDevDiag(request, response, url, options.adminToken ?? "", options.contextDevDiag);
     return;
@@ -339,6 +347,42 @@ function writeContextDevDiag(
     })
     .catch(() => {
       if (!response.headersSent) response.writeHead(500, { "Cache-Control": "no-store" }).end();
+    });
+}
+
+function writeMorningPreview(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  token: string,
+  preview: (() => Promise<unknown>) | undefined,
+): void {
+  const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" };
+  if (!token || !preview || request.method !== "GET") {
+    response.writeHead(404, headers).end();
+    return;
+  }
+  const query = url.searchParams.get("token") ?? "";
+  if (!tokenMatches(token, query) && !tokenMatches(token, bearer(request.headers.authorization))) {
+    response.writeHead(401, headers).end();
+    return;
+  }
+  // The page only previews. Anything other than dry=1 is refused so it can never be mistaken for a send.
+  if (url.searchParams.get("dry") !== "1") {
+    response.writeHead(400, { ...headers, "Content-Type": "text/plain; charset=utf-8" }).end("Add ?dry=1. This page only previews; it never sends.\n");
+    return;
+  }
+  preview()
+    .then((body) => {
+      if (body === null || body === undefined) {
+        response.writeHead(503, headers).end("Store not ready");
+        return;
+      }
+      response.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+      response.end(`${JSON.stringify(body, null, 2)}\n`);
+    })
+    .catch(() => {
+      if (!response.headersSent) response.writeHead(500, headers).end();
     });
 }
 

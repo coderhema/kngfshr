@@ -3,6 +3,9 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { TregClient } from "./tinyfish/treg.js";
 import { ExaClient } from "./exa/client.js";
 import { ExaWeb } from "./exa/web.js";
+import { adminId } from "./admin/profiles.js";
+import { MorningPicks, previewBody } from "./picks/morning.js";
+import { quotaZoneFor } from "./time/zone.js";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { modelProfileReader } from "./profile/statements.js";
@@ -97,16 +100,17 @@ async function main(): Promise<void> {
   }
   mkdirSync(config.authDir, { recursive: true });
   mkdirSync(config.cvDir, { recursive: true });
-  const held: { store: Store | null } = { store: null };
+  const held: { store: Store | null; morning: MorningPicks | null } = { store: null, morning: null };
   setEventSink((event) => held.store?.recordEvent(event, Date.now()));
   const outreachGate: { repo: OutreachRepo | null } = { repo: null };
   const treg = config.tregToken ? new TregClient({ token: config.tregToken }) : null;
   if (treg) log.info("treg is on as the Search/Fetch fallback.");
   // Exa reads the web when EXA_API_KEY is set. TinyFish only runs agents when TINYFISH_AGENT=on.
   const tinyFishKey = config.exaApiKey && !config.tinyFishAgent ? "" : config.tinyFishApiKey;
-  const tinyfish: TinyFish = config.exaApiKey
+  const exaClient = config.exaApiKey ? new ExaClient({ apiKey: config.exaApiKey, log }) : null;
+  const tinyfish: TinyFish = exaClient
     ? new ExaWeb({
-        exa: new ExaClient({ apiKey: config.exaApiKey, log }),
+        exa: exaClient,
         treg,
         agent: tinyFishKey ? new TinyFishClient({ apiKey: tinyFishKey, log, treg }) : null,
         log,
@@ -149,6 +153,13 @@ async function main(): Promise<void> {
         if (!store) return null;
         const now = Date.now();
         return buildReport(store.reportRows(now - 2 * days * 86_400_000), now, days);
+      },
+      morningPreview: async () => {
+        const morning = held.morning;
+        if (!morning) return null;
+        const now = Date.now();
+        const plan = await morning.plan(now, { dueOnly: false, limit: 25 });
+        return previewBody(plan, now, adminId, { enabled: config.morningPicks, hasExa: Boolean(exaClient) });
       },
       contextDevDiag: () => diagnosePeopleSearch({ apiKey: config.contextDevApiKey }),
       storage: () => storage,
@@ -194,6 +205,25 @@ async function main(): Promise<void> {
     return;
   }
   held.store = opened;
+  held.morning = new MorningPicks({
+    store: opened,
+    exa: exaClient,
+    // The preview stays readable with MORNING_PICKS=off; only the daily send honours the switch.
+    enabled: true,
+    maxQueriesPerDay: config.morningPicksMaxQueries,
+    zoneFor: (userJid) => {
+      const profile = opened.getProfile(userJid);
+      return quotaZoneFor({ userJid, country: profile?.basedCountry ?? "", phone: profile?.phone ?? "", ownerJid: config.ownerJid, ownerPhone: config.ownerPhone });
+    },
+    log,
+  });
+  log.info(
+    !exaClient
+      ? "Morning picks are off: set EXA_API_KEY."
+      : config.morningPicks
+        ? `Morning picks are on (about 8:30 local, at most ${config.morningPicksMaxQueries} Exa searches a day).`
+        : "Morning picks are off (MORNING_PICKS=off).",
+  );
   const store = opened;
   const outreachRepo = OutreachRepo.open(join(config.dataDir, "outreach.sqlite"));
   outreachGate.repo = outreachRepo;
@@ -305,6 +335,7 @@ async function main(): Promise<void> {
     config,
     log,
     deliverNow: (replies) => deliverNow(replies),
+    morning: config.morningPicks ? held.morning : null,
     readSlots: chatClient ? modelSlotReader(chatClient) : undefined,
     readAnswers: chatClient ? modelAnswerReader(chatClient) : undefined,
     readProfile: chatClient ? modelProfileReader(chatClient) : undefined,

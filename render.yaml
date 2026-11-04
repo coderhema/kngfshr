@@ -32,6 +32,10 @@ services:
         value: "false"
       - key: EXA_API_KEY
         sync: false
+      - key: MORNING_PICKS
+        sync: false
+      - key: MORNING_PICKS_MAX_QUERIES
+        sync: false
       - key: TINYFISH_API_KEY
         sync: false
       - key: TINYFISH_AGENT

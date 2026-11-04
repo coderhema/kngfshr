@@ -38,6 +38,7 @@ export type Command =
   | { type: "check"; text: string }
   | { type: "announce"; send: boolean }
   | { type: "updates"; enabled: boolean }
+  | { type: "morning_picks"; enabled: boolean }
   | { type: "polls"; enabled: boolean }
   | { type: "reminders"; action: "list" | "off" | "done" | "later" }
   | { type: "founder"; rank: number }
@@ -132,6 +133,15 @@ export function parseCommand(text: string): Command {
       if (body.toLowerCase() === "off") return { type: "updates", enabled: false };
       if (body.toLowerCase() === "on") return { type: "updates", enabled: true };
       return { type: "unknown", raw: trimmed };
+    case "morning":
+    case "picks": {
+      const words = body.toLowerCase().replace(/[.!?]+$/g, "").trim();
+      const rest = head === "morning" ? words.replace(/^picks?\s*/, "") : words;
+      if (head === "morning" && !/^picks?\b/.test(words)) return { type: "unknown", raw: trimmed };
+      if (rest === "off" || rest === "stop") return { type: "morning_picks", enabled: false };
+      if (rest === "on" || rest === "start") return { type: "morning_picks", enabled: true };
+      return { type: "unknown", raw: trimmed };
+    }
     case "polls":
       if (body.toLowerCase() === "off") return { type: "polls", enabled: false };
       if (body.toLowerCase() === "on") return { type: "polls", enabled: true };
@@ -233,6 +243,8 @@ export function commandFingerprint(command: Command): string {
       return command.send ? "announce:send" : "announce";
     case "updates":
       return command.enabled ? "updates:on" : "updates:off";
+    case "morning_picks":
+      return command.enabled ? "morning_picks:on" : "morning_picks:off";
     case "polls":
       return command.enabled ? "polls:on" : "polls:off";
     case "reminders":

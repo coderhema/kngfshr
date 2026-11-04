@@ -446,6 +446,31 @@ CREATE TABLE IF NOT EXISTS people_last (
   payload TEXT NOT NULL,
   shown_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS morning_picks (
+  user_jid TEXT PRIMARY KEY,
+  enabled INTEGER,
+  last_sent_day TEXT NOT NULL DEFAULT '',
+  sends INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS morning_seen (
+  user_jid TEXT NOT NULL,
+  item_key TEXT NOT NULL,
+  sent_at INTEGER NOT NULL,
+  PRIMARY KEY (user_jid, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS morning_cache (
+  cache_key TEXT PRIMARY KEY,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS morning_usage (
+  day TEXT PRIMARY KEY,
+  queries INTEGER NOT NULL
+);
 `;
 
 const APPLICATION_SELECT = `
@@ -2018,6 +2043,93 @@ export class Store {
         hit ? 1 : 0,
         now,
       );
+  }
+
+  /** Morning picks switch. enabled is null until the student says on or off. */
+  morningState(userJid: string): { enabled: boolean | null; lastSentDay: string; sends: number } {
+    const row = this.db.prepare("SELECT enabled, last_sent_day, sends FROM morning_picks WHERE user_jid = ?").get(userJid);
+    if (!row) return { enabled: null, lastSentDay: "", sends: 0 };
+    const raw = row.enabled;
+    return {
+      enabled: raw === null || raw === undefined ? null : Number(raw) === 1,
+      lastSentDay: text(row, "last_sent_day"),
+      sends: integer(row, "sends"),
+    };
+  }
+
+  setMorningPicks(userJid: string, enabled: boolean, now: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO morning_picks (user_jid, enabled, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(user_jid) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at`,
+      )
+      .run(userJid, enabled ? 1 : 0, now);
+  }
+
+  /** Marks today's picks as taken. False when this day was already claimed, so a pick never goes out twice. */
+  claimMorningDay(userJid: string, day: string, now: number): boolean {
+    this.db
+      .prepare(`INSERT INTO morning_picks (user_jid, enabled, updated_at) VALUES (?, NULL, ?) ON CONFLICT(user_jid) DO NOTHING`)
+      .run(userJid, now);
+    const result = this.db
+      .prepare(`UPDATE morning_picks SET last_sent_day = ?, sends = sends + 1, updated_at = ? WHERE user_jid = ? AND last_sent_day <> ?`)
+      .run(day, now, userJid, day);
+    return Number(result.changes) > 0;
+  }
+
+  morningSeenKeys(userJid: string, since: number): Set<string> {
+    const rows = this.db
+      .prepare("SELECT item_key FROM morning_seen WHERE user_jid = ? AND sent_at >= ?")
+      .all(userJid, since);
+    return new Set(rows.map((row) => text(row, "item_key")));
+  }
+
+  rememberMorningSeen(userJid: string, keys: readonly string[], now: number): void {
+    const stmt = this.db.prepare(
+      `INSERT INTO morning_seen (user_jid, item_key, sent_at) VALUES (?, ?, ?)
+       ON CONFLICT(user_jid, item_key) DO UPDATE SET sent_at = excluded.sent_at`,
+    );
+    for (const key of keys) if (key) stmt.run(userJid, key, now);
+  }
+
+  /** Links already shown to this student in search results. */
+  shownListingUrls(userJid: string, since: number, limit = 500): string[] {
+    return this.db
+      .prepare(
+        `SELECT l.url FROM listings l JOIN searches s ON s.id = l.search_id
+         WHERE s.user_jid = ? AND s.created_at >= ? ORDER BY s.created_at DESC LIMIT ?`,
+      )
+      .all(userJid, since, limit)
+      .map((row) => text(row, "url"));
+  }
+
+  readMorningCache(key: string, since: number): string | null {
+    const row = this.db.prepare("SELECT payload FROM morning_cache WHERE cache_key = ? AND created_at >= ?").get(key, since);
+    return row ? text(row, "payload") : null;
+  }
+
+  writeMorningCache(key: string, payload: string, now: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO morning_cache (cache_key, payload, created_at) VALUES (?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, created_at = excluded.created_at`,
+      )
+      .run(key, payload, now);
+    this.db.prepare("DELETE FROM morning_cache WHERE created_at < ?").run(now - 3 * 86_400_000);
+  }
+
+  morningQueries(day: string): number {
+    const row = this.db.prepare("SELECT queries FROM morning_usage WHERE day = ?").get(day);
+    return row ? integer(row, "queries") : 0;
+  }
+
+  addMorningQueries(day: string, count: number): void {
+    this.db
+      .prepare(
+        `INSERT INTO morning_usage (day, queries) VALUES (?, ?)
+         ON CONFLICT(day) DO UPDATE SET queries = queries + excluded.queries`,
+      )
+      .run(day, count);
   }
 
   pinSent(userJid: string, jobKey: string): boolean {
