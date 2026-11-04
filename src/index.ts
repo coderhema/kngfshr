@@ -1,6 +1,5 @@
 import "./log-filter.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { TregClient } from "./tinyfish/treg.js";
 import { ExaClient } from "./exa/client.js";
 import { ExaWeb } from "./exa/web.js";
 import { adminId } from "./admin/profiles.js";
@@ -103,19 +102,16 @@ async function main(): Promise<void> {
   const held: { store: Store | null; morning: MorningPicks | null } = { store: null, morning: null };
   setEventSink((event) => held.store?.recordEvent(event, Date.now()));
   const outreachGate: { repo: OutreachRepo | null } = { repo: null };
-  const treg = config.tregToken ? new TregClient({ token: config.tregToken }) : null;
-  if (treg) log.info("treg is on as the Search/Fetch fallback.");
   // Exa reads the web when EXA_API_KEY is set. TinyFish only runs agents when TINYFISH_AGENT=on.
   const tinyFishKey = config.exaApiKey && !config.tinyFishAgent ? "" : config.tinyFishApiKey;
   const exaClient = config.exaApiKey ? new ExaClient({ apiKey: config.exaApiKey, log }) : null;
   const tinyfish: TinyFish = exaClient
     ? new ExaWeb({
         exa: exaClient,
-        treg,
-        agent: tinyFishKey ? new TinyFishClient({ apiKey: tinyFishKey, log, treg }) : null,
+        agent: tinyFishKey ? new TinyFishClient({ apiKey: tinyFishKey, log }) : null,
         log,
       })
-    : new TinyFishClient({ apiKey: config.tinyFishApiKey, log, treg });
+    : new TinyFishClient({ apiKey: config.tinyFishApiKey, log });
   const vault = new CvVault(config.cvDir);
   const pairing = new PairBoard();
   let cvServer: Server | null = null;
@@ -252,7 +248,6 @@ async function main(): Promise<void> {
   const refresher = new CatalogRefresher({
     store,
     client: new HttpSourceClient({
-      treg,
       // Exa is pay-per-call, not TinyFish credits: discovery and blocked boards use it, capped and cached.
       exa: config.exaApiKey ? tinyfish : null,
       ...(process.env.BACKGROUND_TINYFISH === "on" && !config.exaApiKey ? { tinyfish } : {}),

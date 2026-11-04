@@ -1,5 +1,4 @@
 import type { TinyFish } from "../tinyfish/client.js";
-import type { TregClient } from "../tinyfish/treg.js";
 import type { SearchHit } from "../types.js";
 import type { SourceClient } from "./types.js";
 
@@ -13,8 +12,6 @@ const PURPOSE =
 export const PAGE_USER_AGENT = "kngfshr/0.1 (+https://kngfshr.onrender.com)";
 const PAGE_TIMEOUT_MS = 20_000;
 const MAX_PAGE_BYTES = 4_000_000;
-/** treg extract is paid: at most this many board reads per rolling hour. */
-export const TREG_PAGE_CAP_PER_HOUR = 6;
 /** Exa discovery searches per rolling hour for background refresh. Each costs about $0.007. */
 export const EXA_SEARCH_CAP_PER_HOUR = 14;
 /** Exa page reads per rolling hour for boards that block plain HTTP. */
@@ -35,7 +32,6 @@ export class SourceFetchError extends Error {
 export class HttpSourceClient implements SourceClient {
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => number;
-  private tregReads: number[] = [];
   private exaSearches: number[] = [];
   private exaPages: number[] = [];
   private readonly searchCache = new Map<string, { at: number; hits: SearchHit[] }>();
@@ -44,7 +40,6 @@ export class HttpSourceClient implements SourceClient {
   constructor(
     private readonly options: {
       tinyfish?: TinyFish;
-      treg?: TregClient | null;
       /** Exa: discovery search and the reader for boards that block plain HTTP. Capped and cached. */
       exa?: BackgroundWeb | null;
       fetchImpl?: typeof fetch;
@@ -75,23 +70,13 @@ export class HttpSourceClient implements SourceClient {
     return response.json() as Promise<unknown>;
   }
 
-  /** Plain HTTP first (free). Then treg extract (capped), Exa contents (capped), then TinyFish when background TinyFish is on. */
+  /** Plain HTTP first (free). Then Exa contents (capped), then TinyFish when background TinyFish is on. */
   async fetchPage(url: string): Promise<string> {
     const failures: string[] = [];
     try {
       return await this.directPage(url);
     } catch (error) {
       failures.push(`http: ${messageOf(error)}`);
-    }
-    const treg = this.options.treg;
-    if (treg?.enabled() && this.tregAllowed()) {
-      try {
-        const page = await treg.extract(url);
-        if (page?.text.trim()) return page.text;
-        failures.push("treg: empty page");
-      } catch (error) {
-        failures.push(`treg: ${messageOf(error).slice(0, 80)}`);
-      }
     }
     const exa = this.options.exa;
     if (exa && this.allowed(this.exaPages, EXA_PAGE_CAP_PER_HOUR)) {
@@ -134,10 +119,6 @@ export class HttpSourceClient implements SourceClient {
     if (text.trim().length < 200) throw new SourceFetchError("empty page");
     if (/<title>\s*(?:just a moment|attention required)/i.test(text)) throw new SourceFetchError("bot challenge");
     return text.slice(0, MAX_PAGE_BYTES);
-  }
-
-  private tregAllowed(): boolean {
-    return this.allowed(this.tregReads, TREG_PAGE_CAP_PER_HOUR);
   }
 
   /** Rolling one-hour cap. Mutates the list in place. */

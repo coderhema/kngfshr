@@ -14,7 +14,7 @@ kngfshr reads the web through [Exa](https://exa.ai) when `EXA_API_KEY` is set. T
 | Structured posting/form/listing reads | `POST /contents` `summary.schema` (same JSON schemas the TinyFish agent used) |
 
 Per-URL failures come from `statuses[]`: `CRAWL_NOT_FOUND`/404/410 → page not found, 401/403/429 → site blocked, `*_TIMEOUT` → timeout.
-A 401 or 402 pauses Exa for 10 minutes and treg (when `TREG_TOKEN` is set) answers instead.
+A 401 or 402 pauses Exa for 10 minutes.
 Search stays under 8 requests a second (team limit 10 QPS); `/contents` under 60 (limit 100).
 
 Exa does not click, log in, or submit. Form filling uses the apply browser: Steel, then local Chrome.

@@ -25,8 +25,6 @@ export interface AppConfig {
    * Off by default: Exa reads pages and Steel fills forms.
    */
   tinyFishAgent: boolean;
-  /** treg team token: fallback for TinyFish Search/Fetch only. Empty turns it off. */
-  tregToken: string;
   authDir: string;
   databasePath: string;
   authMode: "qr" | "pairing";
@@ -203,7 +201,6 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     tinyFishApiKey: envValue(env, "TINYFISH_API_KEY"),
     exaApiKey: envValue(env, "EXA_API_KEY"),
     tinyFishAgent: envValue(env, "TINYFISH_AGENT").toLowerCase() === "on",
-    tregToken: envValue(env, "TREG_TOKEN"),
     authDir: storedPath(env, "AUTH_DIR", dataDir, "auth", "./data/auth"),
     databasePath: storedPath(env, "DATABASE_PATH", dataDir, "kngfshr.sqlite", "./data/kngfshr.sqlite"),
     authMode,
@@ -327,7 +324,6 @@ export function configForTests(overrides: Partial<AppConfig> = {}): AppConfig {
     tinyFishApiKey: "test-key",
     exaApiKey: "",
     tinyFishAgent: false,
-    tregToken: "",
     commandsPerWindow: 30,
     searchesPerWindow: 10,
     appliesPerWindow: 10,

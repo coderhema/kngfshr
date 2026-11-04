@@ -124,7 +124,7 @@ export function tapLogger(log: Logger): Logger {
 export function errorCategory(message: string): string {
   if (/context\.dev|people search|recruiter/i.test(message)) return "Context.dev";
   if (/tinyfish/i.test(message)) return "TinyFish";
-  if (/\btreg\b/i.test(message)) return "treg";
+  if (/\bexa\b/i.test(message)) return "Exa";
   if (/\b(?:llm|model|chat|openrouter|groq|openai|decision|jev|router|deepseek|gemini)\b/i.test(message)) return "LLM";
   if (/\b(?:whatsapp|baileys|socket|connection)\b/i.test(message)) return "WhatsApp";
   if (/\b(?:source|catalog|refresh|ats|board|fetch)\b/i.test(message)) return "Job sources";

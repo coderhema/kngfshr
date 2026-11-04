@@ -1,5 +1,4 @@
 import type { NeededField } from "../jobs/form.js";
-import type { TregClient } from "./treg.js";
 import { normalizeBlocker, normalizeFields } from "../jobs/form.js";
 import { SEARCH_EXCLUDE_DOMAINS, type JobSearchRequest } from "../jobs/search.js";
 import { APPLICATION_OUTPUT_SCHEMA } from "../jobs/apply.js";
@@ -331,7 +330,6 @@ export class TinyFishClient implements TinyFish {
       sleep?: (ms: number) => Promise<void>;
       log?: Logger;
       /** Fallback for Search and Fetch when TinyFish errors, is blocked, or returns nothing. Off when unset. */
-      treg?: TregClient | null;
     },
   ) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -347,66 +345,15 @@ export class TinyFishClient implements TinyFish {
     try {
       const hits = parseHits(await this.request(`${SEARCH_URL}?${params.toString()}`, { method: "GET" }, SEARCH_TIMEOUT_MS));
       this.note(`Search hits=${hits.length} ms=${Date.now() - started}`);
-      if (hits.length > 0) return hits;
-      return (await this.tregSearch(request)) ?? hits;
+      return hits;
     } catch (error) {
       const code = error instanceof TinyFishError ? error.code : "error";
       if (error instanceof TinyFishError && error.status === 429) {
         this.searchPausedUntil = Date.now() + (error.retryAfterSeconds ?? 60) * 1000;
       }
       this.warn(`Search failed status=${code} ms=${Date.now() - started}`);
-      const fallback = await this.tregSearch(request);
-      if (fallback && fallback.length > 0) return fallback;
       throw error;
     }
-  }
-
-  /** treg web search, or null when it is off or failed. Domain filters are applied here. */
-  private async tregSearch(request: JobSearchRequest): Promise<SearchHit[] | null> {
-    const treg = this.options.treg;
-    if (!treg?.enabled()) return null;
-    try {
-      const sites = request.includeDomains ?? [];
-      const query = sites.length > 0 ? `${request.query} ${sites.map((site) => `site:${site}`).join(" OR ")}` : request.query;
-      const hits = (await treg.search(query)).filter(
-        (hit) => sites.length === 0 || sites.some((site) => hit.siteName === site || hit.siteName.endsWith(`.${site}`)),
-      );
-      this.note(`Search fallback=treg hits=${hits.length}`);
-      return hits;
-    } catch {
-      this.warn("Search fallback=treg failed");
-      return null;
-    }
-  }
-
-  /** treg page read for URLs TinyFish could not fetch. */
-  private async tregPages(urls: readonly string[]): Promise<FetchedPage[]> {
-    const treg = this.options.treg;
-    if (!treg?.enabled() || urls.length === 0) return [];
-    const pages = await Promise.all(
-      urls.slice(0, 3).map(async (url) => {
-        try {
-          const page = await treg.extract(url);
-          if (!page) return null;
-          const fetched: FetchedPage = {
-            url,
-            finalUrl: url,
-            title: page.title,
-            description: "",
-            text: page.text,
-            publishedDate: "",
-            links: [],
-            iframeLinks: [],
-          };
-          return fetched;
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const ok = pages.filter((page): page is FetchedPage => page !== null);
-    this.note(`Fetch fallback=treg urls=${Math.min(urls.length, 3)} ok=${ok.length}`);
-    return ok;
   }
 
   private takeSearchSlot(): void {
@@ -455,18 +402,10 @@ export class TinyFishClient implements TinyFish {
       );
       parsed = readFetchBatch(body);
     } catch (error) {
-      const rescued = await this.tregPages(batch);
-      if (rescued.length === 0) throw error;
-      const got = new Set(rescued.map((page) => page.url));
-      return { pages: rescued, errors: batch.filter((url) => !got.has(url)).map((url) => ({ url, error: "fetch failed", status: null })) };
+      throw error;
     }
     this.note(`Fetch urls=${batch.length} ok=${parsed.pages.length} errors=${parsed.errors.length} ms=${Date.now() - started}`);
-    // Link checks need TinyFish's link list; treg only rescues reads.
-    if (parsed.errors.length === 0 || options.links) return parsed;
-    const rescued = await this.tregPages(parsed.errors.map((failure) => failure.url));
-    if (rescued.length === 0) return parsed;
-    const got = new Set(rescued.map((page) => page.url));
-    return { pages: [...parsed.pages, ...rescued], errors: parsed.errors.filter((failure) => !got.has(failure.url)) };
+    return parsed;
   }
 
   /** A posting as markdown. Null when Fetch could not read it. */
@@ -507,8 +446,6 @@ export class TinyFishClient implements TinyFish {
     );
     const page = readFetchPage(body);
     if (page.text.trim()) return page.text;
-    const rescued = (await this.tregPages([url]))[0];
-    if (rescued) return rescued.text;
     if (page.errorCode) throw new TinyFishError("TinyFish could not fetch that page", page.errorCode, 200);
     return "";
   }

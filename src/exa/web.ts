@@ -1,7 +1,7 @@
 /**
  * Search, page reads, listing scrapes, and posting extraction through Exa.
  *
- * Order for every read: Exa first, then treg when it is configured. Agent runs (startApplication,
+ * Every read uses Exa. Agent runs (startApplication,
  * getRun, cancelRun, confirmationImage) are not web reads: they go to the optional `agent`
  * (TinyFish) only when it is passed in, and fail with AGENT_DISABLED otherwise. Form filling is
  * done by the apply browser (Steel first), not here.
@@ -10,7 +10,6 @@
 import type { ProxyCountry } from "../config.js";
 import { jobPageFromContent } from "../jobs/page.js";
 import { SEARCH_EXCLUDE_DOMAINS, type JobSearchRequest } from "../jobs/search.js";
-import type { TregClient } from "../tinyfish/treg.js";
 import {
   FETCH_MAX_URLS,
   FORM_SCHEMA,
@@ -45,7 +44,6 @@ const POSTING_LIVECRAWL_MS = 15_000;
 const LINK_LIVECRAWL_MS = 12_000;
 const PAGE_TEXT_CHARS = 60_000;
 const PAGE_LINKS = 100;
-const TREG_PAGE_LIMIT = 3;
 
 const POSTING_SUMMARY = [
   "This page should be one job, internship, graduate programme, fellowship, or scholarship posting.",
@@ -72,7 +70,6 @@ const META_SUMMARY = [
 
 export interface ExaWebOptions {
   exa: ExaClient;
-  treg?: TregClient | null;
   /** TinyFish agent, only when TINYFISH_AGENT=on. Null keeps every agent call off. */
   agent?: TinyFish | null;
   log?: Logger;
@@ -90,12 +87,9 @@ export class ExaWeb implements TinyFish {
       // retries without the filter; the bot still applies its own posted window afterwards.
       if (hits.length === 0 && request.postedWithinHours) hits = await this.exaSearch(request, false);
       this.note(`Exa search hits=${hits.length} ms=${this.now() - started}`);
-      if (hits.length > 0) return hits;
-      return (await this.tregSearch(request)) ?? hits;
+      return hits;
     } catch (error) {
       this.warn(`Exa search failed status=${errorTag(error)} ms=${this.now() - started}`);
-      const fallback = await this.tregSearch(request);
-      if (fallback && fallback.length > 0) return fallback;
       throw asTinyFishError(error);
     }
   }
@@ -117,22 +111,6 @@ export class ExaWeb implements TinyFish {
     return results.map(toSearchHit).filter((hit): hit is SearchHit => hit !== null);
   }
 
-  private async tregSearch(request: JobSearchRequest): Promise<SearchHit[] | null> {
-    const treg = this.options.treg;
-    if (!treg?.enabled()) return null;
-    try {
-      const sites = request.includeDomains ?? [];
-      const query = sites.length > 0 ? `${request.query} ${sites.map((site) => `site:${site}`).join(" OR ")}` : request.query;
-      const hits = (await treg.search(query)).filter(
-        (hit) => sites.length === 0 || sites.some((site) => hit.siteName === site || hit.siteName.endsWith(`.${site}`)),
-      );
-      this.note(`Search fallback=treg hits=${hits.length}`);
-      return hits;
-    } catch {
-      this.warn("Search fallback=treg failed");
-      return null;
-    }
-  }
 
   async fetchContents(urls: readonly string[], options: FetchOptions): Promise<FetchBatch> {
     const batch = [...new Set(urls)].slice(0, FETCH_MAX_URLS);
@@ -149,18 +127,10 @@ export class ExaWeb implements TinyFish {
       parsed = toBatch(batch, await this.options.exa.contents(batch, exaOptions));
     } catch (error) {
       this.warn(`Exa contents failed status=${errorTag(error)} ms=${this.now() - started}`);
-      const rescued = await this.tregPages(batch);
-      if (rescued.length === 0) throw asTinyFishError(error);
-      const got = new Set(rescued.map((page) => page.url));
-      return { pages: rescued, errors: batch.filter((url) => !got.has(url)).map((url) => ({ url, error: "fetch failed", status: null })) };
+      throw asTinyFishError(error);
     }
     this.note(`Exa contents urls=${batch.length} ok=${parsed.pages.length} errors=${parsed.errors.length} ms=${this.now() - started}`);
-    // Link checks need the status of the page itself; treg only rescues reads.
-    if (parsed.errors.length === 0 || options.links) return parsed;
-    const rescued = await this.tregPages(parsed.errors.filter((failure) => failure.status !== 404 && failure.status !== 410).map((failure) => failure.url));
-    if (rescued.length === 0) return parsed;
-    const got = new Set(rescued.map((page) => page.url));
-    return { pages: [...parsed.pages, ...rescued], errors: parsed.errors.filter((failure) => !got.has(failure.url)) };
+    return parsed;
   }
 
   async readPosting(url: string): Promise<FetchedPage | null> {
@@ -193,15 +163,11 @@ export class ExaWeb implements TinyFish {
       });
       const result = results[0];
       if (result && (result.text.trim() || result.links.length > 0)) return withAnchors(result);
-      const rescued = (await this.tregPages([url]))[0];
-      if (rescued) return rescued.text;
       const failed = statuses.find((status) => status.status === "error");
       if (failed) throw new TinyFishError("Exa could not fetch that page", statusCode(failed), failed.httpStatusCode ?? 200);
       return "";
     } catch (error) {
       if (error instanceof TinyFishError) throw error;
-      const rescued = (await this.tregPages([url]))[0];
-      if (rescued) return rescued.text;
       throw asTinyFishError(error);
     }
   }
@@ -225,7 +191,7 @@ export class ExaWeb implements TinyFish {
       throwOnPageStatus(summary.object, "");
       return withPosted(readJobPage(summary.object, url), summary.result);
     }
-    const page = summary?.result.text ? jobPageFromContent(pageDocument(summary.result), url) : await this.tregJobPage(url);
+    const page = summary?.result.text ? jobPageFromContent(pageDocument(summary.result), url) : null;
     if (page) return page;
     throw new TinyFishError("The job page could not be read", "NOT_A_POSTING", 200);
   }
@@ -237,7 +203,7 @@ export class ExaWeb implements TinyFish {
       const form = readApplicationForm(summary.object, url);
       return { ...form, posted: form.posted || summary.result.publishedDate.slice(0, 10) };
     }
-    const page = summary?.result.text ? jobPageFromContent(pageDocument(summary.result), url) : await this.tregJobPage(url);
+    const page = summary?.result.text ? jobPageFromContent(pageDocument(summary.result), url) : null;
     if (page) return { ...page, blocker: "none", blockerNote: "", fields: [] };
     throw new TinyFishError("The application page could not be read", "NOT_A_POSTING", 200);
   }
@@ -287,7 +253,6 @@ export class ExaWeb implements TinyFish {
       });
     } catch (error) {
       this.warn(`Exa summary failed status=${errorTag(error)} ms=${this.now() - started}`);
-      if (this.options.treg?.enabled()) return null;
       throw asTinyFishError(error);
     }
     const result = response.results[0];
@@ -296,7 +261,7 @@ export class ExaWeb implements TinyFish {
     if (!result) {
       if (failed) {
         const code = statusCode(failed);
-        if (code === "PAGE_NOT_FOUND" || !this.options.treg?.enabled()) {
+        if (code) {
           throw new TinyFishError("Exa could not read that page", code, failed.httpStatusCode ?? 200);
         }
       }
@@ -305,29 +270,7 @@ export class ExaWeb implements TinyFish {
     return { result, object: summaryObject(result.summary) };
   }
 
-  private async tregJobPage(url: string): Promise<JobPage | null> {
-    const page = (await this.tregPages([url]))[0];
-    if (!page) return null;
-    return jobPageFromContent([page.title ? `# ${page.title}` : "", page.text].filter(Boolean).join("\n\n"), url);
-  }
 
-  private async tregPages(urls: readonly string[]): Promise<FetchedPage[]> {
-    const treg = this.options.treg;
-    if (!treg?.enabled() || urls.length === 0) return [];
-    const pages = await Promise.all(
-      urls.slice(0, TREG_PAGE_LIMIT).map(async (url): Promise<FetchedPage | null> => {
-        try {
-          const page = await treg.extract(url);
-          return page ? { url, finalUrl: url, title: page.title, description: "", text: page.text, publishedDate: "", links: [], iframeLinks: [] } : null;
-        } catch {
-          return null;
-        }
-      }),
-    );
-    const ok = pages.filter((page): page is FetchedPage => page !== null);
-    this.note(`Fetch fallback=treg urls=${Math.min(urls.length, TREG_PAGE_LIMIT)} ok=${ok.length}`);
-    return ok;
-  }
 
   private note(message: string): void {
     (this.options.log ?? silentLogger).info(message);

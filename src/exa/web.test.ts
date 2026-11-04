@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import { TinyFishError, explainTinyFish, type TinyFish } from "../tinyfish/client.js";
-import type { TregClient } from "../tinyfish/treg.js";
 import { ExaClient } from "./client.js";
 import { ExaWeb } from "./web.js";
 
@@ -19,14 +18,6 @@ function exaWith(handler: (url: string, body: Record<string, unknown>) => { stat
 }
 
 const NOW = Date.parse("2026-11-04T12:00:00.000Z");
-
-function fakeTreg(): TregClient {
-  return {
-    enabled: () => true,
-    search: async () => [{ title: "From treg", siteName: "treg.example", url: "https://treg.example/job", snippet: "" }],
-    extract: async (url: string) => ({ url, title: "Treg page", text: "Treg text" }),
-  } as unknown as TregClient;
-}
 
 describe("ExaWeb", () => {
   it("searches with a publish-date window, includeDomains, and location", async () => {
@@ -59,12 +50,6 @@ describe("ExaWeb", () => {
     expect(calls[0]?.body.startPublishedDate).toBeDefined();
     expect(calls[1]?.body.startPublishedDate).toBeUndefined();
     expect(hits[0]?.url).toBe("https://boards.greenhouse.io/acme/jobs/2");
-  });
-
-  it("falls back to treg when Exa fails", async () => {
-    const { exa } = exaWith(() => ({ status: 503, body: { error: "overloaded", tag: "SERVICE_OVERLOADED" } }));
-    const hits = await new ExaWeb({ exa, treg: fakeTreg() }).search({ query: "intern", purpose: "p" });
-    expect(hits[0]?.title).toBe("From treg");
   });
 
   it("maps Exa credit errors to the codes the bot explains", async () => {
