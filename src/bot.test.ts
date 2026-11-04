@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stepFailureText } from "./jobs/apply.js";
 import { startOfLagosDay } from "./jobs/apply-queue.js";
 import { emptyDraft } from "./jobs/search-draft.js";
 import { CareerGuide } from "./chat/converse.js";
@@ -2949,6 +2950,84 @@ describe("KngfshrBot", () => {
     const text = clear.map((reply) => reply.text).join("\n");
     expect(text).toContain('I heard: "Good."');
     expect(text).toContain("Application received");
+  });
+
+  it("a held submit the site rejected names the reason and gives today's try back; an unclear one keeps it", async () => {
+    for (const [step, notes, counted] of [
+      ["submit", 'The site didn\'t accept the form. It said: "Cannot submit your application due to validation issues". Nothing was submitted.', 0],
+      ["submit_unclear", "I clicked Submit, but the site showed no confirmation and no error. It may or may not have gone through, so check your email for a confirmation before you retry.", 1],
+    ] as const) {
+      const { bot, store } = setup(
+        {},
+        {
+          browser: {
+            holdsBeforeSubmit: () => true,
+            async startApplication() {
+              return { taskId: "browser-1" };
+            },
+            async applicationRun() {
+              return { runId: "browser-1", status: "COMPLETED", result: { submitted: false, ready: true, confirmation: "Filled. Waiting for confirm.", notes: "", step: "confirm" } };
+            },
+            async cancelApplication() {},
+            async confirmationImage() {
+              return Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0xd9]);
+            },
+            async submitFilled(taskId) {
+              return { runId: taskId, status: "FAILED", result: { submitted: false, confirmation: "", notes, screenshot: "", step }, errorMessage: stepFailureText(step, notes) };
+            },
+          },
+        },
+      );
+      await saveProfile(bot);
+      await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+      await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+      await bot.refreshApplications();
+      const replies = await bot.handle(message({ id: "go", text: "good" }), BOT);
+      const text = replies.map((reply) => reply.text).join("\n");
+      expect(text).not.toContain("without a clear submission");
+      expect(text).toContain(step === "submit" ? "validation issues" : "check your email for a confirmation");
+      expect(store.applyUsesSince(USER, NOW - 1000)).toBe(counted);
+    }
+  });
+
+  it("asks for the code the site emailed after Submit and keeps the page open", async () => {
+    let asked = false;
+    const { bot, store } = setup(
+      {},
+      {
+        browser: {
+          holdsBeforeSubmit: () => true,
+          async startApplication() {
+            return { taskId: "browser-1" };
+          },
+          async applicationRun() {
+            return { runId: "browser-1", status: "COMPLETED", result: { submitted: false, ready: true, confirmation: "Filled. Waiting for confirm.", notes: "", step: "confirm" } };
+          },
+          async cancelApplication() {},
+          async confirmationImage() {
+            return Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0xd9]);
+          },
+          pendingAsk: () => (asked ? { label: "Verification code (check your email)", options: [], kind: "text" } : null),
+          async submitFilled(taskId) {
+            asked = true;
+            return {
+              runId: taskId,
+              status: "COMPLETED",
+              result: { submitted: false, confirmation: "", notes: "code", screenshot: "", step: "email_code", asks: [{ label: "Verification code (check your email)", options: [] }] },
+            };
+          },
+        },
+      },
+    );
+    await saveProfile(bot);
+    await bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
+    await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
+    await bot.refreshApplications();
+    const replies = await bot.handle(message({ id: "go", text: "good" }), BOT);
+    const text = replies.map((reply) => reply.text).join("\n");
+    expect(text).toContain("sent a verification code");
+    expect(text).toContain("Verification code (check your email)");
+    expect(store.latestByStatus(USER, "running")?.summary).toBe("ask:Verification code (check your email)");
   });
 
   it("does not download a voice note when Deepgram is off", async () => {

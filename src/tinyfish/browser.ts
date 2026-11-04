@@ -152,21 +152,30 @@ export class TinyFishBrowser implements ApplyFiller {
   async submitFilled(taskId: string): Promise<RunSnapshot | null> {
     const held = this.held.get(taskId);
     if (!held) return null;
+    let keep = false;
     try {
-      const filled = await submitFilledPage(held.page);
+      const filled = await submitFilledPage(held.page, { profile: withExtras(profileFromTask(held.task), held.extras) });
+      // A code the site emailed, or a second page of questions after Submit: keep the page and ask the student.
+      const ask = filled.submitted ? null : (filled.asks[0] ?? null);
+      keep = ask !== null;
+      if (ask) held.ask = ask;
       const snapshot: RunSnapshot = {
         runId: taskId,
-        status: filled.submitted ? "COMPLETED" : "FAILED",
+        status: filled.submitted || keep ? "COMPLETED" : "FAILED",
         result: {
           submitted: filled.submitted,
           confirmation: filled.confirmation,
           notes: filled.notes,
           screenshot: "",
           step: filled.step,
+          ...(filled.wall ? { blocker: filled.wall } : {}),
+          ...(keep ? { asks: filled.asks } : {}),
+          fields: filled.filled,
         },
-        ...(filled.submitted ? {} : { errorMessage: stepFailureText(filled.step || "submit", filled.notes) }),
+        ...(filled.submitted || keep ? {} : { errorMessage: stepFailureText(filled.step || "submit", filled.notes) }),
       };
       this.runs.set(taskId, { status: snapshot.status, result: snapshot.result, errorMessage: snapshot.errorMessage, image: filled.image });
+      this.options.log.info(`Held submit: ${filled.submitted ? "confirmed" : `stopped at ${filled.step || "submit"}`} on ${hostOf(held.page.url())}.`);
       return snapshot;
     } catch {
       const errorMessage = stepFailureText("submit", "The browser session failed.");
@@ -174,7 +183,7 @@ export class TinyFishBrowser implements ApplyFiller {
       this.options.log.warn("TinyFish browser submit failed.");
       return { runId: taskId, status: "FAILED", errorMessage };
     } finally {
-      await this.dropHeld(taskId);
+      if (!keep) await this.dropHeld(taskId);
     }
   }
 
@@ -568,4 +577,13 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+/** Host only, for logs: never a path or query that could carry a student's details. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "unknown host";
+  }
 }

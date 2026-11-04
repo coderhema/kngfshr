@@ -106,7 +106,7 @@ export interface FillResult {
   filled: FilledValue[];
 }
 
-const SUBMIT = /^(apply|apply now|submit|submit application|submit my application|send|send application|send my application|finish|complete application)$/i;
+const SUBMIT = /^(apply|apply now|submit|submit application|submit my application|send|send application|send my application|finish|complete application|verify|verify code|verify and submit|confirm and submit)$/i;
 /** Steps before the last page of a multi-step form (SmartRecruiters, Workable, Teamtailor). */
 const NEXT_STEP = /^(next|continue|next step|save and continue|save & continue|review|review application)$/i;
 const MAX_FORM_STEPS = 5;
@@ -311,27 +311,126 @@ async function fillOnce(page: SteelPage, input: FillInput): Promise<FillResult> 
     };
   }
 
-  const clicked = await page.click(SUBMIT);
-  if (!clicked) return halted(page, "submit", "I could not find a submit button, so nothing was submitted.", null, filled);
-  await page.wait(300);
-  if (await captchaStillBlocking(page, input, "confirm")) {
-    return halted(page, "captcha", "The site asked for a captcha.", "captcha", filled);
+  return clickSubmitAndRead(page, input, filled, fields);
+}
+
+/**
+ * Click Submit and read what the site did: a thank-you page, a captcha, a login wall, an emailed code,
+ * a validation error, or a second page of questions (filled from the profile, else asked).
+ */
+async function clickSubmitAndRead(page: SteelPage, input: FillInput, filled: FilledValue[], before: readonly PageField[]): Promise<FillResult> {
+  let known = new Set(before.map((field) => field.id));
+  for (let round = 0; round < 3; round += 1) {
+    const startUrl = page.url();
+    const clicked = await page.click(SUBMIT);
+    if (!clicked) {
+      return round === 0
+        ? halted(page, "submit", "I could not find a submit button, so nothing was submitted.", null, filled)
+        : halted(page, "submit_unclear", "I answered the extra questions but could not find the final submit button. It may not have gone through.", null, filled);
+    }
+    await page.wait(300);
+    if (await captchaStillBlocking(page, input, "confirm")) {
+      return halted(page, "captcha", "After Submit the site showed a \"verify you're human\" check that I couldn't clear. Nothing was confirmed.", "captcha", filled);
+    }
+    const after = await settleAfterSubmit(page);
+    const fields = await page.fields();
+    const state = afterSubmitState(after, page.url(), fields, startUrl);
+    switch (state.kind) {
+      case "confirmed":
+        return { submitted: true, confirmation: state.line, notes: "", image: await page.screenshot(), readyToSubmit: false, step: "", asks: [], wall: null, filled };
+      case "wall":
+        return halted(page, "sign_in", state.notes, state.wall, filled);
+      case "email_code":
+        return {
+          ...(await halted(page, "email_code", state.notes, null, filled)),
+          asks: [{ label: EMAIL_CODE_LABEL, options: [], kind: "text" }],
+        };
+      case "rejected":
+        return halted(page, "submit", state.notes, null, filled);
+      case "unclear": {
+        // A second page of questions after Submit (SmartRecruiters screening, Workable): fill it and submit again.
+        const fresh = fields.filter((field) => !known.has(field.id) && field.kind !== "hidden" && field.kind !== "password");
+        if (fresh.length === 0 || !fresh.some((field) => field.required)) {
+          return halted(page, "submit_unclear", state.notes, null, filled);
+        }
+        known = new Set(fields.map((field) => field.id));
+        const written = await writeFields(page, fresh, input.profile);
+        filled.push(...written.filled);
+        if (written.asks.length > 0) {
+          const first = written.asks[0];
+          return {
+            ...(await halted(page, "screening", first ? `After Submit the site asked one more question: ${first.label}.` : "After Submit the site asked more questions.", null, filled)),
+            asks: written.asks,
+          };
+        }
+        continue;
+      }
+      default:
+        return assertNever(state);
+    }
   }
-  const after = await settleAfterSubmit(page);
-  const again = confirmed(after, page.url()) ? null : blockerFrom(after, page.url(), await page.fields());
-  if (again) return halted(page, again.step, again.notes, again.wall, filled);
-  if (!confirmed(after, page.url())) return halted(page, "submit", "The run finished without a clear submission.", null, filled);
+  return halted(page, "submit_unclear", "The site kept asking for more after Submit, so I stopped. It may not have gone through.", null, filled);
+}
+
+/** Label of the ask for a code the site emailed after Submit. valueFor writes the answer into a code box. */
+export const EMAIL_CODE_LABEL = "Verification code (check your email)";
+
+export type AfterSubmit =
+  | { kind: "confirmed"; line: string }
+  | { kind: "wall"; wall: "login" | "account"; notes: string }
+  | { kind: "email_code"; notes: string }
+  | { kind: "rejected"; notes: string }
+  | { kind: "unclear"; notes: string };
+
+const EMAIL_CODE =
+  /\b(?:sent (?:you )?an? (?:authentication|verification|security|one[- ]time|6[- ]digit) code|(?:authentication|verification) code (?:to|on) your e-?mail|enter the (?:\d[- ]digit )?code (?:we|that we) (?:sent|e-?mailed)|check your e-?mail for (?:a|the) (?:code|verification)|verify your e-?mail(?: address)? to (?:submit|continue|complete))\b/i;
+const SITE_REJECTED =
+  /\b(?:cannot submit your application[^.\n]*|could not submit your application[^.\n]*|unable to submit your application[^.\n]*|there (?:was|were) (?:an )?(?:error|problems?)[^.\n]{0,60}(?:submit|application)[^.\n]*|please (?:correct|fix|review) the (?:errors?|highlighted fields?|fields? below)[^.\n]*|an error occurred, please try again[^.\n]*|something went wrong[^.\n]*)/i;
+const FIELD_ERROR = /^(?:[^\n]{0,60}\b(?:is required|required field|this field is required|please enter a valid [^\n]{0,40}|invalid (?:e-?mail|phone(?: number)?|value|format)|must be a valid [^\n]{0,40}|e-?mails? (?:do not|don't) match))\s*$/im;
+const WEAK_SUCCESS = /\b(?:thank you|thanks|success(?:fully)?|submitted|received|we'?ll be in touch|confirmation)\b/i;
+
+/** What the page shows after a Submit click. Pure, so each site's wording can be tested. */
+export function afterSubmitState(text: string, url: string, fields: readonly PageField[], beforeUrl = ""): AfterSubmit {
+  if (confirmed(text, url)) return { kind: "confirmed", line: confirmationLine(text) };
+  const wall = pageWall(text, url, fields);
+  if (wall === "login" || wall === "account") {
+    if (!skipsSignIn(url)) {
+      return {
+        kind: "wall",
+        wall,
+        notes:
+          wall === "account"
+            ? "After Submit the site asked you to create an account before it accepts the application. Nothing was confirmed."
+            : "After Submit the site asked you to sign in before it accepts the application. Nothing was confirmed.",
+      };
+    }
+  }
+  if (EMAIL_CODE.test(text)) {
+    return { kind: "email_code", notes: "After Submit the site emailed you a verification code and wants it before it accepts the application." };
+  }
+  const rejected = text.match(SITE_REJECTED)?.[0] ?? text.match(FIELD_ERROR)?.[0] ?? "";
+  if (rejected) {
+    const said = rejected.replace(/\s+/g, " ").trim().slice(0, 160);
+    return { kind: "rejected", notes: `The site didn't accept the form. It said: "${said}". Nothing was submitted.` };
+  }
+  // The form is gone and the page moved on with a thank-you-ish word: the site took it.
+  const moved = beforeUrl !== "" && pathOf(beforeUrl) !== pathOf(url);
+  if (moved && !formFields(fields) && WEAK_SUCCESS.test(text) && !captchaMention(text)) {
+    return { kind: "confirmed", line: confirmationLine(text) };
+  }
   return {
-    submitted: true,
-    confirmation: confirmationLine(after),
-    notes: "",
-    image: await page.screenshot(),
-    readyToSubmit: false,
-    step: "",
-    asks: [],
-    wall: null,
-    filled,
+    kind: "unclear",
+    notes: "I clicked Submit, but the site showed no confirmation and no error. It may or may not have gone through, so check your email for a confirmation before you retry.",
   };
+}
+
+function pathOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.hostname}${parsed.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return url;
+  }
 }
 
 /** A login or create-account wall, or a captcha. Password values are never read. */
@@ -348,14 +447,20 @@ export function pageWall(text: string, url: string, fields: readonly PageField[]
 /** Click submit on a form that was already filled. Does not read or write password fields. */
 export async function submitFilledPage(
   page: SteelPage,
-  options: { captchaWaitMs?: number; onCaptcha?: () => Promise<"clear" | "blocked">; dryRun?: boolean } = {},
+  options: {
+    captchaWaitMs?: number;
+    onCaptcha?: () => Promise<"clear" | "blocked">;
+    dryRun?: boolean;
+    /** Answers for a second page of questions that opens after Submit. */
+    profile?: FillProfile;
+  } = {},
 ): Promise<FillResult> {
   const fields = await page.fields();
   const blocked = blockerFrom(await page.text(), page.url(), fields);
   if (blocked) return halted(page, blocked.step, blocked.notes, blocked.wall, []);
   const input: FillInput = {
     startUrl: page.url(),
-    profile: profileFromTask(""),
+    profile: options.profile ?? profileFromTask(""),
     cvPath: "",
     captchaWaitMs: options.captchaWaitMs ?? 0,
     ...(options.onCaptcha ? { onCaptcha: options.onCaptcha } : {}),
@@ -376,27 +481,7 @@ export async function submitFilledPage(
     const notes = state === "enabled" ? "Dry run: the submit button is ready. Not clicked." : state === "disabled" ? "Dry run: the submit button is disabled." : "Dry run: no submit button found.";
     return { ...(await halted(page, "submit", notes, null, [])), readyToSubmit: state === "enabled" };
   }
-  const clicked = await page.click(SUBMIT);
-  if (!clicked) return halted(page, "submit", "I could not find a submit button, so nothing was submitted.", null, []);
-  await page.wait(300);
-  if (await captchaStillBlocking(page, input, "confirm")) {
-    return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
-  }
-  const after = await settleAfterSubmit(page);
-  const again = confirmed(after, page.url()) ? null : blockerFrom(after, page.url(), await page.fields());
-  if (again) return halted(page, again.step, again.notes, again.wall, []);
-  if (!confirmed(after, page.url())) return halted(page, "submit", "The run finished without a clear submission.", null, []);
-  return {
-    submitted: true,
-    confirmation: confirmationLine(after),
-    notes: "",
-    image: await page.screenshot(),
-    readyToSubmit: false,
-    step: "",
-    asks: [],
-    wall: null,
-    filled: [],
-  };
+  return clickSubmitAndRead(page, input, [], await page.fields());
 }
 
 async function halted(
@@ -596,6 +681,8 @@ function isSearchField(field: PageField): boolean {
 
 function valueFor(field: PageField, profile: FillProfile): string {
   const text = field.label.toLowerCase();
+  const code = profile.extras[EMAIL_CODE_LABEL]?.trim() ?? "";
+  if (code && isCodeBox(field)) return code.replace(/\s+/g, "");
   const extra = Object.entries(profile.extras)
     .filter(([key, value]) => key.length > 1 && value.trim() && text.includes(key.toLowerCase()))
     .sort((left, right) => right[0].length - left[0].length)[0];
@@ -620,6 +707,14 @@ function valueFor(field: PageField, profile: FillProfile): string {
   if (/\bskills?\b/.test(text) && !/\b(rate|proficiency|level of skill|coding)\b/.test(text)) return profile.skills;
   if (/^(education|degree|level|qualification)\b/.test(text)) return degreeChoice(profile.level);
   return "";
+}
+
+/** A one-time code box: "Authentication code", "Enter code", an input named otp. Never a postal or promo code. */
+export function isCodeBox(field: Pick<PageField, "label" | "name" | "kind">): boolean {
+  if (field.kind !== "text" && field.kind !== "number" && field.kind !== "tel") return false;
+  const text = `${field.label} ${field.name ?? ""}`.toLowerCase();
+  if (/\b(zip|postal|post|promo|coupon|discount|referral|country|area|dial|sort)\b/.test(text)) return false;
+  return /\b(otp|one[- ]time|passcode|verification|authentication|security code|enter (?:the )?code|code)\b/.test(text);
 }
 
 /** A URL, number, or date control only receives a value of that type. "Yes" is not one of those. */
@@ -792,11 +887,11 @@ function blockerFrom(
 }
 
 /** A challenge the student or Steel must solve. A footer badge is not one of these. */
-function captchaChallenge(text: string): boolean {
+export function captchaChallenge(text: string): boolean {
   return (
     /\b(not a robot|verify you are human|please (?:solve|complete) the captcha|i'?m not a robot|select all (?:images|squares))\b/i.test(text) ||
     // SmartRecruiters / DataDome bot check.
-    /\bverification required\b[\s\S]{0,400}\bunusual activity\b/i.test(text)
+    /\bverification required\b[\s\S]{0,400}\b(?:unusual activity|audio verification|visual verification|slide right)\b/i.test(text)
   );
 }
 
@@ -816,9 +911,30 @@ async function settleAfterSubmit(page: SteelPage, budgetMs = 8_000): Promise<str
 }
 
 export function confirmed(text: string, url = ""): boolean {
-  if (/\/confirmation(?:[/?#]|$)|[?&]submitted=true/i.test(url)) return true;
-  return /\b(thank you for applying|thanks for applying|application (?:has been |was )?received|successfully submitted|we have received your application|your application has been submitted|application has been submitted|thanks? you for your application|your application (?:has been |was )?sent|application sent successfully|we'?ve received your application)\b/i.test(text);
+  // SmartRecruiters oneclick-ui routes to .../publication/<uuid>/success; others use /confirmation or /thank-you.
+  if (/\/(?:confirmation|success|thank-?you|thanks|application-submitted)(?:[/?#]|$)|[?&]submitted=true/i.test(url)) return true;
+  return CONFIRMED_TEXT.test(text);
 }
+
+const CONFIRMED_PHRASES = [
+  "thank you for applying",
+  "thanks for applying",
+  "application (?:has been |was )?received",
+  "successfully submitted",
+  "submitted successfully",
+  "we have received your application",
+  "your application has been submitted",
+  "application has been submitted",
+  "thanks? you for your application",
+  "your application (?:has been |was )?sent",
+  "application sent successfully",
+  "we'?ve received your application",
+  // SmartRecruiters: "Application submitted!" / "Your application for <job> at <brand> has been submitted successfully."
+  "application submitted",
+  "your application for [^\\n]{1,160}? (?:has been|was) (?:successfully )?(?:submitted|received|sent)",
+  "you(?:'ve| have) successfully applied",
+];
+const CONFIRMED_TEXT = new RegExp(`\\b(?:${CONFIRMED_PHRASES.join("|")})\\b`, "i");
 
 function confirmationLine(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { fillConfirmedApplication, pageWall, profileFromTask, submitFilledPage, type PageField, type SteelPage } from "./fill.js";
+import { afterSubmitState, confirmed, EMAIL_CODE_LABEL, fillConfirmedApplication, isCodeBox, pageWall, profileFromTask, submitFilledPage, type PageField, type SteelPage } from "./fill.js";
 import { screeningAnswer } from "./screening.js";
 
 const PROFILE = profileFromTask(
@@ -804,5 +804,138 @@ describe("SmartRecruiters controls", () => {
     });
     expect(control.required).toBe(true);
     expect(control.label).toMatch(/personal data/);
+  });
+});
+
+describe("after Submit", () => {
+  const SR_FORM = "https://jobs.smartrecruiters.com/oneclick-ui/company/Acme/publication/2a99b515-90a4-4d55-aba9-73704c7de33e";
+  const SR_DONE =
+    "Application submitted!\nYour application for Senior Product Engineer at Acme has been submitted successfully. You'll receive a confirmation email shortly.";
+
+  it("recognises the SmartRecruiters success page by its URL and its wording", () => {
+    expect(confirmed("", `${SR_FORM}/success`)).toBe(true);
+    expect(confirmed("", `${SR_FORM}/success?dcr_ci=Acme`)).toBe(true);
+    expect(confirmed(SR_DONE, SR_FORM)).toBe(true);
+    expect(confirmed("Application submitted successfully", "")).toBe(true);
+    expect(confirmed("", "https://apply.workable.com/acme/j/123/thank-you")).toBe(true);
+    // The form itself, and other jobs' wording, are not a confirmation.
+    expect(confirmed("Apply for this job. Submit application", SR_FORM)).toBe(false);
+    expect(confirmed("Applications submitted after Friday are not read", "https://jobs.example/customer-success/apply")).toBe(false);
+    const state = afterSubmitState(SR_DONE, `${SR_FORM}/success`, [], SR_FORM);
+    expect(state).toEqual({ kind: "confirmed", line: expect.stringContaining("submitted successfully") });
+  });
+
+  it("names an emailed code, a site validation error, and a sign-up wall instead of the generic failure", () => {
+    expect(afterSubmitState("We have sent you an authentication code on your email address. To submit the form please provide it below.", SR_FORM, [], SR_FORM).kind).toBe("email_code");
+    const rejected = afterSubmitState(
+      "Cannot submit your application due to validation issues. Please review and update parts of your application listed below, then try once again.",
+      SR_FORM,
+      [{ id: "email", kind: "email", label: "Email", required: true }],
+      SR_FORM,
+    );
+    expect(rejected.kind).toBe("rejected");
+    expect("notes" in rejected && rejected.notes).toMatch(/Cannot submit your application due to validation issues.*Nothing was submitted/);
+    expect(afterSubmitState("Email\nThis field is required", "https://jobs.example/apply", [], "https://jobs.example/apply").kind).toBe("rejected");
+    const wall = afterSubmitState(
+      "Create an account to continue. Password",
+      "https://jobs.example/register",
+      [{ id: "pw", kind: "password", label: "Password", required: true }],
+      "https://jobs.example/apply",
+    );
+    expect(wall.kind).toBe("wall");
+  });
+
+  it("treats a moved page with the form gone and a thank-you word as submitted, and says 'unclear' otherwise", () => {
+    expect(afterSubmitState("Thanks! We'll be in touch.", "https://jobs.example/done", [], "https://jobs.example/apply").kind).toBe("confirmed");
+    const unclear = afterSubmitState("Apply for this job", "https://jobs.example/apply", [{ id: "e", kind: "email", label: "Email", required: true }], "https://jobs.example/apply");
+    expect(unclear.kind).toBe("unclear");
+    expect("notes" in unclear && unclear.notes).toMatch(/check your email for a confirmation before you retry/);
+  });
+
+  it("stops with an ask for the emailed code, then writes the code into the code box", async () => {
+    let body = "Your details";
+    let fields: PageField[] = [{ id: "email", kind: "email", label: "Email", required: true }];
+    const filled: Array<[string, string]> = [];
+    const page: SteelPage = {
+      goto: async () => undefined,
+      url: () => "https://jobs.example/apply",
+      text: async () => body,
+      fields: async () => fields,
+      fill: async (id, value) => void filled.push([id, value]),
+      select: async () => undefined,
+      upload: async () => undefined,
+      check: async () => undefined,
+      click: async (pattern) => {
+        if (!pattern.test("Submit")) return false;
+        body = "We have sent you an authentication code on your email address. To submit the form please provide it below.";
+        fields = [...fields, { id: "otp", kind: "text", label: "Authentication code", required: true }];
+        return true;
+      },
+      screenshot: async () => new Uint8Array([1]),
+      wait: async () => undefined,
+    };
+    const result = await submitFilledPage(page);
+    expect(result.submitted).toBe(false);
+    expect(result.step).toBe("email_code");
+    expect(result.asks.map((ask) => ask.label)).toEqual([EMAIL_CODE_LABEL]);
+
+    const answered = await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.example/apply",
+      profile: { ...PROFILE, extras: { ...PROFILE.extras, [EMAIL_CODE_LABEL]: "123 456" } },
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(filled).toContainEqual(["otp", "123456"]);
+    expect(answered.readyToSubmit).toBe(true);
+  });
+
+  it("treats DataDome's audio-verification wording after Submit as a captcha", async () => {
+    const { captchaChallenge } = await import("./fill.js");
+    expect(captchaChallenge("Verification Required\nSlide right to complete the puzzle.\nAudio verification")).toBe(true);
+  });
+
+  it("only treats real one-time code boxes as code boxes", () => {
+    expect(isCodeBox({ label: "Authentication code", kind: "text" })).toBe(true);
+    expect(isCodeBox({ label: "Enter code", kind: "text" })).toBe(true);
+    expect(isCodeBox({ label: "Postal code", kind: "text" })).toBe(false);
+    expect(isCodeBox({ label: "Promo code", kind: "text" })).toBe(false);
+    expect(isCodeBox({ label: "Country code", kind: "tel" })).toBe(false);
+  });
+
+  it("fills a second page of questions that opens after Submit, then submits again", async () => {
+    let round = 0;
+    let body = "Your details";
+    let fields: PageField[] = [{ id: "email", kind: "email", label: "Email", required: true }];
+    const filled: Array<[string, string]> = [];
+    const page: SteelPage = {
+      goto: async () => undefined,
+      url: () => (round >= 2 ? "https://jobs.example/apply/success" : "https://jobs.example/apply"),
+      text: async () => body,
+      fields: async () => fields,
+      fill: async (id, value) => void filled.push([id, value]),
+      select: async () => undefined,
+      upload: async () => undefined,
+      check: async () => undefined,
+      click: async (pattern) => {
+        if (!pattern.test("Submit")) return false;
+        round += 1;
+        if (round === 1) {
+          body = "You've completed the first step successfully! Please provide additional information below to submit your job application.";
+          fields = [{ id: "phone2", kind: "tel", label: "Phone number", required: true }];
+        } else {
+          body = "Application submitted!";
+          fields = [];
+        }
+        return true;
+      },
+      screenshot: async () => new Uint8Array([1]),
+      wait: async () => undefined,
+    };
+    const result = await submitFilledPage(page, { profile: PROFILE });
+    expect(round).toBe(2);
+    expect(filled).toContainEqual(["phone2", "+2348012345678"]);
+    expect(result.submitted).toBe(true);
   });
 });

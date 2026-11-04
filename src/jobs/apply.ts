@@ -39,6 +39,8 @@ const STEP_NAMES: Record<string, string> = {
   screening: "A screening question",
   sign_in: "Sign-in",
   submit: "Submitting",
+  submit_unclear: "Submitting",
+  email_code: "Email verification",
   confirm: "The confirm step",
   captcha: "The captcha check",
 };
@@ -53,6 +55,8 @@ export function stepFailureText(step: string, detail: string): string {
     .map((part) => part.trim())
     .filter((part) => part && part.toLowerCase() !== `${name.toLowerCase()} failed.`);
   const body = [...new Set(sentences)].join(" ");
+  // Submit was clicked and the site said nothing: not a plain failure, and a blind retry could apply twice.
+  if (step === "submit_unclear") return `${body || "I clicked Submit but saw no confirmation."} If no confirmation email arrives, reply retry.`;
   return body ? `${name} failed. ${body} Reply retry to try that step again.` : `${name} failed. Reply retry to try that step again.`;
 }
 
@@ -244,7 +248,7 @@ function interpretCompleted(result: unknown): RunOutcome {
   return {
     kind: "done",
     status: "failed",
-    summary: "The run finished without a clear submission. Check the job site before trying again.",
+    summary: "The run ended without a confirmation page or an error, so I can't tell if it went through. Check your email for a confirmation before you try again.",
   };
 }
 

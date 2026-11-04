@@ -2724,11 +2724,35 @@ ${result.text}` : lead);
     }
     const snapshot = sessionId ? await this.deps.browser?.submitFilled?.(sessionId) : null;
     const parsed = snapshot ? readApplicationResult(snapshot.result) : null;
+    if (snapshot && parsed && parsed.submitted !== true && parsed.asks?.length && this.deps.browser?.pendingAsk?.(sessionId)) {
+      // The site emailed a code, or opened more questions after Submit. The page stays open for the answer.
+      const asked = this.askHeld(application, sessionId, now);
+      const lead = parsed.step === "email_code" ? heldCodeLead(application.siteName || "The site", this.deps.store.getProfile(application.userJid)?.email ?? "") : parsed.notes;
+      return [{ ...asked, text: lead ? `${lead}\n\n${asked.text}` : asked.text }];
+    }
+    if (snapshot && (parsed?.blocker === "captcha" || parsed?.blocker === "login" || parsed?.blocker === "account")) {
+      // A check or sign-up wall after Submit: hand over a live page (filled again for a captcha) instead of a dead end.
+      this.releaseRun(application.id);
+      this.deps.store.forgetApplyUse(application.id);
+      const wall = await this.loginWall(application, snapshot, now);
+      if (wall?.kind === "signin") {
+        this.holdRun(application);
+        return [wall.reply];
+      }
+      if (wall?.kind === "handoff" && wall.reply.text) {
+        this.deps.store.finishApply(application.id);
+        return [wall.reply];
+      }
+    }
     if (!snapshot || parsed?.submitted !== true) {
       const detail = snapshot?.errorMessage || parsed?.notes || "The site did not accept the application.";
-      const text = stepFailureText(parsed?.step || "submit", detail);
+      const step = parsed?.step || "submit";
+      const text = stepFailureText(step, detail);
       this.releaseRun(application.id);
       this.deps.store.finishApply(application.id);
+      // Only a click that may have reached the site counts toward today's limit. A stop before that, or a site error, doesn't.
+      if (step === "submit_unclear") this.deps.store.noteApplyUse(application.userJid, application.id, now);
+      else this.deps.store.forgetApplyUse(application.id);
       this.deps.store.markApplication(application.id, "failed", text, now);
       return [{ jid: application.userJid, text: this.withTries(application.userJid, text, now) }];
     }
@@ -4489,4 +4513,10 @@ function turnIntent(text: string): string {
   } catch {
     return "chat";
   }
+}
+
+/** The site sent a one-time code to the student's inbox after Submit. */
+export function heldCodeLead(site: string, email: string): string {
+  const inbox = email.trim() ? ` to ${email.trim()}` : " to your email";
+  return `${site} sent a verification code${inbox} before it accepts your application. Nothing is confirmed yet. Send me the code here (check spam too) and I'll put it in.`;
 }
