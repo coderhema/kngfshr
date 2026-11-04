@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { ChatError, HttpChatClient, NVIDIA_MODEL, OPENROUTER_FREE_MODELS } from "./client.js";
+import { ChatError, HttpChatClient, LLM_MODEL, NVIDIA_MODEL, OPENROUTER_FREE_MODELS, PRIMARY_COOLDOWN_MS } from "./client.js";
 import type { ChatToolDefinition } from "./types.js";
 
 const TOOLS: ChatToolDefinition[] = [
@@ -20,6 +20,57 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe("HttpChatClient", () => {
+  it("tries LLM_MODEL first on NIM, falls to the NVIDIA model, and skips a down primary for a while", async () => {
+    const seen: Array<{ url: string; model: unknown; kwargs: unknown }> = [];
+    let now = 1_000;
+    const client = new HttpChatClient({
+      nvidiaApiKey: "nvapi-test",
+      cerebrasApiKey: "",
+      openRouterApiKey: "",
+      model: "qwen-3.8-27b",
+      fallbackModel: "gpt-oss-120b",
+      openRouterModel: "",
+      llmModel: LLM_MODEL,
+      now: () => now,
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        seen.push({ url: String(url), model: body.model, kwargs: body.chat_template_kwargs });
+        if (body.model === LLM_MODEL) return jsonResponse({ error: "queued" }, 504);
+        return jsonResponse({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+      },
+    });
+    const ask = () => client.complete({ messages: [{ role: "user", content: "hi" }], tools: [] });
+    expect((await ask()).content).toBe("ok");
+    expect(seen.map((call) => call.model)).toEqual([LLM_MODEL, NVIDIA_MODEL]);
+    expect(seen[0]?.url).toBe("https://integrate.api.nvidia.com/v1/chat/completions");
+    expect(seen[0]?.kwargs).toEqual({ enable_thinking: false });
+    await ask();
+    expect(seen.map((call) => call.model)).toEqual([LLM_MODEL, NVIDIA_MODEL, NVIDIA_MODEL]);
+    now += PRIMARY_COOLDOWN_MS + 1;
+    await ask();
+    expect(seen.at(-2)?.model).toBe(LLM_MODEL);
+  });
+
+  it("sends LLM_MODEL to a custom LLM_BASE_URL with the OpenRouter key", async () => {
+    const seen: Array<{ url: string; auth: string | null; model: unknown }> = [];
+    const client = new HttpChatClient({
+      cerebrasApiKey: "",
+      openRouterApiKey: "sk-or-test",
+      model: "m",
+      fallbackModel: "",
+      openRouterModel: "openai/gpt-4o-mini",
+      llmModel: LLM_MODEL,
+      llmBaseUrl: "https://openrouter.ai/api/v1/",
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        seen.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), model: body.model });
+        return jsonResponse({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+      },
+    });
+    await client.complete({ messages: [{ role: "user", content: "hi" }], tools: [] });
+    expect(seen).toEqual([{ url: "https://openrouter.ai/api/v1/chat/completions", auth: "Bearer sk-or-test", model: LLM_MODEL }]);
+  });
+
   it("calls NVIDIA, then OpenRouter, then Cerebras", async () => {
     const seen: Array<{ url: string; authorization: string | null; body: Record<string, unknown> }> = [];
     const client = new HttpChatClient({

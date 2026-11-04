@@ -18,6 +18,13 @@ export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface AppConfig {
   tinyFishApiKey: string;
+  /** Exa API key: search, page reads, and extraction. Empty keeps the old TinyFish reader. */
+  exaApiKey: string;
+  /**
+   * TINYFISH_AGENT=on lets TinyFish spend credits on agent runs and fill browsers when Exa is on.
+   * Off by default: Exa reads pages and Steel fills forms.
+   */
+  tinyFishAgent: boolean;
   /** treg team token: fallback for TinyFish Search/Fetch only. Empty turns it off. */
   tregToken: string;
   authDir: string;
@@ -110,6 +117,12 @@ export interface AppConfig {
 export interface ChatSettings {
   nvidiaApiKey: string;
   nvidiaModel: string;
+  /** Primary chat model (LLM_MODEL), tried before the NVIDIA model. Blank turns it off. */
+  llmModel: string;
+  /** OpenAI-compatible base for LLM_MODEL (LLM_BASE_URL). Defaults to NVIDIA NIM. */
+  llmBaseUrl: string;
+  /** LLM_API_KEY; blank uses NVIDIA_API_KEY on NIM or OPENROUTER_API_KEY on OpenRouter. */
+  llmApiKey: string;
   /** True only when NVIDIA_ENABLE_THINKING is explicitly on. */
   nvidiaEnableThinking: boolean;
   cerebrasApiKey: string;
@@ -183,6 +196,8 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
   const renderPort = envValue(env, "PORT");
   return {
     tinyFishApiKey: envValue(env, "TINYFISH_API_KEY"),
+    exaApiKey: envValue(env, "EXA_API_KEY"),
+    tinyFishAgent: envValue(env, "TINYFISH_AGENT").toLowerCase() === "on",
     tregToken: envValue(env, "TREG_TOKEN"),
     authDir: storedPath(env, "AUTH_DIR", dataDir, "auth", "./data/auth"),
     databasePath: storedPath(env, "DATABASE_PATH", dataDir, "kngfshr.sqlite", "./data/kngfshr.sqlite"),
@@ -283,6 +298,9 @@ export function interactiveSendMode(config: AppConfig): "auto" | "on" | "off" {
 export function chatStartupLine(config: AppConfig): string {
   const key = config.chat.nvidiaApiKey ? "NVIDIA API key is set" : "NVIDIA API key is missing";
   const steps: string[] = [];
+  if (config.chat.llmModel && (config.chat.llmApiKey || config.chat.nvidiaApiKey || config.chat.openRouterApiKey)) {
+    steps.push(`POST ${config.chat.llmBaseUrl}/chat/completions model ${config.chat.llmModel}`);
+  }
   if (config.chat.nvidiaApiKey) {
     steps.push(`POST https://integrate.api.nvidia.com/v1/chat/completions model ${config.chat.nvidiaModel}`);
   }
@@ -300,6 +318,8 @@ export function configForTests(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     ...readConfig({}),
     tinyFishApiKey: "test-key",
+    exaApiKey: "",
+    tinyFishAgent: false,
     tregToken: "",
     commandsPerWindow: 30,
     searchesPerWindow: 10,
@@ -405,6 +425,19 @@ function publicBaseEnv(value: string): string {
   return url.origin;
 }
 
+function llmBaseUrl(env: NodeJS.ProcessEnv): string {
+  const raw = envValue(env, "LLM_BASE_URL").replace(/\/+$/, "");
+  if (!raw) return "https://integrate.api.nvidia.com/v1";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new ConfigError("LLM_BASE_URL must be an https URL");
+  }
+  if (url.protocol !== "https:") throw new ConfigError("LLM_BASE_URL must be an https URL");
+  return raw;
+}
+
 function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
   const personaPath = envValue(env, "CHAT_PERSONA") || "./persona.md";
   if (personaPath.length > 200 || personaPath.includes("\0")) {
@@ -413,6 +446,9 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
   return {
     nvidiaApiKey: envValue(env, "NVIDIA_API_KEY"),
     nvidiaModel: tokenEnv(env, "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
+    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "z-ai/glm-5.3-flash"),
+    llmBaseUrl: llmBaseUrl(env),
+    llmApiKey: envValue(env, "LLM_API_KEY"),
     nvidiaEnableThinking: thinkingEnabled(env, "NVIDIA_ENABLE_THINKING"),
     cerebrasApiKey: envValue(env, "CEREBRAS_API_KEY"),
     openRouterApiKey: envValue(env, "OPENROUTER_API_KEY"),

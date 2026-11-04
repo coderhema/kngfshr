@@ -10,7 +10,7 @@ import { handleGoogleOauth, type GoogleOauthHooks } from "../outreach/http.js";
 import { dashboardHtml, dashboardJson, publicStatsJson } from "../stats/page.js";
 import type { TrafficSnapshot } from "../stats/traffic.js";
 import { landingHtml, requestOrigin } from "../web/landing.js";
-import { brandIcon, heroWebp, markWebp, stickerWebp, tinyfishLogo, webManifest } from "../web/logo.js";
+import { brandIcon, heroWebp, markWebp, exaLogo, stickerWebp, webManifest } from "../web/logo.js";
 import { faviconSvg, ogImage } from "../web/og.js";
 import { cvTokenFromPath } from "./files.js";
 
@@ -177,8 +177,8 @@ function handleHttp(
     writeAsset(response, markWebp(), "image/webp");
     return;
   }
-  if (url.pathname === "/tinyfish-logo.svg") {
-    writeAsset(response, tinyfishLogo(), "image/svg+xml");
+  if (url.pathname === "/exa-logo.svg") {
+    writeAsset(response, exaLogo(), "image/svg+xml");
     return;
   }
   if (url.pathname.startsWith("/stickers/")) {

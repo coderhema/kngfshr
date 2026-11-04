@@ -143,6 +143,8 @@ export interface JobSearchRequest {
   countryCode?: string;
   /** Restrict results to these hosts. Sent as include_domains, which replaces the deprecated site: operator. */
   includeDomains?: string[];
+  /** "Posted today" or "this week" asks. Exa sends it as startPublishedDate; other readers ignore it. */
+  postedWithinHours?: number;
 }
 
 export function countryCodeFor(location: string): string | undefined {
@@ -177,7 +179,9 @@ export function buildStudentSearch(query: OpportunityQuery): JobSearchRequest {
     2000,
   );
   const countryCode = query.remoteOnly ? undefined : (query.country ?? (place ? countryCodeFor(place) : undefined));
-  return countryCode ? { query: text, purpose, countryCode } : { query: text, purpose };
+  const request: JobSearchRequest = countryCode ? { query: text, purpose, countryCode } : { query: text, purpose };
+  if (query.posted && query.posted.hours > 0) request.postedWithinHours = query.posted.hours;
+  return request;
 }
 
 function searchKind(query: OpportunityQuery): string {

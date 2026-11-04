@@ -62,9 +62,9 @@ export function markWebp(): Buffer | null {
   return brandFile("fischer-mark.webp");
 }
 
-/** TinyFish's official horizontal logo, copied unmodified from tinyfish.ai/TF-Logos. */
-export function tinyfishLogo(): Buffer | null {
-  return brandFile("tinyfish-logo.svg");
+/** Exa's official logo, copied unmodified from exa.ai/images/logo/exa-logo-blue.svg. */
+export function exaLogo(): Buffer | null {
+  return brandFile("exa-logo.svg");
 }
 
 const STICKER_FILES = new Set([

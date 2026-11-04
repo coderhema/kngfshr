@@ -3,7 +3,7 @@ import type { IncomingMessage } from "node:http";
 import { ICON_VERSION } from "./logo.js";
 
 const CHAT_URL = "https://wa.me/2348023008587?text=Hi%20kngfshr%20%F0%9F%91%8B";
-const TINYFISH_URL = "https://agent.tinyfish.ai/sign-up?ref=v1.dXNlcl8zR1Y2S3h2MFVnUlE1Wm81MGVveDhHNVVXQnc.-wPNPIMkbc00UpanH0mSSiuphABVB1IPtsnE3XJsk8U";
+const EXA_URL = "https://exa.ai";
 const JOIN_URL = "https://wa.me/2348023008587?text=!join%20";
 
 const PAGE_TITLE = "kngfshr — a big sibling for the job hunt";
@@ -664,5 +664,5 @@ function escapeHtml(value: string): string {
 /** The CSP allows only same-origin images, so the logo is served from brand/. */
 function poweredBy(style: "pill" | "inline"): string {
   const pill = style === "pill" ? " pill" : "";
-  return `<a class="powered${pill}" href="${TINYFISH_URL}" target="_blank" rel="noopener noreferrer"><span>Powered by</span><img src="/tinyfish-logo.svg" width="731" height="166" alt="TinyFish"><span class="sr-only"> (opens in a new tab)</span></a>`;
+  return `<a class="powered${pill}" href="${EXA_URL}" target="_blank" rel="noopener noreferrer"><span>Powered by</span><img src="/exa-logo.svg" width="413" height="129" alt="Exa"><span class="sr-only"> (opens in a new tab)</span></a>`;
 }

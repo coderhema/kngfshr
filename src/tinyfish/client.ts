@@ -54,7 +54,7 @@ export function inspectPollPlan(budgetMs: number): number[] {
   return waits;
 }
 
-const POSTING_FIELDS = [
+export const POSTING_FIELDS = [
   "Extract ONLY these fields from the posting:",
   "- title: the job title exactly as displayed",
   "- company: the employer's name",
@@ -68,7 +68,7 @@ const POSTING_FIELDS = [
   "- apply_url: the absolute URL behind the Apply button or of the application form",
   "Use an empty string for any field the page does not show. Never invent a date, a salary, or a deadline.",
 ].join("\n");
-const PAGE_STATUS_RULES = [
+export const PAGE_STATUS_RULES = [
   'If the page says the role is closed, expired, filled, or no longer accepting applications, set page_status to "closed".',
   'If the page says the job was not found or shows a 404, set page_status to "not_found".',
   'If the page lists many jobs instead of one posting, set page_status to "not_a_posting".',
@@ -95,7 +95,7 @@ const FORM_GOAL = [
   "Stop as soon as you have the field list. Do not fill or click Submit.",
 ].join("\n");
 const PAGE_STATUS = { type: "string", enum: ["ok", "closed", "not_found", "not_a_posting", "blocked"] };
-const FORM_SCHEMA = {
+export const FORM_SCHEMA = {
   type: "object",
   properties: {
     page_status: PAGE_STATUS,
@@ -127,7 +127,7 @@ const FORM_SCHEMA = {
   },
   required: ["page_status", "title", "company", "location", "remote", "deadline", "posted", "requirements", "eligibility", "salary", "apply_url", "blocker", "blocker_note", "fields"],
 };
-const JOB_SCHEMA = {
+export const JOB_SCHEMA = {
   type: "object",
   properties: {
     page_status: PAGE_STATUS,
@@ -148,7 +148,7 @@ const FETCH_PURPOSE =
   "Collect current job, internship, graduate programme, fellowship, and scholarship listings with each title and link.";
 const POSTING_PURPOSE = "Read one job posting for a student: title, employer, location, requirements, deadline, and the apply link.";
 const LINK_CHECK_PURPOSE = "Confirm each job posting link still opens one open posting before a student is sent it.";
-const LISTING_GOAL = [
+export const LISTING_GOAL = [
   "Extract the first 30 current openings listed on this page: jobs, internships, graduate programmes, fellowships, and scholarships.",
   "1. Wait for the listings to load and close any cookie or consent banner.",
   "2. If there is a Load more or Show more jobs button, click it once. Do not open other pages or pagination.",
@@ -163,7 +163,7 @@ const LISTING_GOAL = [
   "Skip menus, login, privacy, and category index links.",
   "Stop when you have 30 openings or there are no more on the page. If a CAPTCHA or Access Denied page appears, return an empty listings array.",
 ].join("\n");
-const LISTING_SCHEMA = {
+export const LISTING_SCHEMA = {
   type: "object",
   properties: {
     listings: {
@@ -184,7 +184,7 @@ const LISTING_SCHEMA = {
   },
   required: ["listings"],
 };
-const META_JOBS_GOAL = [
+export const META_JOBS_GOAL = [
   "Read the job cards on this Meta careers search page.",
   "Return at least 20 rows when the page shows that many openings that match the search query.",
   "Each row is one opening: title, url, and location.",
@@ -193,7 +193,7 @@ const META_JOBS_GOAL = [
   "Skip navigation, filters, login, and equal-opportunity text.",
   "If the page is blocked or has fewer openings, return only the real ones. If it has none, return an empty jobs array. Do not invent a title.",
 ].join("\n");
-const META_JOBS_SCHEMA = {
+export const META_JOBS_SCHEMA = {
   type: "object",
   properties: {
     jobs: {
@@ -931,25 +931,26 @@ function redactSecret(text: string, secret: string): string {
 export function explainTinyFish(error: unknown): string {
   if (error instanceof TinyFishError) {
     if (error.code === "MISSING_API_KEY" || error.status === 401) {
-      return "I can't reach TinyFish. Set TINYFISH_API_KEY on the machine running the bot.";
+      return "I can't reach the page reader. Set EXA_API_KEY on the machine running the bot.";
     }
     if (error.code === "INSUFFICIENT_CREDITS" || error.status === 402) {
-      return "TinyFish is out of credits, so I couldn't run that. Top up the wallet and try again.";
+      return "The page reader is out of credits, so I couldn't run that. Top up and try again.";
     }
     if (
       error.code === "RATE_LIMIT_EXCEEDED" ||
       error.code === "DAILY_LIMIT_EXCEEDED" ||
       error.code === "FREE_ALLOWANCE_EXHAUSTED"
     ) {
-      return "TinyFish rate-limited this request. Try again later.";
+      return "The page reader rate-limited this request. Try again later.";
     }
     if (error.code === "POSTING_CLOSED") return "That posting says it is closed or no longer taking applications.";
     if (error.code === "PAGE_NOT_FOUND") return "That link opens a page that no longer exists. Paste a fresh link to the posting.";
     if (error.code === "NOT_A_POSTING") return "That link is a list of jobs, not one posting. Paste the link to the role itself.";
-    if (error.code === "SITE_BLOCKED") return "The site blocked the automated browser. Open it yourself, or paste a different link to the same role.";
-    return `TinyFish couldn't finish that (${error.code}). Try again in a little while.`;
+    if (error.code === "SITE_BLOCKED") return "The site blocked the automated reader. Open it yourself, or paste a different link to the same role.";
+    if (error.code === "AGENT_DISABLED") return "I couldn't run that step automatically. Open the link and apply there, and tell me when it's done.";
+    return `I couldn't finish that (${error.code}). Try again in a little while.`;
   }
-  return "Something went wrong talking to TinyFish. Try again in a little while.";
+  return "Something went wrong reading that page. Try again in a little while.";
 }
 
 export function readFetchPage(body: unknown): { text: string; errorCode: string } {
@@ -1050,7 +1051,7 @@ export function pageStatusCode(result: unknown): "SITE_BLOCKED" | "POSTING_CLOSE
   return /captcha|access denied|blocked|forbidden/i.test(text) ? "SITE_BLOCKED" : null;
 }
 
-function throwOnPageStatus(result: unknown, runId: string): void {
+export function throwOnPageStatus(result: unknown, runId: string): void {
   const code = pageStatusCode(result);
   if (code) throw new TinyFishError(PAGE_STATUS_MESSAGE[code], code, 200, "", runId);
 }

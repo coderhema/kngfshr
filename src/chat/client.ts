@@ -7,6 +7,11 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 export const NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
 const NVIDIA_URL = `${NVIDIA_BASE_URL}/chat/completions`;
 export const NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
+/** Primary chat model (LLM_MODEL). Served on NIM and OpenRouter under this id. */
+export const LLM_MODEL = "z-ai/glm-5.3-flash";
+/** A primary model that times out or 5xxs is skipped this long, so replies fall to the next model at once. */
+export const PRIMARY_COOLDOWN_MS = 10 * 60_000;
+const PRIMARY_TIMEOUT_MS = 15_000;
 /** Free OpenRouter ids tried after the configured model. A paid 402 does not skip these. */
 export const OPENROUTER_FREE_MODELS = ["qwen/qwen3-8b:free", "openai/gpt-oss-20b:free"] as const;
 /** Reasoning tokens count toward this budget. gpt-oss-120b cannot turn reasoning off. */
@@ -22,8 +27,11 @@ export class ChatError extends Error {
 }
 
 interface ChatAttempt {
-  provider: "NVIDIA" | "OpenRouter" | "Cerebras";
+  provider: "LLM" | "NVIDIA" | "OpenRouter" | "Cerebras";
   url: string;
+  /** NIM request shape (chat_template_kwargs, top_p). */
+  nim?: boolean;
+  timeoutMs?: number;
   apiKey: string;
   model: string;
   /** gpt-oss-120b rejects "none". qwen-3.8-27b accepts it and skips reasoning. NVIDIA leaves this off. */
@@ -39,6 +47,16 @@ export interface ChatClientOptions {
   /** Empty skips NVIDIA. The chain is NVIDIA, then OpenRouter, then Cerebras. */
   nvidiaApiKey?: string;
   nvidiaModel?: string;
+  /**
+   * Primary model tried before everything else (LLM_MODEL on LLM_BASE_URL). Skipped when empty,
+   * when it matches the NVIDIA model on NIM, or while cooling down after a timeout or 5xx.
+   */
+  llmModel?: string;
+  /** OpenAI-compatible base URL, e.g. https://integrate.api.nvidia.com/v1 or https://openrouter.ai/api/v1. */
+  llmBaseUrl?: string;
+  llmApiKey?: string;
+  llmTimeoutMs?: number;
+  now?: () => number;
   /** NVIDIA thinking. Off unless NVIDIA_ENABLE_THINKING is set. Jev and extraction need the JSON, not the trace. */
   enableThinking?: boolean;
   fetchImpl?: typeof fetch;
@@ -58,6 +76,8 @@ export interface ChatClientOptions {
  * `message.reasoning` and `message.reasoning_content` are thinking, not the reply.
  */
 export class HttpChatClient implements ChatClient {
+  private primaryOffUntil = 0;
+
   constructor(private readonly options: ChatClientOptions) {}
 
   async complete(input: {
@@ -79,6 +99,7 @@ export class HttpChatClient implements ChatClient {
         last = error instanceof ChatError ? error.message : "The chat API could not be reached.";
         const detail = redactChatError(last);
         this.options.onFailure?.(`Chat ${attempt.provider} model ${attempt.model} failed: ${detail}`);
+        if (attempt.provider === "LLM" && isOutageMessage(last)) this.primaryOffUntil = this.now() + PRIMARY_COOLDOWN_MS;
         if (!isQuotaMessage(last)) continue;
         if (attempt.provider === "OpenRouter" && !attempt.model.endsWith(":free")) {
           paidOpenRouterBlocked = true;
@@ -93,12 +114,15 @@ export class HttpChatClient implements ChatClient {
   private plan(): ChatAttempt[] {
     const attempts: ChatAttempt[] = [];
     const nvidiaKey = this.options.nvidiaApiKey?.trim() ?? "";
+    const primary = this.primaryAttempt(nvidiaKey);
+    if (primary) attempts.push(primary);
     if (nvidiaKey) {
       attempts.push({
         provider: "NVIDIA",
         url: NVIDIA_URL,
         apiKey: nvidiaKey,
         model: this.options.nvidiaModel?.trim() || NVIDIA_MODEL,
+        nim: true,
         reasoningEffort: null,
       });
     }
@@ -140,6 +164,29 @@ export class HttpChatClient implements ChatClient {
     return attempts;
   }
 
+  private primaryAttempt(nvidiaKey: string): ChatAttempt | null {
+    const model = this.options.llmModel?.trim() ?? "";
+    if (!model || this.now() < this.primaryOffUntil) return null;
+    const base = (this.options.llmBaseUrl?.trim() || NVIDIA_BASE_URL).replace(/\/+$/, "");
+    const nim = base === NVIDIA_BASE_URL;
+    const apiKey = this.options.llmApiKey?.trim() || (nim ? nvidiaKey : base.includes("openrouter.ai") ? this.options.openRouterApiKey : "");
+    if (!apiKey) return null;
+    if (nim && model === (this.options.nvidiaModel?.trim() || NVIDIA_MODEL)) return null;
+    return {
+      provider: "LLM",
+      url: `${base}/chat/completions`,
+      apiKey,
+      model,
+      nim,
+      timeoutMs: this.options.llmTimeoutMs ?? PRIMARY_TIMEOUT_MS,
+      reasoningEffort: null,
+    };
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
   private async once(
     attempt: ChatAttempt,
     input: {
@@ -164,7 +211,7 @@ export class HttpChatClient implements ChatClient {
       body.parallel_tool_calls = false;
     }
     if (attempt.reasoningEffort) body.reasoning_effort = attempt.reasoningEffort;
-    if (attempt.provider === "NVIDIA") {
+    if (attempt.nim) {
       body.temperature = 1;
       body.top_p = 0.95;
       body.max_tokens = NVIDIA_MAX_TOKENS;
@@ -180,7 +227,7 @@ export class HttpChatClient implements ChatClient {
           Authorization: `Bearer ${attempt.apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 20_000),
+        signal: AbortSignal.timeout(attempt.timeoutMs ?? this.options.timeoutMs ?? 20_000),
       });
     } catch {
       throw new ChatError("The chat API could not be reached.");
@@ -218,6 +265,11 @@ function bodySnippet(raw: string): string {
 
 export function isQuotaChatError(error: unknown): boolean {
   return error instanceof ChatError && isQuotaMessage(error.message);
+}
+
+/** Unreachable, timed out, or a 5xx: the model is down or queued, not refusing this request. */
+function isOutageMessage(message: string): boolean {
+  return /could not be reached|\bHTTP 5\d\d\b/.test(message);
 }
 
 function isQuotaMessage(message: string): boolean {

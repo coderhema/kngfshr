@@ -109,18 +109,20 @@ describe("landing page", () => {
       const powered = html.match(/<a class="powered[^"]*"[^>]*>.*?<\/a>/g) ?? [];
       expect(powered).toHaveLength(2);
       for (const badge of powered) {
-        expect(badge).toContain('href="https://agent.tinyfish.ai/sign-up?ref=');
+        expect(badge).toContain('href="https://exa.ai"');
+        expect(badge).toContain('target="_blank"');
         expect(badge).toContain('rel="noopener noreferrer"');
-        expect(badge).toContain('src="/tinyfish-logo.svg"');
-        expect(badge).toContain('alt="TinyFish"');
+        expect(badge).toContain('src="/exa-logo.svg"');
+        expect(badge).toContain('alt="Exa"');
         expect(badge).toContain("Powered by");
       }
-      const tinyfish = await fetch(`http://127.0.0.1:${hosted.port}/tinyfish-logo.svg`);
-      expect(tinyfish.status).toBe(200);
-      expect(tinyfish.headers.get("content-type")).toBe("image/svg+xml");
-      const tinyfishSvg = await tinyfish.text();
-      expect(tinyfishSvg).toMatch(/^<svg[^>]*viewBox="0 0 731 166"/);
-      expect(tinyfishSvg).not.toMatch(/<script|href=/i);
+      expect(html).not.toContain("tinyfish");
+      const exa = await fetch(`http://127.0.0.1:${hosted.port}/exa-logo.svg`);
+      expect(exa.status).toBe(200);
+      expect(exa.headers.get("content-type")).toBe("image/svg+xml");
+      const exaSvg = await exa.text();
+      expect(exaSvg).toMatch(/^<svg[^>]*viewBox="0 0 413 129"/);
+      expect(exaSvg).not.toMatch(/<script|href=/i);
 
       const image = await fetch(`http://127.0.0.1:${hosted.port}/og.png`);
       expect(image.status).toBe(200);

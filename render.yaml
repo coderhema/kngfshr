@@ -30,7 +30,11 @@ services:
         value: qwen-3.8-27b
       - key: INTERACTIVE_MESSAGES
         value: "false"
+      - key: EXA_API_KEY
+        sync: false
       - key: TINYFISH_API_KEY
+        sync: false
+      - key: TINYFISH_AGENT
         sync: false
       - key: LLAMA_CLOUD_API_KEY
         sync: false
@@ -53,6 +57,12 @@ services:
       - key: NVIDIA_API_KEY
         sync: false
       - key: NVIDIA_MODEL
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_BASE_URL
+        sync: false
+      - key: LLM_API_KEY
         sync: false
       - key: JEV_API_KEY
         sync: false

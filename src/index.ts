@@ -1,6 +1,8 @@
 import "./log-filter.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { TregClient } from "./tinyfish/treg.js";
+import { ExaClient } from "./exa/client.js";
+import { ExaWeb } from "./exa/web.js";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { modelProfileReader } from "./profile/statements.js";
@@ -51,7 +53,7 @@ import { CatalogRefresher } from "./sources/refresh.js";
 import { createSource, DEFAULT_SOURCE_SPECS, loadSourceSpecs } from "./sources/registry.js";
 import type { SourceSpec } from "./sources/types.js";
 import { Store } from "./store.js";
-import { TinyFishClient } from "./tinyfish/client.js";
+import { TinyFishClient, type TinyFish } from "./tinyfish/client.js";
 import { modelSlotReader } from "./jobs/slot-model.js";
 import { metaCacheFile, startMetaCacheRefresh } from "./jobs/slow-board.js";
 import type { Logger, Reply } from "./types.js";
@@ -72,8 +74,10 @@ async function main(): Promise<void> {
     return;
   }
   const log = tapLogger(createLogger(config.logLevel));
-  if (!config.tinyFishApiKey) {
-    log.warn("TINYFISH_API_KEY is empty. Public career-page APIs still refresh. Page scraping, discovery, and applications need the key.");
+  if (config.exaApiKey) {
+    log.info(`Exa is on for search, page reads, and extraction. TinyFish agent runs are ${config.tinyFishAgent && config.tinyFishApiKey ? "on (TINYFISH_AGENT=on)" : "off; Steel fills forms"}.`);
+  } else if (!config.tinyFishApiKey) {
+    log.warn("EXA_API_KEY and TINYFISH_API_KEY are empty. Public career-page APIs still refresh. Search and page reads need EXA_API_KEY.");
   }
   const decisions = openDecisionClient(config, (message) => log.warn(message));
   if (decisions) log.info(`Decision scoring is on via ${config.decision.provider}.`);
@@ -98,7 +102,16 @@ async function main(): Promise<void> {
   const outreachGate: { repo: OutreachRepo | null } = { repo: null };
   const treg = config.tregToken ? new TregClient({ token: config.tregToken }) : null;
   if (treg) log.info("treg is on as the Search/Fetch fallback.");
-  const tinyfish = new TinyFishClient({ apiKey: config.tinyFishApiKey, log, treg });
+  // Exa reads the web when EXA_API_KEY is set. TinyFish only runs agents when TINYFISH_AGENT=on.
+  const tinyFishKey = config.exaApiKey && !config.tinyFishAgent ? "" : config.tinyFishApiKey;
+  const tinyfish: TinyFish = config.exaApiKey
+    ? new ExaWeb({
+        exa: new ExaClient({ apiKey: config.exaApiKey, log }),
+        treg,
+        agent: tinyFishKey ? new TinyFishClient({ apiKey: tinyFishKey, log, treg }) : null,
+        log,
+      })
+    : new TinyFishClient({ apiKey: config.tinyFishApiKey, log, treg });
   const vault = new CvVault(config.cvDir);
   const pairing = new PairBoard();
   let cvServer: Server | null = null;
@@ -185,14 +198,14 @@ async function main(): Promise<void> {
   const outreachRepo = OutreachRepo.open(join(config.dataDir, "outreach.sqlite"));
   outreachGate.repo = outreachRepo;
   const sessionMs = config.applySessionMinutes * 60_000;
-  // Form fill: TinyFish browser first; Steel, then local Chrome (only when LOCAL_CHROME_PATH is set) when it can't open one.
+  // Form fill: TinyFish browser only with TINYFISH_AGENT=on (or no Exa key); otherwise Steel, then local Chrome (only when LOCAL_CHROME_PATH is set) when it can't open one.
   const fillFallbacks: FillSessionSource[] = [];
   if (config.steelApiKey) fillFallbacks.push(new SteelFillSessions({ api: steelFillApi(config.steelApiKey), log }));
   const localChrome = (process.env.LOCAL_CHROME_PATH ?? "").trim();
   if (localChrome) fillFallbacks.push(new LocalChromeSessions({ executablePath: localChrome, log }));
   const browser = new ApplyBrowsers(
-    config.tinyFishApiKey || fillFallbacks.length > 0
-      ? new TinyFishBrowser({ apiKey: config.tinyFishApiKey, log, timeoutMs: sessionMs, fallbacks: fillFallbacks })
+    tinyFishKey || fillFallbacks.length > 0
+      ? new TinyFishBrowser({ apiKey: tinyFishKey, log, timeoutMs: sessionMs, fallbacks: fillFallbacks })
       : null,
     config.steelApiKey ? new SteelClient({ apiKey: config.steelApiKey, log, timeoutMs: sessionMs }) : null,
   );
@@ -228,7 +241,7 @@ async function main(): Promise<void> {
   refreshTimer = config.refreshMs > 0 ? setInterval(runRefresh, config.refreshMs) : undefined;
   slowRefresh = startMetaCacheRefresh({
     file: metaCacheFile(config.dataDir),
-    scrape: config.tinyFishApiKey && process.env.BACKGROUND_TINYFISH === "on" ? (url) => tinyfish.scrapeMetaJobs(url) : null,
+    scrape: (config.exaApiKey || config.tinyFishApiKey) && process.env.BACKGROUND_TINYFISH === "on" ? (url) => tinyfish.scrapeMetaJobs?.(url) ?? Promise.resolve("") : null,
     log,
   });
 
@@ -484,7 +497,7 @@ function openCareerGuide(
   store: Store,
   ranker: DecisionRanker,
   limiter: RateLimiter,
-  tinyfish: TinyFishClient,
+  tinyfish: TinyFish,
   vault: CvVault,
   decisions: DecisionClient | null,
   decisionCache: DecisionCache,
@@ -562,6 +575,9 @@ function openChatClient(config: AppConfig, warn: (message: string) => void): Htt
   return new HttpChatClient({
     nvidiaApiKey: config.chat.nvidiaApiKey,
     nvidiaModel: config.chat.nvidiaModel,
+    llmModel: config.chat.llmModel,
+    llmBaseUrl: config.chat.llmBaseUrl,
+    llmApiKey: config.chat.llmApiKey,
     enableThinking: config.chat.nvidiaEnableThinking,
     cerebrasApiKey: config.chat.cerebrasApiKey,
     openRouterApiKey: config.chat.openRouterApiKey,
