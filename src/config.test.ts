@@ -131,7 +131,7 @@ describe("readConfig", () => {
     expect(readConfig({}).xBearerToken).toBe("");
     expect(readConfig({ X_BEARER_TOKEN: "test-token" }).xBearerToken).toBe("test-token");
     expect(xSourceLine(true)).not.toContain("test-token");
-    expect(xSourceLine(false)).toMatch(/TinyFish Search/);
+    expect(xSourceLine(false)).toMatch(/Exa/);
     expect(readConfig({})).toMatchObject({
       llamaApiKey: "",
       steelApiKey: "",

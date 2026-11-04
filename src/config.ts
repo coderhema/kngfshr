@@ -275,8 +275,8 @@ export function googleRedirectUri(config: AppConfig): string {
 /** Startup line. The token itself is never included. */
 export function xSourceLine(enabled: boolean): string {
   return enabled
-    ? "X API is on. Hiring posts still use TinyFish Search, and those queries share the search limit."
-    : "X hiring posts use TinyFish Search. X_BEARER_TOKEN is empty.";
+    ? "X API is on. Hiring posts also use web search (Exa, includeDomains x.com/twitter.com), and those queries share the search limit."
+    : "X hiring posts use web search (Exa, includeDomains x.com/twitter.com). X_BEARER_TOKEN is empty.";
 }
 
 /**

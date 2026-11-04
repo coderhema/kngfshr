@@ -221,7 +221,12 @@ async function main(): Promise<void> {
   };
   const refresher = new CatalogRefresher({
     store,
-    client: new HttpSourceClient(process.env.BACKGROUND_TINYFISH === "on" ? { tinyfish, treg } : { treg }),
+    client: new HttpSourceClient({
+      treg,
+      // Exa is pay-per-call, not TinyFish credits: discovery and blocked boards use it, capped and cached.
+      exa: config.exaApiKey ? tinyfish : null,
+      ...(process.env.BACKGROUND_TINYFISH === "on" && !config.exaApiKey ? { tinyfish } : {}),
+    }),
     sources,
     log,
     clock: { now: () => Date.now() },

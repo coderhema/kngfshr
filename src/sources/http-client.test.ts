@@ -85,3 +85,36 @@ describe("board page parsing", () => {
     expect(listingPatternFor("https://example.com/")).toBeNull();
   });
 });
+
+describe("HttpSourceClient with Exa", () => {
+  it("caches discovery searches and caps them per hour", async () => {
+    const { EXA_SEARCH_CAP_PER_HOUR, EXA_SEARCH_CACHE_MS } = await import("./http-client.js");
+    let now = 0;
+    const queries: string[] = [];
+    const exa = {
+      search: async (request: { query: string }) => (queries.push(request.query), [{ title: "t", siteName: "s", url: "https://s.example/1", snippet: "" }]),
+      fetchPage: async () => "",
+    };
+    const client = new HttpSourceClient({ exa, now: () => now });
+    await client.searchWeb("interns", "NG");
+    await client.searchWeb("interns", "NG");
+    expect(queries).toEqual(["interns"]);
+    now += EXA_SEARCH_CACHE_MS + 1;
+    await client.searchWeb("interns", "NG");
+    expect(queries).toHaveLength(2);
+    for (let index = 0; index < EXA_SEARCH_CAP_PER_HOUR; index += 1) await client.searchWeb(`q${index}`).catch(() => []);
+    await expect(client.searchWeb("one more")).rejects.toThrow(/hourly cap/);
+  });
+
+  it("reads a board that answers 403 through Exa", async () => {
+    const pages: string[] = [];
+    const exa = { search: async () => [], fetchPage: async (url: string) => (pages.push(url), "<a href=\"https://board.example/job/1\">Job</a>") };
+    const client = new HttpSourceClient({ exa, fetchImpl: async () => new Response("denied", { status: 403 }) });
+    expect(await client.fetchPage("https://board.example/jobs")).toContain("board.example/job/1");
+    expect(pages).toEqual(["https://board.example/jobs"]);
+  });
+
+  it("says how to turn discovery on when no reader is set", async () => {
+    await expect(new HttpSourceClient({}).searchWeb("x")).rejects.toThrow(/EXA_API_KEY/);
+  });
+});
