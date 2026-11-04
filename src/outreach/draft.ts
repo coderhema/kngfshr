@@ -7,8 +7,13 @@ export interface FounderDraftInput {
   company: string;
   role: string;
   founder: string;
+  /** Posting snippet. */
   news: string;
+  /** A real recent headline about the company (from Exa), or empty. Never invented. */
+  companyNews?: string;
 }
+
+export const MAX_DRAFT_WORDS = 120;
 
 export function draftFounderEmail(input: FounderDraftInput): { subject: string; body: string } {
   const student = clean(input.studentName) || "A student";
@@ -17,9 +22,10 @@ export function draftFounderEmail(input: FounderDraftInput): { subject: string; 
   const founder = founderName(input.founder);
   const study = studyLine(input);
   const skills = clean(input.skills);
-  const news = newsLine(input.news, role, company);
+  const headline = clean(input.companyNews ?? "").replace(/[.\s]+$/, "").slice(0, 160);
+  const news = headline ? `I read "${headline}" and saw the ${role} role at ${company}.` : newsLine(input.news, role, company);
   const subject = `${student} — ${role} at ${company}`.slice(0, 120);
-  const skillLine = skills ? `I've worked with ${skills}. ` : "";
+  const skillLine = skills ? `I've worked with ${skills.slice(0, 120)}. ` : "";
   const body = [
     `Hi ${founder},`,
     "",
@@ -31,7 +37,7 @@ export function draftFounderEmail(input: FounderDraftInput): { subject: string; 
     "",
     student,
   ].join("\n");
-  return { subject, body };
+  return { subject, body: capWords(body, MAX_DRAFT_WORDS) };
 }
 
 /** First two sentences, so the student can ask for a shorter note. */
@@ -43,6 +49,23 @@ export function shortenEmail(body: string): string {
     .filter(Boolean);
   if (sentences.length <= 2) return body.trim();
   return sentences.slice(0, 2).join(" ");
+}
+
+/** Keeps the greeting, the ask and the sign-off; trims the middle when the note runs long. */
+export function capWords(body: string, max: number): string {
+  if (body.split(/\s+/).filter(Boolean).length <= max) return body;
+  const lines = body.split("\n");
+  while (lines.join(" ").split(/\s+/).filter(Boolean).length > max) {
+    const index = lines.findIndex((line, i) => i > 1 && line.startsWith("I've worked"));
+    if (index > 0) {
+      lines[index] = lines[index]!.replace(/^I've worked with [^.]*\. /, "");
+      continue;
+    }
+    const words = lines[2]!.split(" ");
+    if (words.length <= 8) break;
+    lines[2] = `${words.slice(0, words.length - 5).join(" ")}.`;
+  }
+  return lines.join("\n");
 }
 
 function studyLine(input: FounderDraftInput): string {

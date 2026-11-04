@@ -18,6 +18,8 @@ export interface Kpi {
 }
 
 export interface Report {
+  /** Founder/recruiter emails, attached by the server. Counts only. */
+  outreach?: { drafted: number; sent: number; replied: number; followup: number; connected: number };
   generatedAt: string;
   days: number;
   from: string;

@@ -16,14 +16,17 @@ import { actOnOutreach, type OutreachMailer } from "./flow.js";
 import { tickOutreach } from "./tick.js";
 
 const DAY = Date.parse("2026-10-15T12:00:00Z");
+const OAUTH_ON = { googleOauthClientId: "client-id", googleOauthClientSecret: "client-secret" };
+const KEY = Buffer.alloc(32, 7);
 
 describe("founder email policy", () => {
-  it("schedules two follow-ups and caps new emails at five a day", () => {
+  it("schedules one follow-up and caps new emails at five a day and twenty a week", () => {
     expect(nextFollowUpAt(DAY, 0)).toBe(DAY + 4 * 86_400_000);
-    expect(nextFollowUpAt(DAY, 1)).toBe(DAY + 8 * 86_400_000);
-    expect(nextFollowUpAt(DAY, 2)).toBeNull();
+    expect(nextFollowUpAt(DAY, 1)).toBeNull();
     expect(canSendNew(4)).toBe(true);
     expect(canSendNew(NEW_EMAILS_PER_DAY)).toBe(false);
+    expect(canSendNew(0, 19)).toBe(true);
+    expect(canSendNew(0, 20)).toBe(false);
     expect(lagosDayStart(DAY)).toBe(Date.parse("2026-10-15T00:00:00+01:00"));
   });
 
@@ -66,14 +69,15 @@ describe("founder email policy", () => {
   it("builds a Gmail message and only treats someone else's From as a reply", () => {
     expect(GMAIL_SCOPES).toEqual([
       "https://www.googleapis.com/auth/gmail.send",
-      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.metadata",
     ]);
     const raw = rfc822({ from: "ada@university.edu", to: "person@clinikally.example", subject: "Hello", body: "Hi" });
     expect(raw).toContain("To: person@clinikally.example");
     expect(encodeRaw(raw).length).toBeGreaterThan(10);
     const url = googleAuthUrl({ clientId: "client", redirectUri: "https://example.com/cb", state: "abc" });
     expect(url).toContain("gmail.send");
-    expect(url).toContain("gmail.readonly");
+    expect(url).toContain("gmail.metadata");
+    expect(url).not.toContain("gmail.readonly");
     expect(url).not.toContain("client_secret");
     expect(threadHasReply([{ from: "Ada <ada@university.edu>", snippet: "Hi" }], "ada@university.edu")).toBe(false);
     expect(threadHasReply([{ from: "Founder <person@clinikally.example>", snippet: "Can you interview?" }], "ada@university.edu")).toBe(true);
@@ -108,7 +112,7 @@ describe("founder email on WhatsApp", () => {
       },
       threadMessages: () => Promise.resolve([]),
     };
-    const { bot, store } = setup({}, { outreach: { repo, contactsPath, mailer }, now: () => NOW });
+    const { bot, store } = setup(OAUTH_ON, { outreach: { repo, contactsPath, mailer }, now: () => NOW });
     store.saveSearch({
       userJid: USER,
       role: "Software Engineer",
@@ -164,7 +168,7 @@ describe("founder email on WhatsApp", () => {
       ]),
     );
     const repo = OutreachRepo.open(":memory:");
-    const { bot, store } = setup({}, { outreach: { repo, contactsPath }, now: () => NOW });
+    const { bot, store } = setup(OAUTH_ON, { outreach: { repo, contactsPath }, now: () => NOW });
     store.saveSearch({
       userJid: USER,
       role: "",
@@ -246,6 +250,7 @@ describe("founder email on WhatsApp", () => {
       status: "open",
       updatedAt: DAY - 5 * 86_400_000,
     });
+    repo.setFollowup(1, true, DAY - 5 * 86_400_000);
     const sends: string[] = [];
     await tickOutreach({
       repo,
@@ -306,7 +311,7 @@ describe("founder email on WhatsApp", () => {
       },
     });
     expect(blocked.sent).toBe(false);
-    expect(blocked.text).toMatch(/5 new founder emails/);
+    expect(blocked.text).toMatch(/5 new emails today/);
     expect(blocked.text).toMatch(/Nothing was sent/);
     repo.close();
   });
@@ -314,7 +319,7 @@ describe("founder email on WhatsApp", () => {
 
 describe("Google connect", () => {
   it("redirects a fresh state to Google and stores the mailbox after the callback", async () => {
-    const repo = OutreachRepo.open(":memory:");
+    const repo = OutreachRepo.open(":memory:", KEY);
     const state = repo.saveState(USER, DAY);
     const hosted = await startCvHost({
       host: "127.0.0.1",

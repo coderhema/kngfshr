@@ -1,3 +1,4 @@
+import type { OutreachAction } from "../outreach/flow.js";
 import { assertNever } from "../assert-never.js";
 import { parseSearchText } from "../jobs/constraints.js";
 import { countryCodeFor } from "../opportunities/places.js";
@@ -41,12 +42,12 @@ export type Command =
   | { type: "morning_picks"; enabled: boolean }
   | { type: "polls"; enabled: boolean }
   | { type: "reminders"; action: "list" | "off" | "done" | "later" }
-  | { type: "founder"; rank: number }
+  | { type: "founder"; rank: number; company?: string }
   | { type: "people"; rank: number | null; company: string; place: string }
   | { type: "people_note"; index: number }
   | { type: "profile_update"; text: string }
   | { type: "profile_forget"; field: string }
-  | { type: "outreach"; action: "summary" | "send" | "edit" | "shorter" | "cancel" }
+  | { type: "outreach"; action: OutreachAction }
   | {
       type: "filters";
       show: boolean;
@@ -90,6 +91,8 @@ export function decideInbound(input: {
 
 export function parseCommand(text: string): Command {
   const trimmed = text.replace(/\s+/g, " ").trim();
+  const outreach = parseOutreachAsk(trimmed);
+  if (outreach) return outreach;
   const people = parsePeopleAsk(trimmed);
   if (people) return { type: "people", rank: people.rank, company: people.company, place: people.place };
   const note = parseNoteAsk(trimmed);
@@ -153,9 +156,10 @@ export function parseCommand(text: string): Command {
     case "outreach": {
       const action = body.toLowerCase();
       if (!action || action === "summary") return { type: "outreach", action: "summary" };
-      if (action === "send" || action === "edit" || action === "shorter" || action === "cancel") {
+      if (action === "send" || action === "edit" || action === "shorter" || action === "cancel" || action === "disconnect") {
         return { type: "outreach", action };
       }
+      if (/^follow[- ]?up (?:yes|no)$/.test(action)) return { type: "outreach", action: action.endsWith("yes") ? "followup_yes" : "followup_no" };
       return { type: "unknown", raw: trimmed };
     }
     case "update":
@@ -250,7 +254,7 @@ export function commandFingerprint(command: Command): string {
     case "reminders":
       return `reminders:${command.action}`;
     case "founder":
-      return `founder:${command.rank}`;
+      return `founder:${command.rank || (command.company ?? "").toLowerCase()}`;
     case "people":
       return `people:${command.rank ?? command.company.toLowerCase()}`;
     case "people_note":
@@ -530,4 +534,21 @@ export function parseFieldEdit(text: string): { label: string; value: string } |
   const value = (match[2] ?? "").trim().replace(/^["']|["']$/g, "");
   if (!label || !value || label.length > 120) return null;
   return { label, value: value.slice(0, 500) };
+}
+
+/**
+ * Plain-language outreach asks: "reach out to 2", "email the founder of Paystack",
+ * "how's it going", "disconnect gmail", "follow up yes/no".
+ */
+export function parseOutreachAsk(text: string): Command | null {
+  const t = text.trim().replace(/[.!?]+$/, "");
+  if (/^(?:how'?s it going|how is it going|how far with (?:my )?(?:emails|outreach))$/i.test(t)) return { type: "outreach", action: "summary" };
+  if (/^disconnect (?:my )?gmail$/i.test(t)) return { type: "outreach", action: "disconnect" };
+  const follow = t.match(/^follow[- ]?up\??\s+(yes|no)$/i);
+  if (follow) return { type: "outreach", action: follow[1]!.toLowerCase() === "yes" ? "followup_yes" : "followup_no" };
+  const numbered = t.match(/^(?:reach out (?:to )?|email (?:the )?(?:founder|recruiter|hiring manager) (?:of |for |at )?(?:#|number |no\.? ?)?)(\d{1,2})$/i);
+  if (numbered) return { type: "founder", rank: Number(numbered[1]) };
+  const named = t.match(/^(?:email|reach out to|contact) (?:the )?(?:founder|recruiter|hiring manager|ceo) (?:of|at|for) (.{2,60})$/i);
+  if (named) return { type: "founder", rank: 0, company: named[1]!.trim() };
+  return null;
 }

@@ -39,7 +39,11 @@ function start(response: ServerResponse, url: URL, hooks: GoogleOauthHooks): voi
     writeText(response, 503, "Still starting. Try the link again in a moment.");
     return;
   }
-  const state = url.searchParams.get("state")?.trim() ?? "";
+  if (!hooks.clientSecret || !repo.canStoreTokens()) {
+    writeText(response, 200, "Gmail connect is not switched on yet. You can still copy the draft in WhatsApp.");
+    return;
+  }
+  const state = (url.searchParams.get("s") ?? url.searchParams.get("state"))?.trim() ?? "";
   const user = state ? repo.takeState(state, hooks.now?.() ?? Date.now()) : null;
   if (!user) {
     writeText(response, 400, "That connect link has expired. Ask for a new one in WhatsApp.");
@@ -74,6 +78,10 @@ async function callback(response: ServerResponse, url: URL, hooks: GoogleOauthHo
     return;
   }
   const now = hooks.now?.() ?? Date.now();
+  if (!repo.canStoreTokens()) {
+    writeText(response, 503, "Gmail was not connected: secure storage is not set up on the server. Nothing was saved.");
+    return;
+  }
   repo.saveAccount({
     userJid: user,
     email: exchanged.email,

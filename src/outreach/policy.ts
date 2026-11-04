@@ -1,16 +1,18 @@
 export const NEW_EMAILS_PER_DAY = 5;
-export const MAX_FOLLOWUPS = 2;
+export const NEW_EMAILS_PER_WEEK = 20;
+export const MAX_FOLLOWUPS = 1;
+/** Reply checks per open thread: Gmail thread metadata, at most this often. */
+export const REPLY_CHECK_MS = 30 * 60_000;
 const DAY_MS = 86_400_000;
 
-/** First follow-up about four days after the send, second about eight. */
+/** One follow-up, about four days after the send, and only when the student said yes. */
 export function nextFollowUpAt(sentAt: number, followupsSent: number): number | null {
   if (followupsSent >= MAX_FOLLOWUPS) return null;
-  if (followupsSent <= 0) return sentAt + 4 * DAY_MS;
-  return sentAt + 8 * DAY_MS;
+  return sentAt + 4 * DAY_MS;
 }
 
-export function canSendNew(sentToday: number): boolean {
-  return sentToday < NEW_EMAILS_PER_DAY;
+export function canSendNew(sentToday: number, sentThisWeek = 0): boolean {
+  return sentToday < NEW_EMAILS_PER_DAY && sentThisWeek < NEW_EMAILS_PER_WEEK;
 }
 
 /** Midnight in Africa/Lagos, which does not observe daylight saving. */

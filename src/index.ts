@@ -32,6 +32,9 @@ import { CvVault } from "./cv/files.js";
 import { NominatimGeocoder } from "./geo/nominatim.js";
 import { PairBoard, startCvHost } from "./cv/host.js";
 import { OutreachRepo } from "./outreach/repo.js";
+import { parseEncKey } from "./outreach/crypto.js";
+import { outreachLookups } from "./outreach/lookups.js";
+import { outreachEnabled } from "./outreach/mailer.js";
 import { interpretCvText } from "./cv/interpret.js";
 import { llamaParseText } from "./cv/llamaparse.js";
 import { readCvText } from "./cv/read.js";
@@ -148,7 +151,9 @@ async function main(): Promise<void> {
         const store = held.store;
         if (!store) return null;
         const now = Date.now();
-        return buildReport(store.reportRows(now - 2 * days * 86_400_000), now, days);
+        const built = buildReport(store.reportRows(now - 2 * days * 86_400_000), now, days);
+        const repo = outreachGate.repo;
+        return repo ? { ...built, outreach: repo.totals(now - days * 86_400_000) } : built;
       },
       morningPreview: async () => {
         const morning = held.morning;
@@ -156,6 +161,12 @@ async function main(): Promise<void> {
         const now = Date.now();
         const plan = await morning.plan(now, { dueOnly: false, limit: 25 });
         return previewBody(plan, now, adminId, { enabled: config.morningPicks, hasExa: Boolean(exaClient) });
+      },
+      outreach: (days) => {
+        const repo = outreachGate.repo;
+        if (!repo) return null;
+        const since = Date.now() - days * 86_400_000;
+        return { days, enabled: outreachEnabled(config), totals: repo.totals(since), daily: repo.dailyCounts(since) };
       },
       contextDevDiag: () => diagnosePeopleSearch({ apiKey: config.contextDevApiKey }),
       storage: () => storage,
@@ -221,7 +232,11 @@ async function main(): Promise<void> {
         : "Morning picks are off (MORNING_PICKS=off).",
   );
   const store = opened;
-  const outreachRepo = OutreachRepo.open(join(config.dataDir, "outreach.sqlite"));
+  const outreachKey = parseEncKey(process.env.OUTREACH_ENC_KEY);
+  const outreachRepo = OutreachRepo.open(join(config.dataDir, "outreach.sqlite"), outreachKey);
+  if (!outreachEnabled(config)) log.info("Outreach email is off until GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are set.");
+  else if (!outreachKey) log.info("Outreach email is off until OUTREACH_ENC_KEY is set (32 bytes, base64 or hex).");
+  else log.info("Outreach email is on: students send from their own Gmail.");
   outreachGate.repo = outreachRepo;
   const sessionMs = config.applySessionMinutes * 60_000;
   // Form fill: TinyFish browser only with TINYFISH_AGENT=on (or no Exa key); otherwise Steel, then local Chrome (only when LOCAL_CHROME_PATH is set) when it can't open one.
@@ -337,7 +352,11 @@ async function main(): Promise<void> {
     jev: chatClient ? modelJev(chatClient) : undefined,
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     geocode: (query) => geocoder.geocode(query),
-    outreach: { repo: outreachRepo, contactsPath: join(config.dataDir, "yc-contacts.json") },
+    outreach: {
+      repo: outreachRepo,
+      contactsPath: join(config.dataDir, "yc-contacts.json"),
+      lookups: outreachLookups({ contextDevApiKey: config.contextDevApiKey, exa: exaClient }),
+    },
     interactive,
     presence,
     acceptInvite: async (code) => {

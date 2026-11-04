@@ -188,8 +188,8 @@ import {
   peopleHint,
   peopleLimitText,
 } from "./people/lookup.js";
-import { actOnOutreach, prepareFounderDraft, replaceDraftBody, type OutreachMailer } from "./outreach/flow.js";
-import { gmailMailer } from "./outreach/mailer.js";
+import { actOnOutreach, prepareFounderDraft, replaceDraftBody, type OutreachAction, type OutreachLookups, type OutreachMailer } from "./outreach/flow.js";
+import { gmailMailer, outreachEnabled } from "./outreach/mailer.js";
 import type { OutreachRepo } from "./outreach/repo.js";
 import { tickOutreach } from "./outreach/tick.js";
 import { confirmPrompt, deletePrompt, filterPrompt, helpPrompt, offerPrompt, questionPrompt, reminderPrompt, resultsPrompt } from "./prompts.js";
@@ -257,7 +257,7 @@ export interface BotDeps {
   /** Office geocoder. Absent in tests, so a job pin never touches the network. */
   geocode?: (query: string) => Promise<GeoHit | null>;
   /** Founder email. Absent in tests, so a refresh never opens the outreach database. */
-  outreach?: { repo: OutreachRepo; contactsPath: string; mailer?: OutreachMailer };
+  outreach?: { repo: OutreachRepo; contactsPath: string; mailer?: OutreachMailer; lookups?: OutreachLookups };
   /** Chat model. Absent in tests, so free text keeps the local planner. */
   jev?: JevClient;
   /** Chats that could not render a button, list, or poll. Shared with the sender. */
@@ -584,7 +584,7 @@ export class KngfshrBot {
       case "reminders":
         return this.reminders(message, command.action);
       case "founder":
-        return this.founder(message, command.rank);
+        return this.founder(message, command.rank, command.company);
       case "people":
         return this.people(message, command.rank, command.company, command.place);
       case "profile_update":
@@ -641,6 +641,10 @@ export class KngfshrBot {
 
   /** Every free-text turn: gather the facts, take the one plan, and give one reply. */
   private async freeText(message: InboundMessage, raw: string): Promise<Reply[]> {
+    const word = raw.trim().toLowerCase().replace(/[.!]+$/, "");
+    if ((word === "send" || word === "shorter" || word === "edit") && this.deps.outreach?.repo.getDraft(message.senderJid)?.stage === "draft") {
+      return this.outreach(message, word);
+    }
     const edited = this.outreachEdit(message, raw);
     if (edited) return edited;
     const collecting = this.collecting(message);
@@ -2208,14 +2212,19 @@ ${result.text}` : lead);
     );
   }
 
-  private async founder(message: InboundMessage, rank: number): Promise<Reply[]> {
+  private async founder(message: InboundMessage, rank: number, company?: string): Promise<Reply[]> {
     const outreach = this.deps.outreach;
     if (!outreach) return this.privateRoute(message, "Founder email isn't available on this server.");
+    if (!outreachEnabled(this.deps.config)) return this.privateRoute(message, "Emailing founders and recruiters isn't switched on yet. I'll tell you when it is.");
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
-    const listing = search?.listings.find((item) => item.rank === rank);
+    const wanted = (company ?? "").toLowerCase();
+    const listing = rank > 0
+      ? search?.listings.find((item) => item.rank === rank)
+      : (search?.listings.find((item) => item.siteName.toLowerCase().includes(wanted) || wanted.includes(item.siteName.toLowerCase())) ??
+        (company ? { title: "", siteName: company, url: "", snippet: "" } : undefined));
     if (!listing) return this.say(message.chatJid, "I don't have that result. Send !results and try again.");
-    if (!isStartupResult(listing)) return this.say(message.chatJid, "That result isn't a startup I can email a founder for.");
-    const shown = prepareFounderDraft({
+    const shown = await prepareFounderDraft({
+      lookups: outreach.lookups,
       repo: outreach.repo,
       contactsPath: outreach.contactsPath,
       userJid: message.senderJid,
@@ -2226,7 +2235,7 @@ ${result.text}` : lead);
     return this.privateRoute(message, shown.text, shown.prompt);
   }
 
-  private async outreach(message: InboundMessage, action: "summary" | "send" | "edit" | "shorter" | "cancel"): Promise<Reply[]> {
+  private async outreach(message: InboundMessage, action: OutreachAction): Promise<Reply[]> {
     const outreach = this.deps.outreach;
     if (!outreach) return this.say(message.chatJid, "Founder email isn't available on this server.");
     const result = await actOnOutreach({
@@ -2242,6 +2251,9 @@ ${result.text}` : lead);
   private outreachEdit(message: InboundMessage, raw: string): Reply[] | null {
     const outreach = this.deps.outreach;
     if (!outreach) return null;
+    const word = raw.trim().toLowerCase().replace(/[.!]+$/, "");
+    const waiting = outreach.repo.getDraft(message.senderJid);
+    if (waiting && waiting.stage === "draft" && (word === "send" || word === "shorter" || word === "edit")) return null;
     const replaced = replaceDraftBody({ repo: outreach.repo, userJid: message.senderJid, now: this.now(), body: raw });
     if (!replaced) return null;
     return this.privateRoute(message, replaced.text, replaced.prompt);

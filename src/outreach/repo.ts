@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import type { ContactConfidence } from "../jobs/yc-sheet.js";
+import { openToken, sealToken } from "./crypto.js";
 import { lagosDayStart } from "./policy.js";
 
 export interface OutreachDraft {
@@ -42,7 +43,19 @@ export interface OutreachThread {
   followupsSent: number;
   status: "open" | "replied" | "interview" | "cancelled" | "done";
   updatedAt: number;
+  /** -1 not asked yet, 0 no, 1 yes. Follow-ups need a yes. */
+  followupOk?: number;
+  lastCheckedAt?: number;
 }
+
+export class OutreachKeyMissingError extends Error {
+  constructor() {
+    super("OUTREACH_ENC_KEY is not set, so Gmail tokens are not stored.");
+    this.name = "OutreachKeyMissingError";
+  }
+}
+
+export type OutreachEventKind = "drafted" | "sent" | "replied" | "followup";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS outreach_drafts (
@@ -64,6 +77,11 @@ CREATE TABLE IF NOT EXISTS gmail_accounts (
   refresh_token TEXT NOT NULL,
   access_token TEXT NOT NULL,
   access_expires_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS outreach_events (
+  kind TEXT NOT NULL,
+  user_jid TEXT NOT NULL,
+  at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS oauth_states (
   state TEXT PRIMARY KEY,
@@ -88,13 +106,90 @@ CREATE TABLE IF NOT EXISTS outreach_threads (
 `;
 
 export class OutreachRepo {
-  private constructor(private readonly db: DatabaseSync) {}
+  private constructor(
+    private readonly db: DatabaseSync,
+    private readonly key: Buffer | null,
+  ) {}
 
-  static open(path: string): OutreachRepo {
+  /** key: AES-256 key for Gmail tokens (OUTREACH_ENC_KEY). Without it no Gmail account is stored. */
+  static open(path: string, key: Buffer | null = null): OutreachRepo {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     const db = new DatabaseSync(path);
     db.exec(SCHEMA);
-    return new OutreachRepo(db);
+    for (const column of ["followup_ok INTEGER NOT NULL DEFAULT -1", "last_checked_at INTEGER NOT NULL DEFAULT 0"]) {
+      try {
+        db.exec(`ALTER TABLE outreach_threads ADD COLUMN ${column}`);
+      } catch {
+        // Column already there.
+      }
+    }
+    return new OutreachRepo(db, key);
+  }
+
+  canStoreTokens(): boolean {
+    return this.key !== null;
+  }
+
+  logEvent(kind: OutreachEventKind, userJid: string, at: number): void {
+    this.db.prepare("INSERT INTO outreach_events (kind, user_jid, at) VALUES (?, ?, ?)").run(kind, userJid, at);
+  }
+
+  /** Counts per Lagos day for the admin page. No addresses, subjects or bodies. */
+  dailyCounts(since: number): Array<{ day: string; drafted: number; sent: number; replied: number; followup: number }> {
+    const rows = this.db.prepare("SELECT kind, at FROM outreach_events WHERE at >= ? ORDER BY at").all(since);
+    const days = new Map<string, { day: string; drafted: number; sent: number; replied: number; followup: number }>();
+    for (const row of rows) {
+      const record = row as Record<string, unknown>;
+      const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Lagos" }).format(numberValue(record.at));
+      const entry = days.get(day) ?? { day, drafted: 0, sent: 0, replied: 0, followup: 0 };
+      const kind = text(record.kind);
+      if (kind === "drafted" || kind === "sent" || kind === "replied" || kind === "followup") entry[kind] += 1;
+      days.set(day, entry);
+    }
+    return [...days.values()];
+  }
+
+  totals(since: number): { drafted: number; sent: number; replied: number; followup: number; connected: number } {
+    const out = { drafted: 0, sent: 0, replied: 0, followup: 0, connected: 0 };
+    for (const day of this.dailyCounts(since)) {
+      out.drafted += day.drafted;
+      out.sent += day.sent;
+      out.replied += day.replied;
+      out.followup += day.followup;
+    }
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM gmail_accounts").get() as Record<string, unknown> | undefined;
+    out.connected = numberValue(row?.n);
+    return out;
+  }
+
+  deleteAccount(userJid: string): void {
+    this.db.prepare("DELETE FROM gmail_accounts WHERE user_jid = ?").run(userJid);
+  }
+
+  setFollowup(id: number, ok: boolean, now: number): void {
+    this.db.prepare("UPDATE outreach_threads SET followup_ok = ?, updated_at = ? WHERE id = ?").run(ok ? 1 : 0, now, id);
+  }
+
+  /** The newest sent thread still waiting for a follow-up yes/no. */
+  awaitingFollowupChoice(userJid: string): OutreachThread | null {
+    const row = this.db
+      .prepare("SELECT * FROM outreach_threads WHERE user_jid = ? AND followup_ok = -1 AND status = 'open' ORDER BY sent_at DESC LIMIT 1")
+      .get(userJid);
+    return row ? threadFrom(row) : null;
+  }
+
+  markChecked(id: number, now: number): void {
+    this.db.prepare("UPDATE outreach_threads SET last_checked_at = ? WHERE id = ?").run(now, id);
+  }
+
+  threadsFor(userJid: string): OutreachThread[] {
+    return this.db
+      .prepare("SELECT * FROM outreach_threads WHERE user_jid = ? ORDER BY sent_at DESC LIMIT 20")
+      .all(userJid)
+      .flatMap((row) => {
+        const thread = threadFrom(row);
+        return thread ? [thread] : [];
+      });
   }
 
   close(): void {
@@ -136,6 +231,8 @@ export class OutreachRepo {
   }
 
   saveAccount(account: GmailAccount): void {
+    const key = this.key;
+    if (!key) throw new OutreachKeyMissingError();
     this.db
       .prepare(
         `INSERT INTO gmail_accounts (user_jid, email, refresh_token, access_token, access_expires_at)
@@ -144,7 +241,7 @@ export class OutreachRepo {
            email = excluded.email, refresh_token = excluded.refresh_token,
            access_token = excluded.access_token, access_expires_at = excluded.access_expires_at`,
       )
-      .run(account.userJid, account.email, account.refreshToken, account.accessToken, account.accessExpiresAt);
+      .run(account.userJid, account.email, sealToken(key, account.refreshToken), sealToken(key, account.accessToken), account.accessExpiresAt);
   }
 
   getAccount(userJid: string): GmailAccount | null {
@@ -152,13 +249,14 @@ export class OutreachRepo {
     if (!row || typeof row !== "object") return null;
     const record = row as Record<string, unknown>;
     const email = text(record.email);
-    const refreshToken = text(record.refresh_token);
+    if (!this.key) return null;
+    const refreshToken = openToken(this.key, text(record.refresh_token));
     if (!email || !refreshToken) return null;
     return {
       userJid,
       email,
       refreshToken,
-      accessToken: text(record.access_token),
+      accessToken: openToken(this.key, text(record.access_token)) ?? "",
       accessExpiresAt: numberValue(record.access_expires_at),
     };
   }
@@ -297,6 +395,8 @@ function threadFrom(row: unknown): OutreachThread | null {
     followupsSent: numberValue(record.followups_sent),
     status,
     updatedAt: numberValue(record.updated_at),
+    followupOk: record.followup_ok === undefined ? -1 : numberValue(record.followup_ok),
+    lastCheckedAt: numberValue(record.last_checked_at),
   };
 }
 

@@ -58,6 +58,8 @@ export function startCvHost(options: {
   report?: (days: number) => Report | null;
   /** GET /admin/morning-picks?dry=1: what Morning picks would send. Never sends. Same token as the admin pages. */
   morningPreview?: () => Promise<unknown>;
+  /** GET /admin/outreach(.json): outreach counts per day. No addresses or bodies. Same token as the admin pages. */
+  outreach?: (days: number) => unknown;
   /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
   storage?: () => unknown;
   attempts?: number;
@@ -85,6 +87,7 @@ export function startCvHost(options: {
       contextDevDiag: options.contextDevDiag,
       report: options.report,
       morningPreview: options.morningPreview,
+      outreach: options.outreach,
     });
   });
   return bindCvHost(server, options);
@@ -105,9 +108,14 @@ function handleHttp(
     contextDevDiag?: () => Promise<Record<string, unknown>>;
     report?: (days: number) => Report | null;
     morningPreview?: () => Promise<unknown>;
+    outreach?: (days: number) => unknown;
   },
 ): void {
   const url = requestUrl(request.url);
+  if (url && /^\/admin\/outreach(?:\.json)?\/?$/.test(url.pathname)) {
+    writeOutreach(request, response, url, options.adminToken ?? "", options.outreach);
+    return;
+  }
   if (url && /^\/admin\/morning-picks(?:\.json)?\/?$/.test(url.pathname)) {
     writeMorningPreview(request, response, url, options.adminToken ?? "", options.morningPreview);
     return;
@@ -533,4 +541,51 @@ const BOOTED_AT = new Date().toISOString();
 export function versionInfo(env: NodeJS.ProcessEnv = process.env): { commit: string; bootedAt: string } {
   const commit = (env.RENDER_GIT_COMMIT ?? "").trim();
   return { commit: /^[0-9a-f]{7,40}$/i.test(commit) ? commit.slice(0, 12) : "", bootedAt: BOOTED_AT };
+}
+
+function writeOutreach(
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+  token: string,
+  outreach: ((days: number) => unknown) | undefined,
+): void {
+  if (!token || !outreach || request.method !== "GET") {
+    response.writeHead(404, { "Cache-Control": "no-store" }).end();
+    return;
+  }
+  const query = url.searchParams.get("token") ?? "";
+  if (!tokenMatches(token, query) && !tokenMatches(token, bearer(request.headers.authorization))) {
+    response.writeHead(401, { "Cache-Control": "no-store" }).end();
+    return;
+  }
+  const asked = Number.parseInt(url.searchParams.get("days") ?? "30", 10);
+  const days = Number.isFinite(asked) ? Math.min(90, Math.max(1, asked)) : 30;
+  const data = outreach(days) as
+    | { days: number; enabled: boolean; totals: Record<string, number>; daily: Array<Record<string, string | number>> }
+    | null;
+  const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Referrer-Policy": "no-referrer" };
+  if (!data) {
+    response.writeHead(503, headers).end("Store not ready");
+    return;
+  }
+  if (url.pathname.replace(/\/$/, "").endsWith(".json")) {
+    response.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+    response.end(`${JSON.stringify(data)}\n`);
+    return;
+  }
+  const cell = (value: unknown) => String(value).replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+  const rows = data.daily
+    .slice()
+    .reverse()
+    .map((d) => `<tr><td>${cell(d.day)}</td><td>${cell(d.drafted)}</td><td>${cell(d.sent)}</td><td>${cell(d.replied)}</td><td>${cell(d.followup)}</td></tr>`)
+    .join("");
+  const t = data.totals;
+  response.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" });
+  response.end(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>kngfshr outreach</title><style>body{font-family:system-ui;margin:24px;max-width:760px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}</style>` +
+      `<h1>Outreach (last ${data.days} days)</h1><p>${data.enabled ? "On" : "Off until GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are set"}. Gmail connected: ${cell(t.connected ?? 0)}.</p>` +
+      `<p>Drafted ${cell(t.drafted ?? 0)} · Sent ${cell(t.sent ?? 0)} · Replied ${cell(t.replied ?? 0)} · Follow-ups ${cell(t.followup ?? 0)}</p>` +
+      `<table><tr><th>Day (WAT)</th><th>Drafted</th><th>Sent</th><th>Replied</th><th>Follow-ups</th></tr>${rows || '<tr><td colspan="5">Nothing yet.</td></tr>'}</table><p><small>Counts only. No addresses, subjects or bodies are shown.</small></p>`,
+  );
 }

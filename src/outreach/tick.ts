@@ -1,5 +1,5 @@
 import { replyMentionsInterview, threadHasReply } from "./gmail.js";
-import { nextFollowUpAt } from "./policy.js";
+import { nextFollowUpAt, REPLY_CHECK_MS } from "./policy.js";
 import type { OutreachMailer } from "./flow.js";
 import type { OutreachRepo } from "./repo.js";
 
@@ -10,12 +10,16 @@ export async function tickOutreach(input: {
 }): Promise<{ jid: string; text: string }[]> {
   const replies: { jid: string; text: string }[] = [];
   for (const thread of input.repo.listOpen(input.now)) {
-    const due = nextFollowUpAt(thread.sentAt, thread.followupsSent);
+    // Cheap: one metadata read per open thread, at most every 30 minutes.
+    if (thread.lastCheckedAt && input.now - thread.lastCheckedAt < REPLY_CHECK_MS) continue;
+    input.repo.markChecked(thread.id, input.now);
+    const due = thread.followupOk === 1 ? nextFollowUpAt(thread.sentAt, thread.followupsSent) : null;
     const messages = await input.mailer.threadMessages(thread.userJid, thread.gmailThreadId).catch(() => []);
     const own = input.mailer.ownEmail(thread.userJid);
     if (threadHasReply(messages, own)) {
       const interview = replyMentionsInterview(messages, own);
       input.repo.markThread(thread.id, interview ? "interview" : "replied", thread.followupsSent, input.now);
+      input.repo.logEvent("replied", thread.userJid, input.now);
       const snippet = redact(messages.find((message) => !message.from.toLowerCase().includes(own.toLowerCase()))?.snippet ?? "");
       replies.push({
         jid: thread.userJid,
@@ -36,16 +40,16 @@ export async function tickOutreach(input: {
     });
     if (!sent) continue;
     const count = thread.followupsSent + 1;
-    input.repo.markThread(thread.id, count >= 2 ? "done" : "open", count, input.now);
+    input.repo.logEvent("followup", thread.userJid, input.now);
+    // Still "open" so a later reply is noticed; no second follow-up is ever due.
+    input.repo.markThread(thread.id, "open", count, input.now);
   }
   return replies;
 }
 
-function followUpBody(role: string, company: string, sent: number): string {
-  if (sent <= 0) {
-    return `Hi,\n\nI wrote a few days ago about the ${role} role at ${company}. I'm still interested if it's open.\n`;
-  }
-  return `Hi,\n\nOne last note on the ${role} role at ${company}. I'll stop here unless I hear back.\n`;
+function followUpBody(role: string, company: string, _sent: number): string {
+  const about = role ? `the ${role} role at ${company}` : company;
+  return `Hi,\n\nI wrote a few days ago about ${about}. I'm still interested and happy to share more if useful.\n`;
 }
 
 function redact(value: string): string {

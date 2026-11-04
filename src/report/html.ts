@@ -82,6 +82,21 @@ function funnel(report: Report): string {
     .join("")}</div>`;
 }
 
+function outreachFunnel(report: Report): string {
+  const o = report.outreach;
+  if (!o) return empty(report);
+  const steps = [
+    { step: "Drafted", count: o.drafted },
+    { step: "Sent", count: o.sent },
+    { step: "Replied", count: o.replied },
+  ];
+  if (steps.every((step) => step.count === 0)) return empty(report);
+  const max = Math.max(1, ...steps.map((step) => step.count));
+  return `<div class="funnel">${steps
+    .map((step) => `<div class="f-row"><div class="f-bar" style="width:${Math.max(4, (step.count / max) * 100).toFixed(1)}%"><span>${esc(step.step)}</span></div><b>${step.count}</b></div>`)
+    .join("")}</div><p><small>Gmail connected: ${o.connected}. Follow-ups sent: ${o.followup}.</small></p>`;
+}
+
 function sourceHealth(report: Report): string {
   const rows = report.searches.sources;
   if (rows.length === 0) return empty(report);
@@ -206,6 +221,7 @@ ${kpi("Success rate", `${k.successRatePct.value}%`, k.successRatePct.change, tru
 <div class="grid">
 ${card("Daily activity", "Searches and applications per day (WAT). A gap between the lines means students search but don't apply.", areaChart(report), true)}
 ${card("Application funnel", "How far applications get. The red number is the share lost at each step.", funnel(report))}
+${card("Outreach funnel", "Founder and recruiter emails students drafted, sent from their Gmail, and got replies to.", outreachFunnel(report))}
 ${card("Search outcomes", "Did a search lead to an application? Red is searches that found nothing.", donut(report))}
 ${card("Failures by ATS / site", "Failed applications per application system; the note shows failed of total.", bars(a.byAts.filter((row) => row.failed > 0).map((row) => ({ label: row.ats, value: row.failed, note: `/${row.total}` })), report))}
 ${card("Top failure reasons", "Why submits failed, grouped by similar message.", bars(a.failureReasons.map((row) => ({ label: row.reason, value: row.count })), report))}

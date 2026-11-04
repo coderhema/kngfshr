@@ -1,5 +1,6 @@
 export const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
-export const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
+/** Headers and labels only, never message bodies. Enough to see that someone replied in a thread we sent. */
+export const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.metadata";
 export const GMAIL_SCOPES = [GMAIL_SEND_SCOPE, GMAIL_READ_SCOPE] as const;
 
 export function googleAuthUrl(input: { clientId: string; redirectUri: string; state: string }): string {
@@ -141,6 +142,21 @@ export async function listThreadMessages(input: {
     if (!id) return [];
     return [{ id, from, snippet }];
   });
+}
+
+/** Revokes the grant at Google. Best effort: the local copy is deleted either way. */
+export async function revokeGoogleToken(fetchImpl: typeof fetch, token: string): Promise<boolean> {
+  if (!token) return false;
+  try {
+    const response = await fetchImpl("https://oauth2.googleapis.com/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token }),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 async function gmailAddress(fetchImpl: typeof fetch, accessToken: string): Promise<string> {

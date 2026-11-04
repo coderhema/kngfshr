@@ -3,7 +3,7 @@ import type { Profile } from "../types.js";
 import type { ReplyPrompt } from "../types.js";
 import { confidenceLine, contactForCompany, loadPrivateContacts, type FounderContact } from "./contacts.js";
 import { draftFounderEmail, shortenEmail } from "./draft.js";
-import { canSendNew, lagosDayStart } from "./policy.js";
+import { canSendNew, lagosDayStart, NEW_EMAILS_PER_DAY, NEW_EMAILS_PER_WEEK } from "./policy.js";
 import type { OutreachDraft, OutreachRepo } from "./repo.js";
 
 export interface OutreachListing {
@@ -26,17 +26,36 @@ export interface OutreachMailer {
   }): Promise<{ threadId: string; messageId: string } | null>;
   threadMessages(userJid: string, threadId: string): Promise<{ from: string; snippet: string }[]>;
   ownEmail(userJid: string): string;
+  /** Revoke at Google and delete the stored tokens. True when an account was there. */
+  disconnect?(userJid: string): Promise<boolean>;
 }
 
-export function prepareFounderDraft(input: {
+/** Who to write to and what's new at the company. Both optional; neither ever invents an email. */
+export interface OutreachLookups {
+  /** Context.dev people search: founder, recruiter or hiring manager. */
+  person?(company: string, role: string): Promise<{ name: string; title: string } | null>;
+  /** A real recent headline about the company (Exa), or "". */
+  news?(company: string): Promise<string>;
+}
+
+export type OutreachAction = "summary" | "send" | "edit" | "shorter" | "cancel" | "followup_yes" | "followup_no" | "disconnect";
+
+export async function prepareFounderDraft(input: {
   repo: OutreachRepo;
   contactsPath: string;
   userJid: string;
   now: number;
   profile: Profile | null;
   listing: OutreachListing;
-}): { text: string; prompt: ReplyPrompt } {
-  const contact = contactForCompany(input.listing.siteName, loadPrivateContacts(input.contactsPath));
+  lookups?: OutreachLookups;
+}): Promise<{ text: string; prompt: ReplyPrompt }> {
+  const company = input.listing.siteName;
+  const [person, companyNews] = await Promise.all([
+    input.lookups?.person?.(company, input.listing.title).catch(() => null) ?? Promise.resolve(null),
+    input.lookups?.news?.(company).catch(() => "") ?? Promise.resolve(""),
+  ]);
+  const sourced = contactForCompany(company, loadPrivateContacts(input.contactsPath));
+  const contact: FounderContact | null = sourced ? { ...sourced, founder: sourced.founder || person?.name || "" } : null;
   const drafted = draftFounderEmail({
     studentName: input.profile?.name ?? "",
     school: input.profile?.school ?? "",
@@ -45,8 +64,9 @@ export function prepareFounderDraft(input: {
     graduationYear: input.profile?.graduationYear ?? null,
     company: input.listing.siteName,
     role: input.listing.title,
-    founder: contact?.founder ?? "",
+    founder: contact?.founder || person?.name || "",
     news: input.listing.snippet,
+    companyNews,
   });
   const draft: OutreachDraft = {
     userJid: input.userJid,
@@ -62,7 +82,10 @@ export function prepareFounderDraft(input: {
     updatedAt: input.now,
   };
   input.repo.saveDraft(draft);
-  return showDraft(draft, contact);
+  input.repo.logEvent("drafted", input.userJid, input.now);
+  const who = person ? `Found via Context.dev: ${person.name}${person.title ? `, ${person.title}` : ""} at ${company}.\n` : "";
+  const shown = showDraft(draft, contact);
+  return { ...shown, text: `${who}${shown.text}` };
 }
 
 export async function actOnOutreach(input: {
@@ -70,9 +93,16 @@ export async function actOnOutreach(input: {
   mailer: OutreachMailer;
   userJid: string;
   now: number;
-  action: "summary" | "send" | "edit" | "shorter" | "cancel";
+  action: OutreachAction;
 }): Promise<{ text: string; prompt?: ReplyPrompt; sent: boolean }> {
   switch (input.action) {
+    case "followup_yes":
+    case "followup_no":
+      return followupChoice(input, input.action === "followup_yes");
+    case "disconnect": {
+      const had = (await input.mailer.disconnect?.(input.userJid)) ?? false;
+      return { text: had ? "Gmail disconnected. I revoked access and deleted the saved login." : "Gmail isn't connected.", sent: false };
+    }
     case "summary":
       return { text: summaryText(input.repo, input.userJid, input.now), sent: false };
     case "edit":
@@ -105,13 +135,32 @@ export function replaceDraftBody(input: {
 
 export function summaryText(repo: OutreachRepo, userJid: string, now: number): string {
   const counts = repo.summary(userJid, now);
+  const draft = repo.getDraft(userJid);
+  const leads = repo.threadsFor(userJid).slice(0, 8).map((thread) => {
+    const state = thread.status === "interview" ? "replied (interview)" : thread.status === "replied" ? "replied" : thread.status === "cancelled" ? "stopped" : thread.followupsSent > 0 ? "followed up" : "sent";
+    return `- ${thread.company}${thread.role ? ` (${thread.role})` : ""}: ${state}`;
+  });
   return [
-    "*Founder emails*",
+    "*How it's going*",
     `- emails out: ${counts.sent}`,
     `- replies: ${counts.replies}`,
     `- interviews: ${counts.interviews}`,
-    `- new emails today: ${counts.today} of 5`,
+    `- new emails today: ${counts.today} of ${NEW_EMAILS_PER_DAY}`,
+    ...(draft ? [`- draft waiting: ${draft.company}`] : []),
+    ...(leads.length > 0 ? ["", "*Leads*", ...leads] : []),
   ].join("\n");
+}
+
+function followupChoice(input: { repo: OutreachRepo; userJid: string; now: number }, yes: boolean): { text: string; sent: boolean } {
+  const thread = input.repo.awaitingFollowupChoice(input.userJid);
+  if (!thread) return { text: "There's no email waiting on a follow-up choice.", sent: false };
+  input.repo.setFollowup(thread.id, yes, input.now);
+  return {
+    text: yes
+      ? `Okay. If ${thread.company} hasn't replied in 4 days, I'll send one short follow-up in the same thread. I'll stop if they reply.`
+      : `Okay, no follow-up for ${thread.company}. I'll still tell you if they reply.`,
+    sent: false,
+  };
 }
 
 function editDraft(input: { repo: OutreachRepo; userJid: string; now: number }): { text: string; prompt?: ReplyPrompt; sent: boolean } {
@@ -146,6 +195,11 @@ async function sendDraft(input: {
 }): Promise<{ text: string; prompt?: ReplyPrompt; sent: boolean }> {
   const draft = input.repo.getDraft(input.userJid);
   if (!draft) return { text: "There's no founder email waiting.", sent: false };
+  if (input.now - draft.updatedAt > 24 * 3_600_000) {
+    const shown = showDraft(draft, contactFromDraft(draft));
+    input.repo.saveDraft({ ...draft, updatedAt: input.now });
+    return { text: `This draft is over a day old. Check it again before it goes:\n\n${shown.text}`, prompt: shown.prompt, sent: false };
+  }
   if (!draft.email) {
     return {
       text: `${confidenceLine(draft.company, null)}\n\n${draftText(draft)}\n\nNothing was sent.`,
@@ -165,8 +219,13 @@ async function sendDraft(input: {
     };
   }
   const sentToday = input.repo.countSentSince(input.userJid, lagosDayStart(input.now));
-  if (!canSendNew(sentToday)) {
-    return { text: "You've sent 5 new founder emails today. I'll send more tomorrow. Nothing was sent.", sent: false };
+  const sentWeek = input.repo.countSentSince(input.userJid, input.now - 7 * 86_400_000);
+  if (!canSendNew(sentToday, sentWeek)) {
+    const text =
+      sentToday >= NEW_EMAILS_PER_DAY
+        ? `You've sent ${NEW_EMAILS_PER_DAY} new emails today. Try again tomorrow. Nothing was sent.`
+        : `You've sent ${NEW_EMAILS_PER_WEEK} new emails this week. Try again in a few days. Nothing was sent.`;
+    return { text, sent: false };
   }
   const result = await input.mailer.send({
     userJid: input.userJid,
@@ -190,8 +249,10 @@ async function sendDraft(input: {
     updatedAt: input.now,
   });
   input.repo.clearDraft(input.userJid);
+  input.repo.logEvent("sent", input.userJid, input.now);
   return {
-    text: `Sent from your Gmail to ${draft.company}. I'll follow up in about 4 days unless they reply. Reply outreach cancel to stop.`,
+    text: `Sent from your Gmail to ${draft.company}. I'll tell you when they reply.\n\nFollow up once in 4 days if they don't reply? Reply *follow up yes* or *follow up no*.`,
+    prompt: followupPrompt(),
     sent: true,
   };
 }
@@ -214,6 +275,25 @@ function draftText(draft: OutreachDraft): string {
 
 function mailto(draft: OutreachDraft): string {
   return `mailto:${draft.email}?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(draft.body)}`;
+}
+
+export function followupPrompt(): ReplyPrompt {
+  return {
+    kind: "buttons",
+    allowPoll: true,
+    title: "Follow up?",
+    buttonText: "Follow up",
+    footer: "One follow-up at most. It stops if they reply.",
+    sections: [
+      {
+        title: "Follow up",
+        choices: [
+          { id: "outreach followup yes", label: "Yes, follow up" },
+          { id: "outreach followup no", label: "No follow-up" },
+        ],
+      },
+    ],
+  };
 }
 
 export function outreachPrompt(canSend: boolean): ReplyPrompt {

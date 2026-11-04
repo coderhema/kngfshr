@@ -1,6 +1,6 @@
 import type { AppConfig } from "../config.js";
 import { googleRedirectUri } from "../config.js";
-import { listThreadMessages, refreshAccessToken, rfc822, encodeRaw, sendGmailMessage } from "./gmail.js";
+import { listThreadMessages, refreshAccessToken, revokeGoogleToken, rfc822, encodeRaw, sendGmailMessage } from "./gmail.js";
 import type { OutreachMailer } from "./flow.js";
 import type { OutreachRepo } from "./repo.js";
 
@@ -22,9 +22,20 @@ export function gmailMailer(input: {
     connectUrl(userJid) {
       const base = input.config.cvPublicBase.replace(/\/$/, "");
       const redirect = googleRedirectUri(input.config);
-      if (!input.config.googleOauthClientId || !base || !redirect) return "";
+      if (!outreachEnabled(input.config) || !input.repo.canStoreTokens() || !base || !redirect) return "";
+      // Single-use, random, expires in 15 minutes.
       const state = input.repo.saveState(userJid, now());
-      return `${base}/oauth/google/start?state=${encodeURIComponent(state)}`;
+      return `${base}/oauth/google/start?s=${encodeURIComponent(state)}`;
+    },
+    async disconnect(userJid) {
+      const account = input.repo.getAccount(userJid);
+      if (!account) {
+        input.repo.deleteAccount(userJid);
+        return false;
+      }
+      await revokeGoogleToken(fetchImpl, account.refreshToken);
+      input.repo.deleteAccount(userJid);
+      return true;
     },
     async send(message) {
       const token = await accessToken(input, fetchImpl, now, message.userJid);
@@ -78,4 +89,9 @@ async function accessToken(
     accessExpiresAt: now() + refreshed.expiresIn * 1000,
   });
   return refreshed.accessToken;
+}
+
+/** Outreach stays off until both Google OAuth values are set. */
+export function outreachEnabled(config: Pick<AppConfig, "googleOauthClientId" | "googleOauthClientSecret">): boolean {
+  return Boolean(config.googleOauthClientId && config.googleOauthClientSecret);
 }
