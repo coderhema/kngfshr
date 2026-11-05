@@ -1,15 +1,15 @@
 /**
- * "Who's hiring at X" — on-demand people lookups through Context.dev.
+ * "Who's hiring at X" — on-demand people lookups through Exa people search.
  * Never runs in the background or per search result. Each student gets PEOPLE_DAILY_LIMIT
- * paid lookups a day, and results are cached per company + role + country for 7 days.
+ * lookups a day (one or two Exa searches each), and results are cached per company + role + country for a day.
  * Only names, titles, companies, places and public profile links are kept. The bot never contacts them.
  */
 import { startOfLagosDay } from "../jobs/apply-queue.js";
 import type { Store } from "../store.js";
 import type { Listing, Profile } from "../types.js";
-import { PeopleSearchError, SETUP_ERRORS, describePeopleError, searchPeople, type PeopleErrorCode, type PersonHit } from "./context-dev.js";
+import { PeopleSearchError, SETUP_ERRORS, describePeopleError, findPeople, type PeopleErrorCode, type PeopleExa, type PersonHit } from "./exa-people.js";
 
-export const PEOPLE_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
+export const PEOPLE_CACHE_MS = 24 * 60 * 60 * 1000;
 export const PEOPLE_DAILY_LIMIT = 5;
 export const PEOPLE_SHOWN = 5;
 export const PEOPLE_UNAVAILABLE = "Finding recruiters isn't available yet. I'll tell you when it is.";
@@ -29,10 +29,15 @@ export interface PeopleTarget {
 
 const ENGINEERING = /\b(engineer|developer|software|backend|frontend|full[- ]?stack|data|devops|mobile|ml|ai|sre|qa)\b/i;
 
-export function peopleQuery(target: PeopleTarget): string {
+export function peopleRoles(target: PeopleTarget): string[] {
   const roles = ["recruiters", "talent acquisition", "hiring managers"];
   if (target.engineering) roles.push("engineering managers");
   if (target.startup) roles.push("founders");
+  return roles;
+}
+
+export function peopleQuery(target: PeopleTarget): string {
+  const roles = peopleRoles(target);
   const list = `${roles.slice(0, -1).join(", ")} or ${roles[roles.length - 1]}`;
   return `${list} at ${target.company}`.slice(0, 500);
 }
@@ -69,14 +74,13 @@ export type PeopleOutcome =
   | { kind: "limit" }
   | { kind: "error"; code: string; detail: string };
 
-/** One page per lookup (10 credits when nonempty). A country filter that finds nobody retries once worldwide; empty pages are free. */
+/** One Exa search per lookup. A country-localized search that finds nobody at the company retries once worldwide. */
 export async function lookupPeople(input: {
   store: Store;
-  apiKey: string;
+  exa: PeopleExa | null | undefined;
   userJid: string;
   target: PeopleTarget;
   now: number;
-  fetchImpl?: typeof fetch;
 }): Promise<PeopleOutcome> {
   const key = peopleCacheKey(input.target);
   const cached = input.store.peopleCache(key, input.now, PEOPLE_CACHE_MS);
@@ -85,11 +89,10 @@ export async function lookupPeople(input: {
     return people.length > 0 ? { kind: "ok", people, cached: true } : { kind: "none", cached: true };
   }
   if (input.store.peopleLookupsSince(input.userJid, startOfLagosDay(input.now)) >= PEOPLE_DAILY_LIMIT) return { kind: "limit" };
-  const query = peopleQuery(input.target);
   let people: PersonHit[];
   try {
-    people = await fetchMatches(input, query, input.target.country ? [input.target.country] : []);
-    if (people.length === 0 && input.target.country) people = await fetchMatches(input, query, []);
+    people = await fetchMatches(input, input.target.country);
+    if (people.length === 0 && input.target.country) people = await fetchMatches(input, "");
   } catch (error) {
     // Failed lookups cost nothing and don't count against the student's daily lookups.
     return { kind: "error", code: error instanceof PeopleSearchError ? error.code : "unavailable", detail: describePeopleError(error) };
@@ -100,13 +103,9 @@ export async function lookupPeople(input: {
   return shown.length > 0 ? { kind: "ok", people: shown, cached: false } : { kind: "none", cached: false };
 }
 
-async function fetchMatches(
-  input: { apiKey: string; target: PeopleTarget; fetchImpl?: typeof fetch },
-  query: string,
-  countries: string[],
-): Promise<PersonHit[]> {
-  const result = await searchPeople({ apiKey: input.apiKey, query, countries, fetchImpl: input.fetchImpl });
-  return result.people.filter((person) => worksAt(person, input.target.company));
+async function fetchMatches(input: { exa: PeopleExa | null | undefined; target: PeopleTarget }, country: string): Promise<PersonHit[]> {
+  const people = await findPeople({ exa: input.exa, company: input.target.company, roles: peopleRoles(input.target), country });
+  return people.filter((person) => worksAt(person, input.target.company));
 }
 
 export function parseCached(payload: string): PersonHit[] {

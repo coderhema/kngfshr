@@ -301,6 +301,7 @@ export function setup(
     presence?: PresenceController;
     log?: Logger;
     fetchImpl?: typeof fetch;
+    exa?: ConstructorParameters<typeof KngfshrBot>[0]["exa"];
     outreach?: ConstructorParameters<typeof KngfshrBot>[0]["outreach"];
     geocode?: ConstructorParameters<typeof KngfshrBot>[0]["geocode"];
     extractCv?: ConstructorParameters<typeof KngfshrBot>[0]["extractCv"];
@@ -352,6 +353,7 @@ export function setup(
       options.fetchImpl ??
       (async () => new Response("", { status: 200, headers: { "content-type": "text/html" } })),
     geocode: options.geocode,
+    exa: options.exa,
     outreach: options.outreach,
     sleep: options.sleep,
     presence: options.presence,

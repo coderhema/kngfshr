@@ -188,6 +188,7 @@ import {
   peopleHint,
   peopleLimitText,
 } from "./people/lookup.js";
+import type { PeopleExa } from "./people/exa-people.js";
 import { actOnOutreach, prepareFounderDraft, replaceDraftBody, type OutreachAction, type OutreachLookups, type OutreachMailer } from "./outreach/flow.js";
 import { gmailMailer, outreachEnabled } from "./outreach/mailer.js";
 import type { OutreachRepo } from "./outreach/repo.js";
@@ -251,6 +252,8 @@ export interface BotDeps {
   readAnswers?: AnswerReader;
   /** Reads plain-language profile edits ("I graduate 2027") when the rules can't. */
   readProfile?: ProfileReader;
+  /** Exa search, used for on-demand people lookups ("who's hiring at X"). Absent when EXA_API_KEY is empty. */
+  exa?: PeopleExa | null;
   /** Plain HTTP for job pages. Defaults to global fetch. Tests pass a stub so they never touch the network. */
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -1781,7 +1784,7 @@ ${result.text}` : lead);
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     const promptRows = promptListings ?? search?.listings ?? [];
-    if (this.deps.config.contextDevApiKey && promptRows.length > 0) {
+    if (this.deps.exa && promptRows.length > 0) {
       const last = ready.length - 1;
       const page = ready[last];
       const hint = peopleHint(promptRows[0]?.rank ?? 1);
@@ -2144,11 +2147,11 @@ ${result.text}` : lead);
 
   /** On demand only: a student asked who to reach out to. Never called per search result. */
   private async people(message: InboundMessage, rank: number | null, company: string, place: string): Promise<Reply[]> {
-    const apiKey = this.deps.config.contextDevApiKey;
-    if (!apiKey) {
+    const exa = this.deps.exa;
+    if (!exa) {
       if (!this.peopleKeyWarned) {
         this.peopleKeyWarned = true;
-        this.deps.log.warn("CONTEXT_DEV_API_KEY is not set; recruiter lookups are off.");
+        this.deps.log.warn("EXA_API_KEY is not set; recruiter lookups are off.");
       }
       return this.privateRoute(message, PEOPLE_UNAVAILABLE);
     }
@@ -2169,7 +2172,7 @@ ${result.text}` : lead);
       "";
     const outcome = await lookupPeople({
       store: this.deps.store,
-      apiKey,
+      exa,
       userJid: message.senderJid,
       target: {
         company: name,
@@ -2179,12 +2182,11 @@ ${result.text}` : lead);
         listing,
       },
       now: this.now(),
-      fetchImpl: this.pageFetch(),
     });
-    recordEvent({ type: "people", student: message.senderJid, source: "context.dev", outcome: outcome.kind === "error" ? outcome.code : outcome.kind, error: outcome.kind === "error" ? outcome.detail : "" });
+    recordEvent({ type: "people", student: message.senderJid, source: "exa", outcome: outcome.kind === "error" ? outcome.code : outcome.kind, error: outcome.kind === "error" ? outcome.detail : "" });
     if (outcome.kind === "limit") return this.privateRoute(message, peopleLimitText());
     if (outcome.kind === "error") {
-      this.deps.log.warn(`Context.dev people search failed: ${outcome.detail}`);
+      this.deps.log.warn(`Exa people search failed: ${outcome.detail}`);
       return this.privateRoute(message, peopleErrorText(outcome.code));
     }
     if (outcome.kind === "none") return this.privateRoute(message, noPeopleText(name));

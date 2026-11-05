@@ -122,7 +122,7 @@ export function tapLogger(log: Logger): Logger {
 
 /** Which part of the system a log line is about. */
 export function errorCategory(message: string): string {
-  if (/context\.dev|people search|recruiter/i.test(message)) return "Context.dev";
+  if (/people search|recruiter/i.test(message)) return "People search";
   if (/tinyfish/i.test(message)) return "TinyFish";
   if (/\bexa\b/i.test(message)) return "Exa";
   if (/\b(?:llm|model|chat|openrouter|groq|openai|decision|jev|router|deepseek|gemini)\b/i.test(message)) return "LLM";

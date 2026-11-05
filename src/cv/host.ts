@@ -52,8 +52,8 @@ export function startCvHost(options: {
   /** Secret for /admin/profiles. Empty hides the pages. */
   adminToken?: string;
   admin?: () => AdminStore | null;
-  /** GET /admin/diag/context-dev: one test people search. Same token as the admin pages. */
-  contextDevDiag?: () => Promise<Record<string, unknown>>;
+  /** GET /admin/diag/people: one test Exa people search. Same token as the admin pages. */
+  peopleDiag?: () => Promise<Record<string, unknown>>;
   /** GET /admin/report(.json): student diagnostics for the last N days. Same token as the admin pages. */
   report?: (days: number) => Report | null;
   /** GET /admin/morning-picks?dry=1: what Morning picks would send. Never sends. Same token as the admin pages. */
@@ -84,7 +84,7 @@ export function startCvHost(options: {
       storage: options.storage,
       adminToken: options.adminToken ?? "",
       admin: options.admin,
-      contextDevDiag: options.contextDevDiag,
+      peopleDiag: options.peopleDiag,
       report: options.report,
       morningPreview: options.morningPreview,
       outreach: options.outreach,
@@ -105,7 +105,7 @@ function handleHttp(
     storage?: () => unknown;
     adminToken?: string;
     admin?: () => AdminStore | null;
-    contextDevDiag?: () => Promise<Record<string, unknown>>;
+    peopleDiag?: () => Promise<Record<string, unknown>>;
     report?: (days: number) => Report | null;
     morningPreview?: () => Promise<unknown>;
     outreach?: (days: number) => unknown;
@@ -120,8 +120,8 @@ function handleHttp(
     writeMorningPreview(request, response, url, options.adminToken ?? "", options.morningPreview);
     return;
   }
-  if (url && url.pathname === "/admin/diag/context-dev") {
-    writeContextDevDiag(request, response, url, options.adminToken ?? "", options.contextDevDiag);
+  if (url && url.pathname === "/admin/diag/people") {
+    writePeopleDiag(request, response, url, options.adminToken ?? "", options.peopleDiag);
     return;
   }
   if (url && /^\/admin\/report(?:\.json)?\/?$/.test(url.pathname)) {
@@ -333,7 +333,7 @@ function writeDashboard(
   response.end(dashboardHtml(stats));
 }
 
-function writeContextDevDiag(
+function writePeopleDiag(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,

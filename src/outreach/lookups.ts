@@ -1,27 +1,22 @@
 import type { ExaClient } from "../exa/client.js";
-import { searchPeople } from "../people/context-dev.js";
+import { findPeople } from "../people/exa-people.js";
 import { worksAt } from "../people/lookup.js";
 import type { OutreachLookups } from "./flow.js";
 
-const PRIORITY = [/found|ceo|co-?founder/i, /recruit|talent|people/i, /hiring|manager|head|lead|director/i];
+const PRIORITY = [/found|ceo|co-?founder/i, /cto|chief/i, /recruit|talent|people/i, /hiring|manager|head|lead|director/i];
 
-/** Context.dev for the person (name and title only; it returns no emails), Exa for one real recent headline. */
-export function outreachLookups(input: {
-  contextDevApiKey: string;
-  exa: Pick<ExaClient, "search"> | null;
-  now?: () => number;
-  fetchImpl?: typeof fetch;
-}): OutreachLookups {
+/** Exa people search for the person (name and title only; never an email), Exa news for one real recent headline. */
+export function outreachLookups(input: { exa: Pick<ExaClient, "search"> | null; now?: () => number }): OutreachLookups {
   const now = input.now ?? Date.now;
   return {
     async person(company, role) {
-      if (!input.contextDevApiKey || !company.trim()) return null;
-      const result = await searchPeople({
-        apiKey: input.contextDevApiKey,
-        query: `founders, recruiters or hiring managers${role ? ` for ${role}` : ""} at ${company}`.slice(0, 500),
-        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+      if (!input.exa || !company.trim()) return null;
+      const found = await findPeople({
+        exa: input.exa,
+        company,
+        roles: ["founders", "CEO", "CTO", "recruiters", `hiring managers${role ? ` for ${role}` : ""}`],
       });
-      const people = result.people.filter((person) => worksAt(person, company));
+      const people = found.filter((person) => worksAt(person, company));
       for (const pattern of PRIORITY) {
         const hit = people.find((person) => (pattern === PRIORITY[0] && person.isFounder) || pattern.test(person.title));
         if (hit) return { name: hit.name, title: hit.title };

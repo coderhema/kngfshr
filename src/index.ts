@@ -8,7 +8,7 @@ import { quotaZoneFor } from "./time/zone.js";
 import { readMountPoints, storageStatus, storageWarning } from "./storage-check.js";
 import { modelAnswerReader } from "./jobs/missing-answers.js";
 import { modelProfileReader } from "./profile/statements.js";
-import { diagnosePeopleSearch } from "./people/context-dev.js";
+import { diagnosePeopleSearch } from "./people/exa-people.js";
 import { setEventSink, tapLogger } from "./report/events.js";
 import { buildReport } from "./report/report.js";
 import { join } from "node:path";
@@ -168,7 +168,7 @@ async function main(): Promise<void> {
         const since = Date.now() - days * 86_400_000;
         return { days, enabled: outreachEnabled(config), totals: repo.totals(since), daily: repo.dailyCounts(since) };
       },
-      contextDevDiag: () => diagnosePeopleSearch({ apiKey: config.contextDevApiKey }),
+      peopleDiag: () => diagnosePeopleSearch({ exa: exaClient }),
       storage: () => storage,
       dashboard: () => ({
         ...(held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),
@@ -338,6 +338,7 @@ async function main(): Promise<void> {
   });
   const bot = new KngfshrBot({
     store,
+    exa: exaClient,
     tinyfish,
     ranker,
     limiter,
@@ -355,7 +356,7 @@ async function main(): Promise<void> {
     outreach: {
       repo: outreachRepo,
       contactsPath: join(config.dataDir, "yc-contacts.json"),
-      lookups: outreachLookups({ contextDevApiKey: config.contextDevApiKey, exa: exaClient }),
+      lookups: outreachLookups({ exa: exaClient }),
     },
     interactive,
     presence,

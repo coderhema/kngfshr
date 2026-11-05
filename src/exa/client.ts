@@ -66,6 +66,8 @@ export interface ExaResult {
   highlights: string[];
   summary: string;
   links: string[];
+  /** Structured entities for category "people" / "company" results (type "person" or "company", with properties). */
+  entities?: Record<string, unknown>[];
 }
 
 export interface ExaStatus {
@@ -264,6 +266,9 @@ export function readResults(body: unknown): ExaResult[] {
       highlights: Array.isArray(hit.highlights) ? hit.highlights.filter((part): part is string => typeof part === "string") : [],
       summary: typeof hit.summary === "string" ? hit.summary : hit.summary ? JSON.stringify(hit.summary) : "",
       links: Array.isArray(extras?.links) ? extras.links.filter((link): link is string => typeof link === "string" && link.length > 0) : [],
+      ...(Array.isArray(hit.entities)
+        ? { entities: hit.entities.map((entity) => asRecord(entity)).filter((entity): entity is Record<string, unknown> => entity !== null) }
+        : {}),
     });
   }
   return out;

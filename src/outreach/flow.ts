@@ -32,7 +32,7 @@ export interface OutreachMailer {
 
 /** Who to write to and what's new at the company. Both optional; neither ever invents an email. */
 export interface OutreachLookups {
-  /** Context.dev people search: founder, recruiter or hiring manager. */
+  /** Exa people search: founder, recruiter or hiring manager. */
   person?(company: string, role: string): Promise<{ name: string; title: string } | null>;
   /** A real recent headline about the company (Exa), or "". */
   news?(company: string): Promise<string>;
@@ -83,7 +83,7 @@ export async function prepareFounderDraft(input: {
   };
   input.repo.saveDraft(draft);
   input.repo.logEvent("drafted", input.userJid, input.now);
-  const who = person ? `Found via Context.dev: ${person.name}${person.title ? `, ${person.title}` : ""} at ${company}.\n` : "";
+  const who = person ? `Found via Exa: ${person.name}${person.title ? `, ${person.title}` : ""} at ${company}.\n` : "";
   const shown = showDraft(draft, contact);
   return { ...shown, text: `${who}${shown.text}` };
 }
