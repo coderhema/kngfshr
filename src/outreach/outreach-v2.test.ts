@@ -76,7 +76,7 @@ describe("outreach asks", () => {
 });
 
 describe("drafting", () => {
-  it("uses the people lookup for the name, Exa for real news, never guesses an email, and stays under 120 words", async () => {
+  it("uses Context.dev for the name, Exa for real news, never guesses an email, and stays under 120 words", async () => {
     const repo = OutreachRepo.open(":memory:", KEY);
     const shown = await prepareFounderDraft({
       repo, contactsPath: "/nonexistent.json", userJid: USER, now: DAY,
@@ -99,13 +99,33 @@ describe("drafting", () => {
     expect(long.body.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(MAX_DRAFT_WORDS);
   });
 
-  it("lookups use Exa people search and Exa news with mocked responses, preferring founders at the company", async () => {
+  it("lookups call Context.dev and Exa with mocked responses", async () => {
+    const lookups = outreachLookups({
+      contextDevApiKey: "ctxt_test",
+      now: () => DAY,
+      fetchImpl: async () =>
+        Response.json({
+          results: [
+            { name: "Sam Recruiter", profiles: [], location: { country_code: "NG", region: null, city: "Lagos" }, role: { title: "Talent Partner", company: { name: "Acme", domain: "acme.example" } }, is_founder: false },
+            { name: "Tola Ade", profiles: [], location: { country_code: "NG", region: null, city: "Lagos" }, role: { title: "CEO", company: { name: "Acme", domain: "acme.example" } }, is_founder: true },
+          ],
+          key_metadata: { credits_consumed: 10, credits_remaining: 990 },
+        }),
+      exa: { search: async () => [{ id: "1", url: "u", title: "Acme raises $5M seed | TechCabal", publishedDate: "", author: "", text: "", highlights: [], summary: "", links: [] }] },
+    });
+    expect(await lookups.person!("Acme", "Intern")).toEqual({ name: "Tola Ade", title: "CEO" });
+    expect(await lookups.news!("Acme")).toBe("Acme raises $5M seed");
+  });
+
+  it("falls back to Exa people search when Context.dev fails, preferring founders at the company", async () => {
     const queries: Array<Record<string, unknown>> = [];
     const person = (name: string, title: string, company: string) => ({
       id: name, url: `https://linkedin.com/in/${name.split(" ")[0]?.toLowerCase()}`, title: `${name} - ${title} - ${company} | LinkedIn`, publishedDate: "", author: "", text: "", highlights: [], summary: "", links: [],
       entities: [{ type: "person", properties: { name, location: "Lagos, Nigeria", workHistory: [{ title, dates: { from: "2023", to: null }, company: { name: company } }] } }],
     });
     const lookups = outreachLookups({
+      contextDevApiKey: "ctxt_test",
+      fetchImpl: async () => Response.json({ error_code: "RATE_LIMITED" }, { status: 429 }),
       now: () => DAY,
       exa: {
         search: async (input) => {

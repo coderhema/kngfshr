@@ -33,7 +33,7 @@ function seeded(): Store {
   store.recordEvent({ type: "search", student: STUDENT, outcome: "zero", source: "no_match", ms: 4000, detail: { role: "ux", location: "Ibadan", results: 0 } }, NOW - 3 * 3_600_000);
   store.recordEvent({ type: "apply_screenshot", student: OTHER, source: "Lever" }, NOW - 5 * 3_600_000);
   store.recordEvent({ type: "turn", student: STUDENT, source: "jobs", outcome: "problem", error: "Recruiter search isn't working right now." }, NOW - 3_600_000);
-  store.recordEvent({ type: "log", outcome: "warn", error: "Exa people search failed: code=invalid_key status=401" }, NOW - 3_600_000);
+  store.recordEvent({ type: "log", outcome: "warn", error: "Context.dev people search failed: code=invalid_key status=401" }, NOW - 3_600_000);
   return store;
 }
 
@@ -94,7 +94,7 @@ describe("buildReport", () => {
     expect(report.applications.funnel[1]!.count).toBe(2);
     expect(report.applications.byAts.find((row) => row.ats === "Greenhouse")?.failed).toBe(1);
     expect(report.applications.dropOff.screenshotNoReply).toBe(1);
-    expect(report.errors.byCategory[0]?.category).toBe("People search");
+    expect(report.errors.byCategory[0]?.category).toBe("Context.dev");
     expect(report.problems.length).toBeGreaterThan(0);
     expect(report.problems.length).toBeLessThanOrEqual(3);
     expect(report.daily).toHaveLength(7);

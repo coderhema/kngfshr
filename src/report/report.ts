@@ -62,7 +62,7 @@ export interface Report {
   errors: {
     top: Array<{ message: string; category: string; count: number }>;
     byCategory: Array<{ category: string; count: number }>;
-    peopleSearch: Array<{ code: string; count: number }>;
+    contextDev: Array<{ code: string; count: number }>;
     turnProblems: number;
     turnCrashes: number;
   };
@@ -343,7 +343,7 @@ export function buildReport(rows: ReportRows, now: number, days: number): Report
     errors: {
       top: shaped,
       byCategory: categories,
-      peopleSearch: counted(people.map((row) => row.outcome), 8).map(({ key, count }) => ({ code: key, count })),
+      contextDev: counted(people.map((row) => row.outcome), 8).map(({ key, count }) => ({ code: key, count })),
       turnProblems: turns.filter((row) => row.outcome === "problem").length,
       turnCrashes: turns.filter((row) => row.outcome === "crash").length,
     },
@@ -360,7 +360,7 @@ export function buildReport(rows: ReportRows, now: number, days: number): Report
         "Search latency and job-source health",
         "Applications started, questions asked, screenshots sent, approvals",
         "Drop-off after questions or screenshots",
-        "Warnings and errors (people search, TinyFish, Exa, LLM)",
+        "Warnings and errors (Context.dev, TinyFish, Exa, LLM)",
         "Per-turn conversation outcomes",
       ],
     },

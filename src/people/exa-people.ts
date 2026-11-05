@@ -1,5 +1,5 @@
 /**
- * People lookups through Exa search with category "people" (https://exa.ai/docs/reference/search).
+ * Fallback people lookups through Exa search with category "people", used when Context.dev errors or finds nobody (https://exa.ai/docs/reference/search).
  *
  * POST https://api.exa.ai/search { query, type: "auto", category: "people", numResults, userLocation?,
  * contents: { highlights } }. The people category returns person entities (name, location, workHistory)
@@ -8,44 +8,16 @@
  * Only public work info and profile links survive parsing: no emails, no phones.
  */
 import { ExaError, type ExaClient, type ExaResult } from "../exa/client.js";
+import { PeopleSearchError, publicProfiles, stripContact, type PeopleErrorCode, type PersonHit } from "./context-dev.js";
 
-export interface PersonHit {
-  name: string;
-  title: string;
-  company: string;
-  companyDomain: string;
-  city: string;
-  countryCode: string;
-  /** Public profile links (LinkedIn, X, GitHub only). */
-  profiles: string[];
-  isFounder: boolean;
-  /** One short line from the public profile, when Exa returned one. */
-  summary?: string;
-}
+export type { PersonHit } from "./context-dev.js";
 
-export type PeopleErrorCode = "invalid_key" | "out_of_credits" | "rate_limited" | "timeout" | "bad_request" | "unavailable";
-
-/** Codes that mean our setup is wrong (key, request), not a passing outage. */
-export const SETUP_ERRORS: readonly PeopleErrorCode[] = ["invalid_key", "bad_request"];
-
-export class PeopleSearchError extends Error {
-  constructor(
-    readonly code: PeopleErrorCode,
-    readonly status: number,
-    readonly apiCode: string,
-    /** Short message from the API body. Never contains the key. */
-    readonly apiMessage = "",
-  ) {
-    super(`Exa people search failed: ${code} (HTTP ${status}${apiCode ? ` ${apiCode}` : ""})`);
-    this.name = "PeopleSearchError";
+export class ExaPeopleError extends PeopleSearchError {
+  constructor(code: PeopleErrorCode, status: number, apiCode: string, apiMessage = "") {
+    super(code, status, apiCode, apiMessage);
+    this.message = `Exa people search failed: ${code} (HTTP ${status}${apiCode ? ` ${apiCode}` : ""})`;
+    this.name = "ExaPeopleError";
   }
-}
-
-/** One log line, safe to print: status, codes, and the API's own short message. No key, no student data. */
-export function describePeopleError(error: unknown): string {
-  if (!(error instanceof PeopleSearchError)) return `code=unavailable error=${error instanceof Error ? error.name : "unknown"}`;
-  const message = error.apiMessage ? ` message="${error.apiMessage}"` : "";
-  return `code=${error.code} status=${error.status}${error.apiCode ? ` api_code=${error.apiCode}` : ""}${message}`;
 }
 
 export type PeopleExa = Pick<ExaClient, "search">;
@@ -72,7 +44,7 @@ export function peopleSearchQuery(company: string, roles: readonly string[] = DE
 
 /** One Exa people search. Returns everyone parsed; callers filter to the company with worksAt. */
 export async function findPeople(input: FindPeopleInput): Promise<PersonHit[]> {
-  if (!input.exa) throw new PeopleSearchError("invalid_key", 0, "MISSING_API_KEY", "EXA_API_KEY is not set");
+  if (!input.exa) throw new ExaPeopleError("invalid_key", 0, "MISSING_API_KEY", "EXA_API_KEY is not set");
   const country = (input.country ?? "").toUpperCase();
   let results: ExaResult[];
   try {
@@ -97,15 +69,15 @@ export async function findPeople(input: FindPeopleInput): Promise<PersonHit[]> {
 
 function toPeopleError(error: unknown): PeopleSearchError {
   if (error instanceof PeopleSearchError) return error;
-  if (!(error instanceof ExaError)) return new PeopleSearchError("unavailable", 0, "", error instanceof Error ? error.name : "");
+  if (!(error instanceof ExaError)) return new ExaPeopleError("unavailable", 0, "", error instanceof Error ? error.name : "");
   const message = stripContact(error.message).slice(0, 160);
   const { status, tag } = error;
-  if (tag === "TIMEOUT") return new PeopleSearchError("timeout", status, tag, message);
-  if (status === 402 || tag === "NO_MORE_CREDITS" || tag === "COOLING_DOWN") return new PeopleSearchError("out_of_credits", status, tag, message);
-  if (status === 429 || tag === "RATE_LIMIT_EXCEEDED") return new PeopleSearchError("rate_limited", status, tag, message);
-  if (status === 401 || status === 403 || tag === "MISSING_API_KEY") return new PeopleSearchError("invalid_key", status, tag, message);
-  if (status === 400 || status === 422) return new PeopleSearchError("bad_request", status, tag, message);
-  return new PeopleSearchError("unavailable", status, tag, message);
+  if (tag === "TIMEOUT") return new ExaPeopleError("timeout", status, tag, message);
+  if (status === 402 || tag === "NO_MORE_CREDITS" || tag === "COOLING_DOWN") return new ExaPeopleError("out_of_credits", status, tag, message);
+  if (status === 429 || tag === "RATE_LIMIT_EXCEEDED") return new ExaPeopleError("rate_limited", status, tag, message);
+  if (status === 401 || status === 403 || tag === "MISSING_API_KEY") return new ExaPeopleError("invalid_key", status, tag, message);
+  if (status === 400 || status === 422) return new ExaPeopleError("bad_request", status, tag, message);
+  return new ExaPeopleError("unavailable", status, tag, message);
 }
 
 function obj(value: unknown): Record<string, unknown> {
@@ -115,38 +87,6 @@ function obj(value: unknown): Record<string, unknown> {
 function text(value: unknown, max = 120): string {
   if (typeof value !== "string") return "";
   return stripContact(value.replace(/\s+/g, " ").trim()).slice(0, max);
-}
-
-const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
-const PHONE = /\+?\d[\d\s().-]{7,}\d/g;
-
-/** Nothing that looks like an email or phone number is ever kept or shown. */
-export function stripContact(value: string): string {
-  return value.replace(EMAIL, "").replace(PHONE, "").replace(/\s+/g, " ").trim();
-}
-
-const PROFILE_HOSTS = ["linkedin.com", "x.com", "twitter.com", "github.com"];
-
-export function publicProfiles(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const kept: string[] = [];
-  for (const raw of value) {
-    if (typeof raw !== "string") continue;
-    const link = raw.trim();
-    let url: URL;
-    try {
-      url = new URL(link);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== "https:" && url.protocol !== "http:") continue;
-    if (url.username || url.password) continue;
-    const host = url.hostname.toLowerCase().replace(/^www\./, "");
-    if (!PROFILE_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`))) continue;
-    if (/[\w.+-]+@[\w-]+\.[\w-]+/.test(link)) continue;
-    if (!kept.includes(link)) kept.push(link);
-  }
-  return kept.sort((a, b) => Number(!/linkedin\.com/i.test(a)) - Number(!/linkedin\.com/i.test(b))).slice(0, 2);
 }
 
 function normal(value: string): string {
@@ -228,7 +168,7 @@ function countryCode(value: string): string {
 }
 
 /** GET /admin/diag/people: one real Exa people search, reported without the key and with names and titles only. */
-export async function diagnosePeopleSearch(input: { exa: PeopleExa | null; company?: string; now?: () => number }): Promise<Record<string, unknown>> {
+export async function diagnoseExaPeopleSearch(input: { exa: PeopleExa | null; company?: string; now?: () => number }): Promise<Record<string, unknown>> {
   const now = input.now ?? Date.now;
   const company = (input.company ?? "Paystack").slice(0, 80);
   const base = { endpoint: "https://api.exa.ai/search", category: "people", company, note: "One Exa search." };

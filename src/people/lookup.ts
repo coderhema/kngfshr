@@ -1,15 +1,17 @@
 /**
- * "Who's hiring at X" — on-demand people lookups through Exa people search.
+ * "Who's hiring at X" — on-demand people lookups through Context.dev, with Exa people search as the fallback
+ * when Context.dev errors (bad key, rate limit, outage, timeout) or finds nobody at the company.
  * Never runs in the background or per search result. Each student gets PEOPLE_DAILY_LIMIT
- * lookups a day (one or two Exa searches each), and results are cached per company + role + country for a day.
+ * paid lookups a day, and results are cached per company + role + country for 7 days.
  * Only names, titles, companies, places and public profile links are kept. The bot never contacts them.
  */
 import { startOfLagosDay } from "../jobs/apply-queue.js";
 import type { Store } from "../store.js";
 import type { Listing, Profile } from "../types.js";
-import { PeopleSearchError, SETUP_ERRORS, describePeopleError, findPeople, type PeopleErrorCode, type PeopleExa, type PersonHit } from "./exa-people.js";
+import { PeopleSearchError, SETUP_ERRORS, describePeopleError, searchPeople, type PeopleErrorCode, type PersonHit } from "./context-dev.js";
+import { findPeople, type PeopleExa } from "./exa-people.js";
 
-export const PEOPLE_CACHE_MS = 24 * 60 * 60 * 1000;
+export const PEOPLE_CACHE_MS = 7 * 24 * 60 * 60 * 1000;
 export const PEOPLE_DAILY_LIMIT = 5;
 export const PEOPLE_SHOWN = 5;
 export const PEOPLE_UNAVAILABLE = "Finding recruiters isn't available yet. I'll tell you when it is.";
@@ -68,44 +70,83 @@ export function peopleCacheKey(target: PeopleTarget): string {
   return [normalCompany(target.company), target.country || "any", target.engineering ? "eng" : "", target.startup ? "founder" : ""].join("|");
 }
 
+export type PeopleSource = "context.dev" | "exa" | "cache";
+
 export type PeopleOutcome =
-  | { kind: "ok"; people: PersonHit[]; cached: boolean }
-  | { kind: "none"; cached: boolean }
+  | { kind: "ok"; people: PersonHit[]; cached: boolean; source: PeopleSource }
+  | { kind: "none"; cached: boolean; source: PeopleSource }
   | { kind: "limit" }
   | { kind: "error"; code: string; detail: string };
 
-/** One Exa search per lookup. A country-localized search that finds nobody at the company retries once worldwide. */
+/**
+ * Context.dev first: one page per lookup (10 credits when nonempty), retried once worldwide when a country filter finds nobody.
+ * When Context.dev errors or finds nobody at the company, one Exa people search fills in.
+ */
 export async function lookupPeople(input: {
   store: Store;
-  exa: PeopleExa | null | undefined;
+  /** Context.dev key. Blank skips straight to Exa. */
+  apiKey: string;
+  exa?: PeopleExa | null;
   userJid: string;
   target: PeopleTarget;
   now: number;
+  fetchImpl?: typeof fetch;
 }): Promise<PeopleOutcome> {
   const key = peopleCacheKey(input.target);
   const cached = input.store.peopleCache(key, input.now, PEOPLE_CACHE_MS);
   if (cached !== null) {
     const people = parseCached(cached);
-    return people.length > 0 ? { kind: "ok", people, cached: true } : { kind: "none", cached: true };
+    return people.length > 0 ? { kind: "ok", people, cached: true, source: "cache" } : { kind: "none", cached: true, source: "cache" };
   }
   if (input.store.peopleLookupsSince(input.userJid, startOfLagosDay(input.now)) >= PEOPLE_DAILY_LIMIT) return { kind: "limit" };
-  let people: PersonHit[];
-  try {
-    people = await fetchMatches(input, input.target.country);
-    if (people.length === 0 && input.target.country) people = await fetchMatches(input, "");
-  } catch (error) {
+  let people: PersonHit[] = [];
+  let source: PeopleSource = "context.dev";
+  let primaryError: unknown = null;
+  if (input.apiKey) {
+    const query = peopleQuery(input.target);
+    try {
+      people = await fetchMatches(input, query, input.target.country ? [input.target.country] : []);
+      if (people.length === 0 && input.target.country) people = await fetchMatches(input, query, []);
+    } catch (error) {
+      primaryError = error;
+    }
+  } else {
+    primaryError = new PeopleSearchError("invalid_key", 0, "", "No API key");
+  }
+  let fallbackFailed = false;
+  if (people.length === 0 && input.exa) {
+    try {
+      const found = await findPeople({ exa: input.exa, company: input.target.company, roles: peopleRoles(input.target), country: input.target.country });
+      people = found.filter((person) => worksAt(person, input.target.company));
+      source = "exa";
+      primaryError = null;
+    } catch (error) {
+      fallbackFailed = true;
+      if (primaryError) {
+        const detail = input.apiKey ? `${describePeopleError(primaryError)}; exa ${describePeopleError(error)}` : describePeopleError(error);
+        const code = error instanceof PeopleSearchError && !input.apiKey ? error.code : primaryError instanceof PeopleSearchError ? primaryError.code : "unavailable";
+        return { kind: "error", code, detail };
+      }
+    }
+  }
+  if (primaryError) {
     // Failed lookups cost nothing and don't count against the student's daily lookups.
-    return { kind: "error", code: error instanceof PeopleSearchError ? error.code : "unavailable", detail: describePeopleError(error) };
+    return { kind: "error", code: primaryError instanceof PeopleSearchError ? primaryError.code : "unavailable", detail: describePeopleError(primaryError) };
   }
   input.store.notePeopleLookup(input.userJid, input.now);
   const shown = people.slice(0, PEOPLE_SHOWN);
-  input.store.savePeopleCache(key, JSON.stringify(shown), input.now, PEOPLE_CACHE_MS);
-  return shown.length > 0 ? { kind: "ok", people: shown, cached: false } : { kind: "none", cached: false };
+  // An empty answer is only cached when the fallback had its say too.
+  if (shown.length > 0 || !fallbackFailed) input.store.savePeopleCache(key, JSON.stringify(shown), input.now, PEOPLE_CACHE_MS);
+  return shown.length > 0 ? { kind: "ok", people: shown, cached: false, source } : { kind: "none", cached: false, source };
 }
 
-async function fetchMatches(input: { exa: PeopleExa | null | undefined; target: PeopleTarget }, country: string): Promise<PersonHit[]> {
-  const people = await findPeople({ exa: input.exa, company: input.target.company, roles: peopleRoles(input.target), country });
-  return people.filter((person) => worksAt(person, input.target.company));
+async function fetchMatches(
+  input: { apiKey: string; target: PeopleTarget; fetchImpl?: typeof fetch },
+  query: string,
+  countries: string[],
+): Promise<PersonHit[]> {
+  const result = await searchPeople({ apiKey: input.apiKey, query, countries, fetchImpl: input.fetchImpl });
+  return result.people.filter((person) => worksAt(person, input.target.company));
 }
 
 export function parseCached(payload: string): PersonHit[] {

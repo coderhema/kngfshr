@@ -958,7 +958,7 @@ export class Store {
     });
   }
 
-  /** Cached people search results (public work info only), or null when missing or older than maxAgeMs. */
+  /** Cached Context.dev people results (public work info only), or null when missing or older than maxAgeMs. */
   peopleCache(key: string, now: number, maxAgeMs: number): string | null {
     const row = this.db.prepare("SELECT payload, fetched_at FROM people_cache WHERE cache_key = ?").get(key) as
       | { payload: string; fetched_at: number }

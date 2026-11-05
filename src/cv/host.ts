@@ -52,7 +52,9 @@ export function startCvHost(options: {
   /** Secret for /admin/profiles. Empty hides the pages. */
   adminToken?: string;
   admin?: () => AdminStore | null;
-  /** GET /admin/diag/people: one test Exa people search. Same token as the admin pages. */
+  /** GET /admin/diag/context-dev: one test people search. Same token as the admin pages. */
+  contextDevDiag?: () => Promise<Record<string, unknown>>;
+  /** GET /admin/diag/people: one test Exa people search (the fallback). Same token as the admin pages. */
   peopleDiag?: () => Promise<Record<string, unknown>>;
   /** GET /admin/report(.json): student diagnostics for the last N days. Same token as the admin pages. */
   report?: (days: number) => Report | null;
@@ -84,6 +86,7 @@ export function startCvHost(options: {
       storage: options.storage,
       adminToken: options.adminToken ?? "",
       admin: options.admin,
+      contextDevDiag: options.contextDevDiag,
       peopleDiag: options.peopleDiag,
       report: options.report,
       morningPreview: options.morningPreview,
@@ -105,6 +108,7 @@ function handleHttp(
     storage?: () => unknown;
     adminToken?: string;
     admin?: () => AdminStore | null;
+    contextDevDiag?: () => Promise<Record<string, unknown>>;
     peopleDiag?: () => Promise<Record<string, unknown>>;
     report?: (days: number) => Report | null;
     morningPreview?: () => Promise<unknown>;
@@ -120,8 +124,12 @@ function handleHttp(
     writeMorningPreview(request, response, url, options.adminToken ?? "", options.morningPreview);
     return;
   }
+  if (url && url.pathname === "/admin/diag/context-dev") {
+    writeContextDevDiag(request, response, url, options.adminToken ?? "", options.contextDevDiag);
+    return;
+  }
   if (url && url.pathname === "/admin/diag/people") {
-    writePeopleDiag(request, response, url, options.adminToken ?? "", options.peopleDiag);
+    writeContextDevDiag(request, response, url, options.adminToken ?? "", options.peopleDiag);
     return;
   }
   if (url && /^\/admin\/report(?:\.json)?\/?$/.test(url.pathname)) {
@@ -333,7 +341,7 @@ function writeDashboard(
   response.end(dashboardHtml(stats));
 }
 
-function writePeopleDiag(
+function writeContextDevDiag(
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,

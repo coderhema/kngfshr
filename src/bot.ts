@@ -1784,7 +1784,7 @@ ${result.text}` : lead);
     }
     const search = this.deps.store.latestSearch(message.senderJid, this.now());
     const promptRows = promptListings ?? search?.listings ?? [];
-    if (this.deps.exa && promptRows.length > 0) {
+    if ((this.deps.config.contextDevApiKey || this.deps.exa) && promptRows.length > 0) {
       const last = ready.length - 1;
       const page = ready[last];
       const hint = peopleHint(promptRows[0]?.rank ?? 1);
@@ -2147,11 +2147,12 @@ ${result.text}` : lead);
 
   /** On demand only: a student asked who to reach out to. Never called per search result. */
   private async people(message: InboundMessage, rank: number | null, company: string, place: string): Promise<Reply[]> {
-    const exa = this.deps.exa;
-    if (!exa) {
+    const apiKey = this.deps.config.contextDevApiKey;
+    const exa = this.deps.exa ?? null;
+    if (!apiKey && !exa) {
       if (!this.peopleKeyWarned) {
         this.peopleKeyWarned = true;
-        this.deps.log.warn("EXA_API_KEY is not set; recruiter lookups are off.");
+        this.deps.log.warn("CONTEXT_DEV_API_KEY and EXA_API_KEY are not set; recruiter lookups are off.");
       }
       return this.privateRoute(message, PEOPLE_UNAVAILABLE);
     }
@@ -2172,6 +2173,7 @@ ${result.text}` : lead);
       "";
     const outcome = await lookupPeople({
       store: this.deps.store,
+      apiKey,
       exa,
       userJid: message.senderJid,
       target: {
@@ -2182,11 +2184,15 @@ ${result.text}` : lead);
         listing,
       },
       now: this.now(),
+      fetchImpl: this.pageFetch(),
     });
-    recordEvent({ type: "people", student: message.senderJid, source: "exa", outcome: outcome.kind === "error" ? outcome.code : outcome.kind, error: outcome.kind === "error" ? outcome.detail : "" });
+    if (outcome.kind === "ok" || outcome.kind === "none") {
+      if (outcome.source === "exa") this.deps.log.info("People lookup answered by the Exa fallback.");
+    }
+    recordEvent({ type: "people", student: message.senderJid, source: outcome.kind === "ok" || outcome.kind === "none" ? outcome.source : "context.dev", outcome: outcome.kind === "error" ? outcome.code : outcome.kind, error: outcome.kind === "error" ? outcome.detail : "" });
     if (outcome.kind === "limit") return this.privateRoute(message, peopleLimitText());
     if (outcome.kind === "error") {
-      this.deps.log.warn(`Exa people search failed: ${outcome.detail}`);
+      this.deps.log.warn(`Context.dev people search failed: ${outcome.detail}`);
       return this.privateRoute(message, peopleErrorText(outcome.code));
     }
     if (outcome.kind === "none") return this.privateRoute(message, noPeopleText(name));
