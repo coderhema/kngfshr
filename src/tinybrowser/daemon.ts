@@ -46,6 +46,14 @@ export class TinyBrowserDaemon {
     if (this.options.profile) args.push("--profile", this.options.profile);
     const env = this.options.env ?? process.env;
     if ((env.TINYBROWSER_NO_SANDBOX ?? "").trim() === "1") args.push("--no-sandbox");
+    // A coherent identity beats the default "tinybrowser" user agent on job sites.
+    const identity = (env.TINYBROWSER_IDENTITY ?? "").trim();
+    const userAgent = (env.TINYBROWSER_USER_AGENT ?? "").trim();
+    if (userAgent) args.push("--user-agent", userAgent);
+    else if (identity) args.push("--identity", identity);
+    // Datacenter IPs are the strongest block signal; a residential proxy is the real fix.
+    const proxy = (env.TINYBROWSER_PROXY ?? "").trim();
+    if (proxy) args.push("--proxy", proxy);
     const { stdout } = await execFileAsync(command, args, { timeout: 90_000, maxBuffer: 1024 * 1024 });
     const last = stdout.trim().split("\n").filter(Boolean).at(-1) ?? "";
     let info: { host?: unknown; port?: unknown };
