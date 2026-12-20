@@ -18,7 +18,7 @@ import type { EducationLevel, OpportunityRanker, OpportunityType } from "../oppo
 import { profileSecrets, scrubSecrets } from "../privacy.js";
 import type { RateLimiter } from "../rate-limit.js";
 import type { ChatFilters, Store } from "../store.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import type { Logger, Profile, ProfileDraft } from "../types.js";
 import { isGreeting } from "./intent.js";
 import { quarantineData } from "./guard.js";
@@ -60,7 +60,7 @@ export const CHAT_TOOLS: readonly ChatToolDefinition[] = [
     function: {
       name: "check_job_link",
       description:
-        "Open a job URL with TinyFish, save the posting, and return a summary plus an eligibility verdict. Use this when the student sends a link or asks to check a job. Never say you cannot open links.",
+        "Open a job URL with WebTools, save the posting, and return a summary plus an eligibility verdict. Use this when the student sends a link or asks to check a job. Never say you cannot open links.",
       strict: true,
       parameters: {
         type: "object",
@@ -260,7 +260,7 @@ export interface StudentToolContext {
   allowLinkCheck?: boolean;
   /** The student message for this turn. When set, a greeting or vague ask cannot search. */
   utterance?: string;
-  tinyfish?: TinyFish | null;
+  web?: WebTools | null;
   browser?: BrowserApplyClient | null;
   /** Plain HTTP for a job link. When omitted, the check uses global fetch. */
   fetchImpl?: typeof fetch;
@@ -409,7 +409,7 @@ async function searchJobs(args: Record<string, unknown>, ctx: StudentToolContext
   const outcome = await runStudentSearch({
     store: ctx.store,
     ranker: ctx.ranker,
-    tinyfish: ctx.tinyfish ?? null,
+    web: ctx.web ?? null,
     limiter: ctx.limiter,
     config: ctx.config,
     userJid: ctx.userJid,
@@ -513,9 +513,9 @@ function checkJobLinkTool(args: Record<string, unknown>, ctx: StudentToolContext
     return Promise.resolve(JSON.stringify({ ok: false, error: "mention_required" }));
   }
   const url = textArg(args.url);
-  if (!url || !ctx.tinyfish) return Promise.resolve(needLinkReport());
+  if (!url || !ctx.web) return Promise.resolve(needLinkReport());
   return checkJobLink({
-    tinyfish: ctx.tinyfish,
+    web: ctx.web,
     store: ctx.store,
     userJid: ctx.userJid,
     url,
@@ -635,7 +635,6 @@ async function confirmApplication(ctx: StudentToolContext): Promise<string> {
     extras: intake?.extras ?? {},
     uploadField: Boolean(intake?.fields.some((field) => field.key === "cv")),
     vault: ctx.vault ?? null,
-    tinyfish: ctx.tinyfish ?? null,
     browser: ctx.browser ?? null,
   });
   if (result.kind === "started") {
@@ -677,7 +676,7 @@ async function deleteData(ctx: StudentToolContext): Promise<string> {
   try {
     await ctx.cancelRunning?.();
   } catch {
-    // Local data still goes. A stuck run is logged by the caller that owns TinyFish.
+    // Local data still goes. A stuck run is logged by the caller that owns WebTools.
   }
   const profile = ctx.store.getProfile(ctx.userJid);
   if (profile?.cvToken) ctx.vault?.removeToken(profile.cvToken);

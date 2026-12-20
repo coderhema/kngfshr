@@ -20,7 +20,7 @@ export interface ApplyFiller {
   cancelApplication(taskId: string): Promise<void>;
   /** Confirmation screenshot captured in the session, when the submit was real. */
   confirmationImage(taskId: string): Promise<Uint8Array | null>;
-  /** Open a slow job page when the fast read and TinyFish both miss. */
+  /** Open a slow job page when the fast read misses. */
   readPage(url: string): Promise<string | null>;
   /** Click Apply on a public page and return the employer URL the click opens. */
   captureApplyUrl?(url: string): Promise<string | null>;
@@ -55,7 +55,7 @@ export interface SignInBrowser {
   /** Submit the form the student just confirmed on that same session. */
   submitHeld(sessionId: string): Promise<RunSnapshot | null>;
   closeSignIn(sessionId: string): Promise<void>;
-  /** HTTP status when Steel refused to open the session, such as "HTTP 403". */
+  /** HTTP status when the sign-in browser refused to open the session, such as "HTTP 403". */
   signInBlockReason?(): string;
   /** Run kept after a held submit. */
   applicationRun(sessionId: string): Promise<RunSnapshot | null>;
@@ -81,7 +81,7 @@ export interface BrowserApplyClient {
   captureApplyUrl?(url: string): Promise<string | null>;
   /** True when a fill stops before submit and keeps the session open. */
   holdsBeforeSubmit?(): boolean;
-  /** Submit a form that was filled and held in the TinyFish browser. */
+  /** Submit a form that was filled and held in the browser. */
   submitFilled?(taskId: string): Promise<RunSnapshot | null>;
   /** Write one answer the student just sent and continue the held form. */
   answerHeld?(input: { sessionId: string; label: string; value: string }): Promise<"filled" | "ask" | "blocked" | "captcha" | "closed" | "failed">;
@@ -99,14 +99,11 @@ export interface BrowserApplyClient {
   liveUrl?(sessionId: string): string;
   submitHeld?(sessionId: string): Promise<RunSnapshot | null>;
   closeSignIn?(sessionId: string): Promise<void>;
-  /** HTTP status when Steel refused to open the session, such as "HTTP 403". */
+  /** HTTP status when the sign-in browser refused to open the session, such as "HTTP 403". */
   signInBlockReason?(): string;
 }
 
-/**
- * TinyFish browser sessions fill forms, read slow pages, and take proof screenshots.
- * Steel only opens the live sign-in page and fills that same session after the student is in.
- */
+/** Browser sessions fill forms, read slow pages, and take proof screenshots. */
 export class ApplyBrowsers implements BrowserApplyClient {
   constructor(
     private readonly fill: ApplyFiller | null,
@@ -118,7 +115,7 @@ export class ApplyBrowsers implements BrowserApplyClient {
   }
 
   startFailure(): string {
-    if (!this.fill) return "no form filler is configured (TinyFish key missing)";
+    if (!this.fill) return "no form filler is configured";
     return this.fill.startFailure?.() ?? "";
   }
 

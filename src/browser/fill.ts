@@ -38,7 +38,7 @@ export interface FilledValue {
 }
 
 /** The slice of a Playwright page the filler needs. Tests supply a fake. */
-export interface SteelPage {
+export interface BrowserPage {
   goto(url: string): Promise<void>;
   url(): string;
   text(): Promise<string>;
@@ -77,14 +77,14 @@ export interface FillProfile {
 export interface FillInput {
   startUrl: string;
   profile: FillProfile;
-  /** Path of the CV inside the Steel session. Empty when there is no file. */
+  /** Path of the CV inside the browser session. Empty when there is no file. */
   cvPath: string;
   captchaWaitMs: number;
   /** When false, write the form and stop before the submit click. Defaults to submitting. */
   submit?: boolean;
   /** Stay on the current page. Used after the student signs in on this same session. */
   stay?: boolean;
-  /** Poll Steel's captcha solver. Absent waits captchaWaitMs and re-reads the page. */
+  /** Poll the captcha solver. Absent waits captchaWaitMs and re-reads the page. */
   onCaptcha?: () => Promise<"clear" | "blocked">;
   /** Rewrites a job page to its application form (SmartRecruiters). Defaults to the public API lookup. */
   resolveUrl?: (url: string) => Promise<string>;
@@ -183,9 +183,9 @@ export function profileFromTask(task: string): FillProfile {
 
 /**
  * Fill and submit a form the student already confirmed.
- * Login, a new account, and a captcha Steel could not clear stop without submitting.
+ * Login, a new account, and a captcha the browser could not clear stop without submitting.
  */
-export async function fillConfirmedApplication(page: SteelPage, input: FillInput): Promise<FillResult> {
+export async function fillConfirmedApplication(page: BrowserPage, input: FillInput): Promise<FillResult> {
   const first = await fillOnce(page, input);
   // A page still showing a spinner gets one fresh load before the student hears it failed.
   if (first.step !== "page_load" || input.stay) return first;
@@ -199,7 +199,7 @@ export function pageStillLoading(text: string, fields: readonly PageField[]): bo
   return words.length < 80 || /^(loading|please wait)\b/i.test(words);
 }
 
-async function fillOnce(page: SteelPage, input: FillInput): Promise<FillResult> {
+async function fillOnce(page: BrowserPage, input: FillInput): Promise<FillResult> {
   if (!input.stay) {
     const resolve = input.resolveUrl ?? ((url: string) => smartRecruitersApplyUrl(url));
     const start = await resolve(input.startUrl).catch(() => input.startUrl);
@@ -318,7 +318,7 @@ async function fillOnce(page: SteelPage, input: FillInput): Promise<FillResult> 
  * Click Submit and read what the site did: a thank-you page, a captcha, a login wall, an emailed code,
  * a validation error, or a second page of questions (filled from the profile, else asked).
  */
-async function clickSubmitAndRead(page: SteelPage, input: FillInput, filled: FilledValue[], before: readonly PageField[]): Promise<FillResult> {
+async function clickSubmitAndRead(page: BrowserPage, input: FillInput, filled: FilledValue[], before: readonly PageField[]): Promise<FillResult> {
   let known = new Set(before.map((field) => field.id));
   for (let round = 0; round < 3; round += 1) {
     const startUrl = page.url();
@@ -446,7 +446,7 @@ export function pageWall(text: string, url: string, fields: readonly PageField[]
 
 /** Click submit on a form that was already filled. Does not read or write password fields. */
 export async function submitFilledPage(
-  page: SteelPage,
+  page: BrowserPage,
   options: {
     captchaWaitMs?: number;
     onCaptcha?: () => Promise<"clear" | "blocked">;
@@ -485,7 +485,7 @@ export async function submitFilledPage(
 }
 
 async function halted(
-  page: SteelPage,
+  page: BrowserPage,
   step: string,
   notes: string,
   wall: FillResult["wall"],
@@ -494,7 +494,7 @@ async function halted(
   return { submitted: false, confirmation: "", notes, image: await shot(page), readyToSubmit: false, step, asks: [], wall, filled };
 }
 
-async function shot(page: SteelPage): Promise<Uint8Array | null> {
+async function shot(page: BrowserPage): Promise<Uint8Array | null> {
   try {
     return await page.screenshot();
   } catch {
@@ -523,8 +523,8 @@ export function boardSignIn(text: string, url: string): "login" | "account" | nu
   return account ? "account" : "login";
 }
 
-/** True when a captcha is still in the way after Steel's solver has had its turn. */
-async function captchaStillBlocking(page: SteelPage, input: FillInput, mode: "wall" | "confirm"): Promise<boolean> {
+/** True when a captcha is still in the way after the solver has had its turn. */
+async function captchaStillBlocking(page: BrowserPage, input: FillInput, mode: "wall" | "confirm"): Promise<boolean> {
   const blocking = async (): Promise<boolean> => {
     const text = await page.text();
     if (mode === "confirm") return captchaChallenge(text);
@@ -545,7 +545,7 @@ async function captchaStillBlocking(page: SteelPage, input: FillInput, mode: "wa
 }
 
 async function writeFields(
-  page: SteelPage,
+  page: BrowserPage,
   fields: readonly PageField[],
   profile: FillProfile,
 ): Promise<{ asks: FieldAsk[]; filled: FilledValue[] }> {
@@ -563,7 +563,7 @@ async function writeFields(
 
 /** One control. A throw is caught by the caller so the rest of the form still fills. */
 async function writeField(
-  page: SteelPage,
+  page: BrowserPage,
   field: PageField,
   profile: FillProfile,
   asks: FieldAsk[],
@@ -851,7 +851,7 @@ export function pickListed(label: string, value: string, options: readonly strin
   return options.find((option) => /^other\b/i.test(option.trim())) ?? "";
 }
 
-async function selectField(page: SteelPage, id: string, value: string): Promise<boolean> {
+async function selectField(page: BrowserPage, id: string, value: string): Promise<boolean> {
   await page.select(id, value);
   return true;
 }
@@ -886,7 +886,7 @@ function blockerFrom(
   }
 }
 
-/** A challenge the student or Steel must solve. A footer badge is not one of these. */
+/** A challenge the student or browser must solve. A footer badge is not one of these. */
 export function captchaChallenge(text: string): boolean {
   return (
     /\b(not a robot|verify you are human|please (?:solve|complete) the captcha|i'?m not a robot|select all (?:images|squares))\b/i.test(text) ||
@@ -901,7 +901,7 @@ function captchaMention(text: string): boolean {
 }
 
 /** Greenhouse and others navigate to a thank-you page a few seconds after submit; wait for it (bounded). */
-async function settleAfterSubmit(page: SteelPage, budgetMs = 8_000): Promise<string> {
+async function settleAfterSubmit(page: BrowserPage, budgetMs = 8_000): Promise<string> {
   let text = await page.text();
   for (let waited = 0; waited < budgetMs && !confirmed(text, page.url()); waited += 1_000) {
     await page.wait(1_000);

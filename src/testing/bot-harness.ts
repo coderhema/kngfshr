@@ -12,7 +12,7 @@ import { RuleRanker } from "../rank/rule-ranker.js";
 import { RateLimiter } from "../rate-limit.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
-import { TinyFishError, type ApplicationForm, type FetchedPage, type InspectHooks, type JobPage, type TinyFish } from "../tinyfish/client.js";
+import { WebError, type ApplicationForm, type FetchedPage, type InspectHooks, type JobPage, type WebTools } from "../web/tools.js";
 import { silentLogger, type InboundMessage, type Logger, type Reply, type RunSnapshot, type SearchHit } from "../types.js";
 
 export const NOW = 1_700_000_000_000;
@@ -20,7 +20,7 @@ export const USER = "15550002222@s.whatsapp.net";
 export const GROUP = "120363999@g.us";
 export const BOT = ["15550001111:1@s.whatsapp.net"];
 
-class FakeTinyFish implements TinyFish {
+class FakeWeb implements WebTools {
   searches: JobSearchRequest[] = [];
   started: Array<{ url: string; goal: string }> = [];
   cancelled: string[] = [];
@@ -48,9 +48,9 @@ class FakeTinyFish implements TinyFish {
   ];
   runId = "run-1";
   snapshot: RunSnapshot = { runId: "run-1", status: "RUNNING" };
-  failInspect: TinyFishError | null = null;
-  failStart: TinyFishError | null = null;
-  failGet: TinyFishError | null = null;
+  failInspect: WebError | null = null;
+  failStart: WebError | null = null;
+  failGet: WebError | null = null;
   onInspect: ((hooks?: InspectHooks) => Promise<void> | void) | null = null;
 
   async search(request: JobSearchRequest): Promise<SearchHit[]> {
@@ -217,11 +217,11 @@ export function signInBrowser(options: { liveUrl?: string; open?: "ok" | "null" 
     },
     async openSignIn(input) {
       opened.push(input.startUrl);
-      if (options.open === "throw") throw new Error("password=hunter2 wss://connect.steel.dev?apiKey=secret");
+      if (options.open === "throw") throw new Error("password=hunter2 wss://browser.example?apiKey=secret");
       if (options.open === "null") return null;
       return {
         sessionId: "live-1",
-        liveUrl: options.liveUrl ?? "https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true",
+        liveUrl: options.liveUrl ?? "https://browser.example/live-1",
       };
     },
     async signInState() {
@@ -312,7 +312,24 @@ export function setup(
     now?: () => number;
   } = {},
 ) {
-  const tinyfish = new FakeTinyFish();
+  const web = new FakeWeb();
+  const defaultSignIn = signInBrowser();
+  const defaultBrowser: BrowserApplyClient = {
+    ...defaultSignIn.browser,
+    async startApplication(input) {
+      const started = await web.startApplication({ url: input.startUrl, goal: input.task });
+      return { taskId: started.runId };
+    },
+    async applicationRun(taskId) {
+      return { ...(await web.getRun()), runId: `st:${taskId}` };
+    },
+    async cancelApplication(taskId) {
+      await web.cancelRun(taskId);
+    },
+    async confirmationImage() {
+      return web.confirmationImage();
+    },
+  };
   const store = Store.open(":memory:");
   if (options.catalog !== false) seedCatalog(store);
   const joined: string[] = [];
@@ -320,7 +337,7 @@ export function setup(
   const vault = new CvVault(mkdtempSync(join(tmpdir(), "kngfshr-cv-")));
   const bot = new KngfshrBot({
     store,
-    tinyfish,
+    web,
     ranker: new RuleRanker(),
     limiter: new RateLimiter(),
     clock: { now: options.now ?? (() => NOW) },
@@ -334,7 +351,7 @@ export function setup(
       if (options.failDownload) throw new Error("expired");
       return new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
     },
-    browser: options.browser,
+    browser: options.browser === undefined ? defaultBrowser : options.browser,
     transcribeVoice: options.transcribeVoice,
     stickers: options.stickers,
     random: options.random,
@@ -358,7 +375,7 @@ export function setup(
     sleep: options.sleep,
     presence: options.presence,
   });
-  return { bot, tinyfish, store, joined, downloads, vault };
+  return { bot, web, store, joined, downloads, vault };
 }
 
 const SAMPLE_CV = [

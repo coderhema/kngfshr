@@ -221,7 +221,7 @@ describe("Meta slow-board cache", () => {
       return new Response(GUEST, { status: 200, headers: { "content-type": "text/html" } });
     }, londonQuery(), {
       async fetchPage() {
-        throw new Error("a cold cache does not open TinyFish");
+        throw new Error("a cold cache does not open a browser");
       },
       async scrapeMetaJobs() {
         throw new Error("a live search must not call the Meta agent");

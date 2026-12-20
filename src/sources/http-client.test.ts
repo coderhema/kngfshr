@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import { HttpSourceClient, PAGE_USER_AGENT, SourceFetchError } from "./http-client.js";
 import { extractPostings, listingPatternFor } from "./page.js";
 import { failureText } from "./refresh.js";
@@ -20,12 +20,12 @@ describe("HttpSourceClient.fetchPage", () => {
     expect(agents).toEqual([PAGE_USER_AGENT]);
   });
 
-  it("uses TinyFish only when it was handed one, and reports every step that failed", async () => {
-    const tinyfish = { fetchPage: async () => { throw new Error("busy"); } } as unknown as TinyFish;
-    const client = new HttpSourceClient({ tinyfish, fetchImpl: async () => { throw new TypeError("fetch failed"); } });
+  it("uses WebTools only when it was handed one, and reports every step that failed", async () => {
+    const web = { fetchPage: async () => { throw new Error("busy"); } } as unknown as WebTools;
+    const client = new HttpSourceClient({ web, fetchImpl: async () => { throw new TypeError("fetch failed"); } });
     const error = await client.fetchPage("https://www.myjobmag.com/").catch((caught: unknown) => caught);
-    expect((error as Error).message).toBe("http: network error; tinyfish: busy");
-    expect(failureText(error)).toBe("SourceFetchError: http: network error; tinyfish: busy");
+    expect((error as Error).message).toBe("http: network error; web: busy");
+    expect(failureText(error)).toBe("SourceFetchError: http: network error; web: busy");
   });
 });
 

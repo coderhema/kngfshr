@@ -63,8 +63,8 @@ slots (SearchDraft)
        1. rank the stored catalog
        2. no named place and no named company, with a phone or profile country:
             first pass uses that country; fewer than 5 matches widens to remote and worldwide and says so
-       3. fewer than 5 matches -> one fan-out, shared 25 s budget, at most 4 TinyFish searches in flight:
-            company careers page first (TinyFish Search with include_domains on the employer's host)
+       3. fewer than 5 matches -> one fan-out, shared 25 s budget, at most 4 web searches in flight:
+            company careers page first (web search with include_domains on the employer's host)
             open ATS boards for that company (Greenhouse, Lever, Ashby, SmartRecruiters)
             LinkedIn public posts
             Indeed, Glassdoor, Wellfound, and a Google Jobs style query
@@ -87,7 +87,7 @@ slots (SearchDraft)
 
 On a miss, the reply is honest. Any wider search it offers is saved on the draft, so a bare "yes" runs that search. A source error is logged and becomes a miss reply, so a turn never ends silent.
 
-TinyFish (`src/tinyfish/client.ts`) follows docs.tinyfish.ai: the `X-API-Key` header everywhere. Search has a 10 s timeout and a local cap of 28 calls a minute (the limit is 30). A posting is read with Fetch before any agent run. Agent runs use `max_duration_seconds` and are polled with `screenshots=none&html=none`. A COMPLETED run whose result says the site blocked it is treated as a failure. [docs/TINYFISH.md](docs/TINYFISH.md) maps each endpoint to the call site.
+Exa (`src/exa/client.ts`) follows docs.exa.ai: the `x-api-key` header. Search stays under the 10 QPS team limit and `/contents` under 100 QPS. A posting is read through `/contents`; per-URL failures come back in `statuses` and are mapped to the page codes the bot explains. [docs/EXA.md](docs/EXA.md) maps each call to its use.
 
 Before the list is sent, each opening is checked with HEAD or a short GET. A 200, or a redirect that still lands on a posting, is kept. The employer's careers or ATS URL wins over an aggregator or LinkedIn. Tracking parameters are removed. A 404, a 410, a soft 404, or a careers, home, or search index is dropped, and that catalog row is deactivated.
 
@@ -97,13 +97,13 @@ Employer hosts, ATS slugs, and alias names live in one table: `src/jobs/employer
 
 - `apply N` inspects the form and shows a preview. Nothing is submitted until the student replies confirm.
 - Each student gets two confirmed submissions a day, counted in the student's own time zone.
-- TinyFish runs the agent submit, the browser filler, page reads, and proof screenshots. See [docs/TINYFISH.md](docs/TINYFISH.md).
-- Steel is used only for a live sign-in page and filling on that same session. With no `STEEL_API_KEY`, a login wall gets the guided handoff: the link, the saved answers, and the CV.
+- tinybrowser runs the browser filler, page reads, and proof screenshots. See [docs/EXA.md](docs/EXA.md) for the web reads.
+- A login wall gets the guided handoff: the link, the saved answers, and the CV.
 
 ## Tests
 
 - `src/conversation.test.ts` replays the Goldman Sachs and Bloomberg transcripts and the multi-turn slot cases. Every turn is checked for one reply, no refusal, no placeholder, and no repeated link.
 - `src/replay.test.ts` replays the live WhatsApp transcript with a scripted chat model. It covers multiple questions, the false "Searching now", the hang, lost slots, SWE read as a company, stale profile fields, and isolation between students.
 - `src/jobs/slots.test.ts` checks every word order of the KPMG example, plus case and multilingual tables.
-- `npm run smoke:search` calls the real TinyFish Search when `TINYFISH_API_KEY` is set, and prints counts, latency, and source hosts. It never prints the key.
+- `npm run smoke:search` calls the real Exa search when `EXA_API_KEY` is set, and prints counts, latency, and source hosts. It never prints the key.
 - `src/testing/bot-harness.ts` holds the shared fakes. It is excluded from the build.

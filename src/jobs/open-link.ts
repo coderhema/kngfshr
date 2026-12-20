@@ -14,7 +14,7 @@ const SOFT_404 =
 
 /** Hosts whose own GET or HEAD answers 400 to a bot. A direct status is not the verdict. */
 const BOT_BLOCK_HOSTS = new Set(["metacareers.com"]);
-/** TinyFish Fetch can outlast a link check. Stop waiting so one Meta URL does not hold the list. */
+/** The web fetcher can outlast a link check. Stop waiting so one Meta URL does not hold the list. */
 const BOT_FETCH_TIMEOUT_MS = 20_000;
 
 export interface ApplyProbe {
@@ -30,7 +30,7 @@ type ProbeBody =
   | { kind: "http"; status: number; location: string; landed: string; text: string };
 
 export interface ApplyProbeOptions {
-  /** TinyFish Fetch for a host that blocks a direct GET. */
+  /** The web fetcher for a host that blocks a direct GET. */
   fetchPage?: (url: string) => Promise<string>;
   now?: number;
 }
@@ -39,7 +39,7 @@ export interface ApplyProbeOptions {
  * HEAD, then a short GET when the status is missing or the body might be a soft 404.
  * Accept 200, or a redirect that still lands on one posting. Reject 404, 410, soft-404 text, and index pages.
  * metacareers.com answers a direct request with HTTP 400. A fresh agent-cache `/job_details/<digits>` URL is
- * trusted, and any other URL on that host is checked with TinyFish Fetch when one is available.
+ * trusted, and any other URL on that host is checked with the web fetcher when one is available.
  */
 export async function probeApplyLink(
   raw: string,
@@ -80,7 +80,7 @@ export async function linkedOpenings(input: {
   store: { deactivateCatalog(ids: readonly string[], now: number): void };
   now: number;
   fetchImpl?: typeof fetch;
-  /** TinyFish Fetch. Used when a host blocks the direct link check. */
+  /** The web fetcher. Used when a host blocks the direct link check. */
   fetchPage?: (url: string) => Promise<string>;
 }): Promise<RankedHit[]> {
   const fetchImpl = input.fetchImpl ?? globalThis.fetch.bind(globalThis);

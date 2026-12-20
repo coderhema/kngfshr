@@ -4,7 +4,7 @@ export const BROWSER_RUN_PREFIX = "st:";
 export const SIGNIN_WAIT_PREFIX = "si:";
 /** Form is filled on that session and is waiting for confirm before submit. */
 export const SIGNIN_READY_PREFIX = "sf:";
-/** TinyFish browser filled the form and is waiting for confirm before submit. */
+/** The browser filled the form and is waiting for confirm before submit. */
 export const HELD_FILL_PREFIX = "hf:";
 /** The form asked something the profile does not have. One question is in flight. */
 export const HELD_QUESTION_PREFIX = "hq:";

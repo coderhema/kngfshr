@@ -1,11 +1,11 @@
 /**
- * Live TinyFish smoke search. Runs each query through the same slot parser and retrieval pipeline the bot uses,
+ * Live web smoke search. Runs each query through the same slot parser and retrieval pipeline the bot uses,
  * and prints the raw Search API result count, latency, and hosts, then the pipeline's ranked list.
  *
  *   npm run smoke:search
  *   npm run smoke:search -- "data analyst internship Lagos" "Google SWE London"
  *
- * Reads TINYFISH_API_KEY from the environment or .env. The key is never printed.
+ * Reads EXA_API_KEY from the environment or .env. The key is never printed.
  */
 import { loadEnvFile } from "../src/config.js";
 import { worldwideRequests } from "../src/jobs/careers.js";
@@ -18,15 +18,17 @@ import { signalsFromProfile } from "../src/opportunities/student.js";
 import type { OpportunityQuery } from "../src/opportunities/types.js";
 import { RuleRanker } from "../src/rank/rule-ranker.js";
 import { Store } from "../src/store.js";
-import { TinyFishClient, TinyFishError } from "../src/tinyfish/client.js";
+import { ExaClient } from "../src/exa/client.js";
+import { ExaWeb } from "../src/exa/web.js";
+import { WebError } from "../src/web/tools.js";
 import type { Logger } from "../src/types.js";
 
 const DEFAULT_QUERIES = ["SWE internship UK", "KPMG UK internship"];
 
 loadEnvFile(".env");
-const apiKey = process.env.TINYFISH_API_KEY?.trim() ?? "";
+const apiKey = process.env.EXA_API_KEY?.trim() ?? "";
 if (!apiKey) {
-  process.stderr.write("TINYFISH_API_KEY is not set. Add it to .env or export it, then rerun. Nothing was called.\n");
+  process.stderr.write("EXA_API_KEY is not set. Add it to .env or export it, then rerun. Nothing was called.\n");
   process.exit(2);
 }
 
@@ -35,7 +37,7 @@ const log: Logger = {
   warn: (line) => process.stderr.write(`  ! ${line}\n`),
   error: (line) => process.stderr.write(`  ✗ ${line}\n`),
 };
-const client = new TinyFishClient({ apiKey, log });
+const client = new ExaWeb({ exa: new ExaClient({ apiKey, log }), log });
 const queries = process.argv.slice(2).filter((arg) => arg.trim());
 let failed = false;
 
@@ -69,7 +71,7 @@ for (const text of queries.length > 0 ? queries : DEFAULT_QUERIES) {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: client,
+      web: client,
       sources: publicSourcesForRuntime(),
       query,
       student: signalsFromProfile(null),
@@ -105,6 +107,6 @@ function hostOf(url: string): string {
 }
 
 function describe(error: unknown): string {
-  if (error instanceof TinyFishError) return `${error.code}${error.status ? ` HTTP ${error.status}` : ""}`;
+  if (error instanceof WebError) return `${error.code}${error.status ? ` HTTP ${error.status}` : ""}`;
   return error instanceof Error ? error.name : "error";
 }

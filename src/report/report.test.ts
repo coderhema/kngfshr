@@ -55,7 +55,7 @@ describe("report events", () => {
     const store = Store.open(":memory:");
     setEventSink((event) => store.recordEvent(event, NOW));
     const log = tapLogger({ info: () => {}, warn: () => {}, error: () => {} });
-    log.warn("TinyFish run failed for 2348012345678@s.whatsapp.net");
+    log.warn("Browser run failed for 2348012345678@s.whatsapp.net");
     recordEvent({ type: "turn", student: STUDENT, outcome: "ok" });
     const rows = store.reportRows(0).events;
     expect(rows).toHaveLength(2);

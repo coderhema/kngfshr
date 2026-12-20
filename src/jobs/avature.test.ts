@@ -71,7 +71,7 @@ describe("Avature SearchJobs", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       sources: {
         async boards(company) {
           const hits = await fetchOpenBoards(company, fetchOf(HTML, visits), { query });
@@ -118,7 +118,7 @@ describe("Avature SearchJobs", () => {
     store.close();
   });
 
-  it("uses TinyFish Fetch when the board blocks plain HTTP, and an agent only after that fails", async () => {
+  it("uses web fetch when the board blocks plain HTTP, and a summary only after that fails", async () => {
     const blocked = fetchOf("captcha just a moment", [], 403);
     let agent = 0;
     const fetched = await fetchAvatureListings({

@@ -134,7 +134,6 @@ describe("readConfig", () => {
     expect(xSourceLine(false)).toMatch(/Exa/);
     expect(readConfig({})).toMatchObject({
       llamaApiKey: "",
-      steelApiKey: "",
       googleOauthClientId: "",
       googleOauthClientSecret: "",
       googleOauthRedirect: "",
@@ -157,10 +156,10 @@ describe("readConfig", () => {
   it("loads a dotenv file without overriding existing values", () => {
     const dir = mkdtempSync(join(tmpdir(), "kngfshr-"));
     const file = join(dir, ".env");
-    writeFileSync(file, "TINYFISH_API_KEY=from-file\nLOG_LEVEL=warn\n");
-    const env: NodeJS.ProcessEnv = { TINYFISH_API_KEY: "already" };
+    writeFileSync(file, "EXA_API_KEY=from-file\nLOG_LEVEL=warn\n");
+    const env: NodeJS.ProcessEnv = { EXA_API_KEY: "already" };
     loadEnvFile(file, env);
-    expect(env.TINYFISH_API_KEY).toBe("already");
+    expect(env.EXA_API_KEY).toBe("already");
     expect(env.LOG_LEVEL).toBe("warn");
   });
 });

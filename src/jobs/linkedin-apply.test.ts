@@ -167,7 +167,7 @@ describe("LinkedIn offsite apply", () => {
         return JOB;
       },
     };
-    const { bot, tinyfish } = setup(
+    const { bot, web } = setup(
       {},
       {
         catalog: false,
@@ -203,7 +203,7 @@ describe("LinkedIn offsite apply", () => {
     expect(text).toContain("needs an account on Avature");
     expect(text).toContain("avature.net");
     expect(text).not.toContain("needs a LinkedIn login");
-    expect(tinyfish.inspected).toEqual([]);
+    expect(web.inspected).toEqual([]);
   });
 });
 

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { DecisionError } from "../decision/parse.js";
 import { toCatalogListing } from "../opportunities/normalize.js";
 import { Store } from "../store.js";
-import { listingsToMarkdown } from "../tinyfish/client.js";
+import { listingsToMarkdown } from "../web/tools.js";
 import { silentLogger, type Logger } from "../types.js";
 import { posting } from "./posting.js";
 import {
@@ -422,7 +422,7 @@ describe("source adapters", () => {
 
   it("turns a discovery search into postings and skips social hosts", async () => {
     let country: string | undefined = "unset";
-    const source = discoverySource(spec({ id: "tinyfish:discovery-eu", adapter: "discovery", organisation: "Discovery Europe" }));
+    const source = discoverySource(spec({ id: "web:discovery-eu", adapter: "discovery", organisation: "Discovery Europe" }));
     const extras = Array.from({ length: 30 }, (_item, index) => ({
       title: `Intern ${index}`,
       siteName: "greenhouse",

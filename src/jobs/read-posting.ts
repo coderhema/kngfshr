@@ -1,5 +1,5 @@
 import type { RankedHit } from "../opportunities/types.js";
-import type { FetchedPage, JobPage, TinyFish } from "../tinyfish/client.js";
+import type { FetchedPage, JobPage, WebTools } from "../web/tools.js";
 import type { SearchHit } from "../types.js";
 import { resolveLinkedInApply, type OpenOffsite } from "./linkedin-apply.js";
 import { jobPageFromContent } from "./page.js";
@@ -12,11 +12,11 @@ const FETCH_READ_LIMIT = 4;
  * Read one posting with the Fetch API. Null when Fetch is missing, fails, or the text is not a posting.
  * Callers try this before any agent run.
  */
-export async function readPostingWithFetch(tinyfish: TinyFish, url: string): Promise<JobPage | null> {
-  if (!tinyfish.readPosting) return null;
+export async function readPostingWithFetch(web: WebTools, url: string): Promise<JobPage | null> {
+  if (!web.readPosting) return null;
   let fetched: FetchedPage | null;
   try {
-    fetched = await tinyfish.readPosting(url);
+    fetched = await web.readPosting(url);
   } catch {
     return null;
   }
@@ -34,11 +34,11 @@ export async function readPostingWithFetch(tinyfish: TinyFish, url: string): Pro
  * link with the employer's own posting when the page names one. It never starts an agent run.
  */
 export async function preferFetchedApplyUrls(
-  tinyfish: TinyFish | null,
+  web: WebTools | null,
   hits: readonly SearchHit[],
   limit = FETCH_READ_LIMIT,
 ): Promise<SearchHit[]> {
-  if (!tinyfish?.readPosting || hits.length === 0) return [...hits];
+  if (!web?.readPosting || hits.length === 0) return [...hits];
   const targets = new Map<string, string>();
   for (const hit of hits) {
     if (targets.size >= limit) break;
@@ -50,7 +50,7 @@ export async function preferFetchedApplyUrls(
   const upgrades = new Map<string, string>();
   await Promise.all(
     [...targets.entries()].map(async ([key, url]) => {
-      const page = await readPostingWithFetch(tinyfish, url);
+      const page = await readPostingWithFetch(web, url);
       const next = page ? canonicalApplyUrl(page.applyUrl) : "";
       if (!page || !next || !isApplyUrl(next)) return;
       if (linkPreference(next, page.company) < linkPreference(url, page.company)) upgrades.set(key, next);
@@ -71,7 +71,7 @@ const LISTING_FETCH_LIMIT = 8;
  * `unresolvedLinkedIn` is true when Fetch was available and a LinkedIn posting stayed LinkedIn.
  */
 export async function upgradeListedApplyUrls(
-  tinyfish: TinyFish | null,
+  web: WebTools | null,
   hits: readonly RankedHit[],
   options: { fetchImpl?: typeof fetch; openOffsite?: OpenOffsite } = {},
 ): Promise<{ hits: RankedHit[]; unresolvedLinkedIn: boolean }> {
@@ -82,8 +82,8 @@ export async function upgradeListedApplyUrls(
     url: hit.listing.url,
     snippet: hit.listing.snippet,
   }));
-  const fetched = tinyfish?.readPosting
-    ? await preferFetchedApplyUrls(tinyfish, source, Math.min(source.length, LISTING_FETCH_LIMIT))
+  const fetched = web?.readPosting
+    ? await preferFetchedApplyUrls(web, source, Math.min(source.length, LISTING_FETCH_LIMIT))
     : source;
   const linked = await replaceLinkedInUrls(fetched, options);
   const upgraded = hits.map((hit, index) => {

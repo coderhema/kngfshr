@@ -15,7 +15,7 @@ export interface AvatureListing {
 }
 
 /**
- * TinyFish Fetch, then an agent listing run when the HTML never arrives.
+ * Fetch, then a listing summary when the HTML never arrives.
  * `scrapeMetaJobs` is only for Meta careers. Other boards never call it.
  */
 export interface AvatureReader {
@@ -145,7 +145,7 @@ export function hitsFromAvature(listings: readonly AvatureListing[], organisatio
 }
 
 /**
- * Read SearchJobs with plain HTTP, then TinyFish Fetch, then an agent run.
+ * Read SearchJobs with plain HTTP, then Fetch, then a summary.
  * An empty 200 is a real result and does not start an agent.
  */
 export async function fetchAvatureListings(input: {

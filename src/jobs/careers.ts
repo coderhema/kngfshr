@@ -22,7 +22,7 @@ import { stageLabel } from "./slots.js";
 const AGGREGATOR_HOSTS = ["linkedin.com", "indeed.com", "glassdoor.com", "wellfound.com"] as const;
 
 /**
- * Every TinyFish search for one ask, in start order.
+ * Every web search for one ask, in start order.
  * The company's own careers host is first when we know it, so that call is the one that begins.
  * Aggregators follow the plain student query. A company-named ask still carries the role and stage.
  */

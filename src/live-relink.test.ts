@@ -7,7 +7,7 @@ import type { RunSnapshot } from "./types.js";
 
 const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0x00, 0x00, 0x00, 0xd9]);
 
-/** A held TinyFish browser fill. submitFilled only records; nothing real is ever submitted. */
+/** A held browser fill. submitFilled only records; nothing real is ever submitted. */
 function heldBrowser(options: { image?: boolean; alive?: () => boolean } = {}) {
   const submitted: string[] = [];
   const edits: Array<{ label: string; value: string }> = [];

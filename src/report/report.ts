@@ -360,7 +360,7 @@ export function buildReport(rows: ReportRows, now: number, days: number): Report
         "Search latency and job-source health",
         "Applications started, questions asked, screenshots sent, approvals",
         "Drop-off after questions or screenshots",
-        "Warnings and errors (Context.dev, TinyFish, Exa, LLM)",
+        "Warnings and errors (Context.dev, Exa, LLM)",
         "Per-turn conversation outcomes",
       ],
     },

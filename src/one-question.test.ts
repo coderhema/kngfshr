@@ -12,8 +12,8 @@ const WHY: NeededField = { key: "other", label: "Why do you want this role?" };
 async function intake(fields: NeededField[], options: Parameters<typeof setup>[1] = {}) {
   const harness = setup({}, options);
   await saveProfile(harness.bot);
-  harness.tinyfish.form = {
-    ...harness.tinyfish.form,
+  harness.web.form = {
+    ...harness.web.form,
     title: "Data Analyst",
     company: "Acme",
     applyUrl: "https://jobs.ashbyhq.com/acme/1",

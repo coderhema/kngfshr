@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { questionPrompt } from "./prompts.js";
 import { choiceIdForVote, pollPayload } from "./whatsapp/interactive.js";
-import { pickListed, confirmed } from "./steel/fill.js";
+import { pickListed, confirmed } from "./browser/fill.js";
 import { stepFailureText } from "./jobs/apply.js";
 import { hideCvLink, optionVote } from "./bot.js";
 import { createHash } from "node:crypto";

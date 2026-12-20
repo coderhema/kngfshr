@@ -29,70 +29,70 @@ function filler(log: string[]): ApplyFiller {
 function signIn(log: string[]): SignInBrowser {
   return {
     async openSignIn(input) {
-      log.push(`steel:open:${input.startUrl}`);
-      return { sessionId: "steel-1", liveUrl: "https://viewer.steel.dev/s/steel-1" };
+      log.push(`signin:open:${input.startUrl}`);
+      return { sessionId: "signin-1", liveUrl: "https://browser.example/s/signin-1" };
     },
     async signInState() {
       return "ready";
     },
     async fillHeld() {
-      log.push("steel:fill");
+      log.push("signin:fill");
       return "filled";
     },
     async submitHeld(sessionId) {
-      log.push("steel:submit");
+      log.push("signin:submit");
       return { runId: sessionId, status: "COMPLETED" };
     },
     async closeSignIn(sessionId) {
-      log.push(`steel:close:${sessionId}`);
+      log.push(`signin:close:${sessionId}`);
     },
     async applicationRun(sessionId) {
-      return sessionId === "steel-1" ? { runId: sessionId, status: "COMPLETED" } : null;
+      return sessionId === "signin-1" ? { runId: sessionId, status: "COMPLETED" } : null;
     },
     async confirmationImage(sessionId) {
-      return sessionId === "steel-1" ? JPEG : null;
+      return sessionId === "signin-1" ? JPEG : null;
     },
   };
 }
 
 describe("ApplyBrowsers", () => {
-  it("fills and reads on TinyFish and keeps sign-in on Steel", async () => {
+  it("fills and reads through the browser client and keeps sign-in separate", async () => {
     const log: string[] = [];
     const browsers = new ApplyBrowsers(filler(log), signIn(log));
     expect(browsers.fillsApplications()).toBe(true);
     expect(await browsers.startApplication({ task: "Apply", startUrl: "https://jobs.example", countryCode: "GB" })).toEqual({ taskId: "tf-1" });
     expect(await browsers.readPage("https://jobs.example/slow")).toBe("<html></html>");
     expect(await browsers.captureApplyUrl("https://www.linkedin.com/jobs/view/1")).toBeNull();
-    expect(await browsers.openSignIn({ startUrl: "https://jobs.example/login" })).toMatchObject({ sessionId: "steel-1" });
-    expect(await browsers.fillHeld({ sessionId: "steel-1", task: "Apply" })).toBe("filled");
-    expect((await browsers.submitHeld("steel-1"))?.status).toBe("COMPLETED");
-    expect((await browsers.applicationRun("steel-1"))?.status).toBe("COMPLETED");
+    expect(await browsers.openSignIn({ startUrl: "https://jobs.example/login" })).toMatchObject({ sessionId: "signin-1" });
+    expect(await browsers.fillHeld({ sessionId: "signin-1", task: "Apply" })).toBe("filled");
+    expect((await browsers.submitHeld("signin-1"))?.status).toBe("COMPLETED");
+    expect((await browsers.applicationRun("signin-1"))?.status).toBe("COMPLETED");
     expect(await browsers.confirmationImage("tf-1")).toEqual(JPEG);
-    expect(await browsers.confirmationImage("steel-1")).toEqual(JPEG);
+    expect(await browsers.confirmationImage("signin-1")).toEqual(JPEG);
     await browsers.cancelApplication("tf-1");
-    await browsers.cancelApplication("steel-1");
+    await browsers.cancelApplication("signin-1");
     expect(log).toEqual([
       "fill:start:https://jobs.example:GB",
       "fill:read:https://jobs.example/slow",
-      "steel:open:https://jobs.example/login",
-      "steel:fill",
-      "steel:submit",
+      "signin:open:https://jobs.example/login",
+      "signin:fill",
+      "signin:submit",
       "fill:cancel:tf-1",
-      "steel:close:steel-1",
+      "signin:close:signin-1",
     ]);
   });
 
-  it("has no live sign-in page without Steel, so a login wall gets the guided handoff", async () => {
+  it("has no live sign-in page, so a login wall gets the guided handoff", async () => {
     const log: string[] = [];
     const browsers = new ApplyBrowsers(filler(log), null);
     expect(await browsers.openSignIn({ startUrl: "https://jobs.example/login" })).toBeNull();
-    expect(await browsers.signInState("steel-1")).toBe("closed");
-    expect(await browsers.fillHeld({ sessionId: "steel-1", task: "Apply" })).toBe("closed");
-    expect(await browsers.submitHeld("steel-1")).toBeNull();
+    expect(await browsers.signInState("signin-1")).toBe("closed");
+    expect(await browsers.fillHeld({ sessionId: "signin-1", task: "Apply" })).toBe("closed");
+    expect(await browsers.submitHeld("signin-1")).toBeNull();
     expect(log).toEqual([]);
   });
 
-  it("does not offer itself as a filler without TinyFish", async () => {
+  it("does not offer itself as a filler without a browser", async () => {
     const browsers = new ApplyBrowsers(null, signIn([]));
     expect(browsers.fillsApplications()).toBe(false);
     expect(await browsers.startApplication({ task: "Apply", startUrl: "https://jobs.example" })).toBeNull();

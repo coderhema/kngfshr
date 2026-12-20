@@ -152,9 +152,9 @@ describe("cvSavedMessage", () => {
 
 describe("login wall messages", () => {
   it("asks the student to sign in on the live page and never includes a password", () => {
-    const text = signInMessage("Ward nurse", "https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true");
+    const text = signInMessage("Ward nurse", "https://browser.example/live-1");
     expect(text).toBe(
-      "*Ward nurse* needs an account. Tap here to sign in or create one (use your own email): https://api.steel.dev/v1/sessions/debug?sessionId=live-1&interactive=true. I'll notice when you're in and keep filling. Reply *done* if I don't.",
+      "*Ward nurse* needs an account. Tap here to sign in or create one (use your own email): https://browser.example/live-1. I'll notice when you're in and keep filling. Reply *done* if I don't.",
     );
     expect(text.toLowerCase()).not.toContain("password");
   });
@@ -182,10 +182,10 @@ describe("login wall messages", () => {
     expect(text).toContain("Nothing was submitted.");
     expect(guidedApplyMessage("Ward nurse", "https://jobs.example", profile(), {}, false, "failed")).toContain("couldn't open a sign-in page");
     const blocked = guidedApplyMessage("Software Engineer", "https://nvidia.wd5.myworkdayjobs.com/job/1", profile(), {}, false, "blocked");
-    expect(blocked).toContain("Steel was blocked (HTTP 403)");
+    expect(blocked).toContain("The sign-in browser was blocked (HTTP 403)");
     expect(blocked).toContain("https://nvidia.wd5.myworkdayjobs.com/job/1");
     expect(blocked).toContain("Nothing was submitted.");
-    expect(blocked).not.toMatch(/api[_-]?key|steel_test|secret/i);
+    expect(blocked).not.toMatch(/api[_-]?key|browser_test|secret/i);
     const linkedIn = guidedApplyMessage("Software Engineer Intern", "https://www.linkedin.com/jobs/view/1", profile(), {}, false, "linkedin");
     expect(linkedIn).toContain("This posting needs a LinkedIn login");
     expect(linkedIn).not.toContain("couldn't open a sign-in page");

@@ -1,4 +1,4 @@
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import type { SearchHit } from "../types.js";
 import type { SourceClient } from "./types.js";
 
@@ -20,7 +20,7 @@ export const EXA_PAGE_CAP_PER_HOUR = 20;
 export const EXA_SEARCH_CACHE_MS = 6 * 3_600_000;
 
 /** The Exa reader, as far as background refresh needs it. */
-export type BackgroundWeb = Pick<TinyFish, "search" | "fetchPage">;
+export type BackgroundWeb = Pick<WebTools, "search" | "fetchPage">;
 
 export class SourceFetchError extends Error {
   constructor(message: string) {
@@ -39,7 +39,7 @@ export class HttpSourceClient implements SourceClient {
 
   constructor(
     private readonly options: {
-      tinyfish?: TinyFish;
+      web?: WebTools;
       /** Exa: discovery search and the reader for boards that block plain HTTP. Capped and cached. */
       exa?: BackgroundWeb | null;
       fetchImpl?: typeof fetch;
@@ -48,8 +48,8 @@ export class HttpSourceClient implements SourceClient {
   ) {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.now = options.now ?? Date.now;
-    const tinyfish = options.tinyfish;
-    if (tinyfish) this.scrapeListings = (url: string) => tinyfish.scrapeListings(url);
+    const web = options.web;
+    if (web) this.scrapeListings = (url: string) => web.scrapeListings(url);
   }
 
   async getJson(url: string): Promise<unknown> {
@@ -70,7 +70,7 @@ export class HttpSourceClient implements SourceClient {
     return response.json() as Promise<unknown>;
   }
 
-  /** Plain HTTP first (free). Then Exa contents (capped), then TinyFish when background TinyFish is on. */
+  /** Plain HTTP first (free). Then Exa contents (capped), then WebTools when background WebTools is on. */
   async fetchPage(url: string): Promise<string> {
     const failures: string[] = [];
     try {
@@ -88,11 +88,11 @@ export class HttpSourceClient implements SourceClient {
         failures.push(`exa: ${messageOf(error).slice(0, 80)}`);
       }
     }
-    if (this.options.tinyfish) {
+    if (this.options.web) {
       try {
-        return await this.options.tinyfish.fetchPage(url);
+        return await this.options.web.fetchPage(url);
       } catch (error) {
-        failures.push(`tinyfish: ${messageOf(error).slice(0, 80)}`);
+        failures.push(`web: ${messageOf(error).slice(0, 80)}`);
       }
     }
     throw new SourceFetchError(failures.join("; "));
@@ -146,8 +146,8 @@ export class HttpSourceClient implements SourceClient {
       this.searchCache.set(key, { at: this.now(), hits });
       return hits;
     }
-    if (!this.options.tinyfish) throw new Error("Web search is off for background refresh. Set EXA_API_KEY.");
-    return this.options.tinyfish.search(request);
+    if (!this.options.web) throw new Error("Web search is off for background refresh. Set EXA_API_KEY.");
+    return this.options.web.search(request);
   }
 }
 

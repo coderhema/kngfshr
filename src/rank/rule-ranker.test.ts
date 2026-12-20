@@ -272,7 +272,7 @@ describe("RuleRanker", () => {
       description: "Entry-level ward nurse. Bachelor degree.",
     });
     const remotePage = listing({
-      sourceId: "tinyfish:discovery",
+      sourceId: "web:discovery",
       externalId: "indeed",
       title: "Internships for international students",
       organisation: "Indeed",

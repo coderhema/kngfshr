@@ -634,7 +634,7 @@ export function handoffMessage(title: string, url: string, summary: string): str
   return `I stopped the application for ${title} so you can finish it yourself.\n${url}\n${summary}`;
 }
 
-/** Live Steel view. The student signs in with their own email. The bot never sees the password. */
+/** Live sign-in view. The student signs in with their own email. The bot never sees the password. */
 export function signInMessage(title: string, liveUrl: string): string {
   return `*${plain(title) || "This job"}* needs an account. Tap here to sign in or create one (use your own email): ${liveUrl}. I'll notice when you're in and keep filling. Reply *done* if I don't.`;
 }
@@ -693,7 +693,7 @@ function guidedLead(reason: GuidedReason, title: string): string {
     case "failed":
       return `I couldn't open a sign-in page for *${name}*. Apply here:`;
     case "blocked":
-      return `Steel was blocked (HTTP 403) before it could open a sign-in page for *${name}*. Apply here:`;
+      return `The sign-in browser was blocked (HTTP 403) before it could open a sign-in page for *${name}*. Apply here:`;
     case "linkedin":
       return `This posting needs a LinkedIn login. Apply here:`;
     case "offsite":
@@ -773,11 +773,11 @@ function cvDeliveryLine(profile: Profile, delivery: CvDelivery | null): string {
   if (!delivery) return "CV: missing";
   switch (delivery.mode) {
     case "upload":
-      return `CV file: ${profile.cvFileName || "resume"}\nI'll give TinyFish this private link so it can upload the file. If the form has no file button, it will paste the link instead.\n${delivery.url}`;
+      return `CV file: ${profile.cvFileName || "resume"}\nI will give the browser this private link so it can upload the file. If the form has no file button, it will paste the link instead.\n${delivery.url}`;
     case "link":
       return `CV link: ${delivery.url}`;
     case "local":
-      return `CV file: ${profile.cvFileName || "resume"} is saved on this bot. TinyFish cannot fetch this machine, so it will fill the form without uploading the file. Set CV_PUBLIC_BASE to allow the upload.`;
+      return `CV file: ${profile.cvFileName || "resume"} is saved on this bot. The browser cannot fetch this machine, so it will fill the form without uploading the file. Set CV_PUBLIC_BASE to allow the upload.`;
     default: {
       const neverDelivery: never = delivery;
       return neverDelivery;

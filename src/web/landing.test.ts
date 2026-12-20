@@ -116,7 +116,6 @@ describe("landing page", () => {
         expect(badge).toContain('alt="Exa"');
         expect(badge).toContain("Powered by");
       }
-      expect(html).not.toContain("tinyfish");
       const exa = await fetch(`http://127.0.0.1:${hosted.port}/exa-logo.svg`);
       expect(exa.status).toBe(200);
       expect(exa.headers.get("content-type")).toBe("image/svg+xml");

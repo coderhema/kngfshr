@@ -24,7 +24,7 @@ export interface SourceDef {
 /**
  * Public ATS APIs, enterprise career sites, early-career boards, aggregators,
  * startups, remote boards, regional boards, and X. X is searched through
- * TinyFish with include_domains, not the X API.
+ * The search client with include_domains, not the X API.
  */
 export const SOURCE_REGISTRY: readonly SourceDef[] = [
   {

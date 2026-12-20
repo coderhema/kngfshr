@@ -6,9 +6,6 @@ import { assertNever } from "../assert-never.js";
 import type { ProxyCountry } from "../config.js";
 import { silentLogger, type Logger, type RunErrorCategory, type RunSnapshot, type RunStatus, type SearchHit } from "../types.js";
 
-const SEARCH_URL = "https://api.search.tinyfish.ai";
-const FETCH_URL = "https://api.fetch.tinyfish.ai";
-const AGENT_ORIGIN = "https://agent.tinyfish.ai";
 const FETCH_TIMEOUT_MS = 150_000;
 const FETCH_URL_TIMEOUT_MS = 90_000;
 /** Extra client wait past per_url_timeout_ms, so Fetch's own per-URL timeout error arrives first. */
@@ -28,7 +25,7 @@ const SEARCH_TIMEOUT_MS = 10_000;
 const SEARCH_PER_MINUTE = 28;
 /**
  * How long one job-page or form read may poll before we hand off.
- * The old cap was 30 polls of 3s (90s) and TinyFish was also told max_duration_seconds 90,
+ * The old cap was 30 polls of 3s (90s) and WebTools was also told max_duration_seconds 90,
  * so a slow page died at the same moment the bot stopped waiting.
  */
 export const INSPECT_BUDGET_MS = 210_000;
@@ -211,7 +208,7 @@ export const META_JOBS_SCHEMA = {
   required: ["jobs"],
 };
 
-export class TinyFishError extends Error {
+export class WebError extends Error {
   constructor(
     message: string,
     readonly code: string,
@@ -226,7 +223,7 @@ export class TinyFishError extends Error {
     readonly retryAfterSeconds: number | null = null,
   ) {
     super(message);
-    this.name = "TinyFishError";
+    this.name = "WebError";
   }
 }
 
@@ -256,7 +253,7 @@ export interface ApplicationForm extends JobPage {
   fields: NeededField[];
 }
 
-/** One page from the Fetch API. https://docs.tinyfish.ai/fetch-api/reference */
+/** One page from the Fetch API. */
 export interface FetchedPage {
   url: string;
   finalUrl: string;
@@ -292,7 +289,7 @@ export interface FetchOptions {
 
 export const FETCH_MAX_URLS = 10;
 
-export interface TinyFish {
+export interface WebTools {
   search(request: JobSearchRequest): Promise<SearchHit[]>;
   fetchPage(url: string): Promise<string>;
   /** Fetch API: rendered page text and metadata for up to ten URLs. Per-URL failures come back in errors. */
@@ -306,567 +303,10 @@ export interface TinyFish {
   scrapeMetaJobs?(url: string): Promise<string>;
   inspectJob(url: string, hooks?: InspectHooks): Promise<JobPage>;
   inspectApplication(url: string, hooks?: InspectHooks): Promise<ApplicationForm>;
-  startApplication(input: {
-    url: string;
-    goal: string;
-    proxyCountry: ProxyCountry | null;
-  }): Promise<{ runId: string }>;
-  getRun(runId: string): Promise<RunSnapshot>;
-  cancelRun(runId: string): Promise<void>;
-  /** JPEG of the last step, when the run captured one. Null when it did not. */
-  confirmationImage?(runId: string): Promise<Uint8Array | null>;
 }
 
-export class TinyFishClient implements TinyFish {
-  private readonly fetchImpl: typeof fetch;
-  private readonly searchTimes: number[] = [];
-  private readonly fetchedUrls: number[] = [];
-  private searchPausedUntil = 0;
-
-  constructor(
-    private readonly options: {
-      apiKey: string;
-      fetchImpl?: typeof fetch;
-      sleep?: (ms: number) => Promise<void>;
-      log?: Logger;
-      /** Fallback for Search and Fetch when TinyFish errors, is blocked, or returns nothing. Off when unset. */
-    },
-  ) {
-    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
-  }
-
-  async search(request: JobSearchRequest): Promise<SearchHit[]> {
-    this.takeSearchSlot();
-    const params = new URLSearchParams({ query: request.query, purpose: request.purpose, language: "en" });
-    if (request.includeDomains && request.includeDomains.length > 0) params.set("include_domains", request.includeDomains.join(","));
-    else params.set("exclude_domains", SEARCH_EXCLUDE_DOMAINS);
-    if (request.countryCode) params.set("location", request.countryCode);
-    const started = Date.now();
-    try {
-      const hits = parseHits(await this.request(`${SEARCH_URL}?${params.toString()}`, { method: "GET" }, SEARCH_TIMEOUT_MS));
-      this.note(`Search hits=${hits.length} ms=${Date.now() - started}`);
-      return hits;
-    } catch (error) {
-      const code = error instanceof TinyFishError ? error.code : "error";
-      if (error instanceof TinyFishError && error.status === 429) {
-        this.searchPausedUntil = Date.now() + (error.retryAfterSeconds ?? 60) * 1000;
-      }
-      this.warn(`Search failed status=${code} ms=${Date.now() - started}`);
-      throw error;
-    }
-  }
-
-  private takeSearchSlot(): void {
-    const now = Date.now();
-    if (now < this.searchPausedUntil) {
-      throw new TinyFishError("TinyFish search asked us to wait", "RATE_LIMIT_EXCEEDED", 429);
-    }
-    while (this.searchTimes.length > 0 && now - (this.searchTimes[0] ?? 0) >= 60_000) this.searchTimes.shift();
-    if (this.searchTimes.length >= SEARCH_PER_MINUTE) {
-      throw new TinyFishError("TinyFish search is at its per-minute limit", "RATE_LIMIT_EXCEEDED", 429);
-    }
-    this.searchTimes.push(now);
-  }
-
-  /** Fetch counts URLs, not requests, against its 150 a minute. */
-  private takeFetchSlots(count: number): void {
-    const now = Date.now();
-    while (this.fetchedUrls.length > 0 && now - (this.fetchedUrls[0] ?? 0) >= 60_000) this.fetchedUrls.shift();
-    if (this.fetchedUrls.length + count > FETCH_URLS_PER_MINUTE) {
-      throw new TinyFishError("TinyFish fetch is at its per-minute limit", "RATE_LIMIT_EXCEEDED", 429);
-    }
-    for (let index = 0; index < count; index += 1) this.fetchedUrls.push(now);
-  }
-
-  async fetchContents(urls: readonly string[], options: FetchOptions): Promise<FetchBatch> {
-    const batch = [...new Set(urls)].slice(0, FETCH_MAX_URLS);
-    if (batch.length === 0) return { pages: [], errors: [] };
-    this.takeFetchSlots(batch.length);
-    const perUrl = Math.min(110_000, Math.max(1_000, options.perUrlTimeoutMs ?? FETCH_URL_TIMEOUT_MS));
-    const payload: Record<string, unknown> = {
-      urls: batch,
-      format: options.format,
-      purpose: options.purpose,
-      per_url_timeout_ms: perUrl,
-    };
-    if (options.links) payload.links = true;
-    if (options.iframeLinks) payload.iframe_links = true;
-    if (options.ttlSeconds !== undefined) payload.ttl = options.ttlSeconds;
-    const started = Date.now();
-    let parsed: FetchBatch;
-    try {
-      const body = await this.request(
-        FETCH_URL,
-        { method: "POST", body: JSON.stringify(payload) },
-        Math.min(FETCH_TIMEOUT_MS, perUrl + FETCH_SLACK_MS),
-      );
-      parsed = readFetchBatch(body);
-    } catch (error) {
-      throw error;
-    }
-    this.note(`Fetch urls=${batch.length} ok=${parsed.pages.length} errors=${parsed.errors.length} ms=${Date.now() - started}`);
-    return parsed;
-  }
-
-  /** A posting as markdown. Null when Fetch could not read it. */
-  async readPosting(url: string): Promise<FetchedPage | null> {
-    const batch = await this.fetchContents([url], {
-      format: "markdown",
-      purpose: POSTING_PURPOSE,
-      iframeLinks: true,
-      perUrlTimeoutMs: POSTING_URL_TIMEOUT_MS,
-    });
-    return batch.pages[0] ?? null;
-  }
-
-  async checkLinks(urls: readonly string[]): Promise<FetchBatch> {
-    return this.fetchContents(urls, {
-      format: "markdown",
-      purpose: LINK_CHECK_PURPOSE,
-      links: true,
-      perUrlTimeoutMs: LINK_URL_TIMEOUT_MS,
-      ttlSeconds: LINK_CACHE_SECONDS,
-    });
-  }
-
-  async fetchPage(url: string): Promise<string> {
-    const body = await this.request(
-      FETCH_URL,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          urls: [url],
-          format: "html",
-          links: true,
-          purpose: FETCH_PURPOSE,
-          per_url_timeout_ms: FETCH_URL_TIMEOUT_MS,
-        }),
-      },
-      FETCH_TIMEOUT_MS,
-    );
-    const page = readFetchPage(body);
-    if (page.text.trim()) return page.text;
-    if (page.errorCode) throw new TinyFishError("TinyFish could not fetch that page", page.errorCode, 200);
-    return "";
-  }
-
-  async scrapeListings(url: string): Promise<string> {
-    const started = await this.startListingRun(url);
-    return listingsToMarkdown(await this.pollStructured(started.runId, "Listing extraction"));
-  }
-
-  /** Agent goal for Meta only. Other boards keep scrapeListings. */
-  async scrapeMetaJobs(url: string): Promise<string> {
-    const started = await this.startStructuredRun(url, META_JOBS_GOAL, META_JOBS_SCHEMA);
-    const result = await this.pollStructured(started.runId, "Meta job extraction");
-    return JSON.stringify(result ?? { jobs: [] });
-  }
-
-  async inspectJob(url: string, hooks?: InspectHooks): Promise<JobPage> {
-    return this.readWithAgent(url, (pageUrl) => this.startJobRun(pageUrl), readJobPage, hooks);
-  }
-
-  async inspectApplication(url: string, hooks?: InspectHooks): Promise<ApplicationForm> {
-    return this.readWithAgent(url, (pageUrl) => this.startFormRun(pageUrl), readApplicationForm, hooks);
-  }
-
-  async startApplication(input: {
-    url: string;
-    goal: string;
-    proxyCountry: ProxyCountry | null;
-  }): Promise<{ runId: string }> {
-    const payload: Record<string, unknown> = {
-      url: input.url,
-      goal: input.goal,
-      browser_profile: "stealth",
-      output_schema: APPLICATION_OUTPUT_SCHEMA,
-      agent_config: { max_duration_seconds: 300 },
-    };
-    if (input.proxyCountry) {
-      payload.proxy_config = { enabled: true, country_code: input.proxyCountry };
-    }
-    const body = await this.request(
-      `${AGENT_ORIGIN}/v1/automation/run-async`,
-      { method: "POST", body: JSON.stringify(payload) },
-      20_000,
-    );
-    const record = asRecord(body);
-    const runId = record ? stringField(record, "run_id") : "";
-    if (!runId) {
-      throw new TinyFishError("TinyFish did not return a run id", "INVALID_RESPONSE", 200);
-    }
-    return { runId };
-  }
-
-  private async startJobRun(url: string): Promise<{ runId: string }> {
-    const body = await this.request(
-      `${AGENT_ORIGIN}/v1/automation/run-async`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          url,
-          goal: JOB_GOAL,
-          browser_profile: "stealth",
-          output_schema: JOB_SCHEMA,
-          agent_config: { max_duration_seconds: INSPECT_MAX_DURATION_SECONDS },
-        }),
-      },
-      20_000,
-    );
-    const record = asRecord(body);
-    const runId = record ? stringField(record, "run_id") : "";
-    if (!runId) throw new TinyFishError("TinyFish did not return a run id", "INVALID_RESPONSE", 200);
-    return { runId };
-  }
-
-  private async startFormRun(url: string): Promise<{ runId: string }> {
-    const body = await this.request(
-      `${AGENT_ORIGIN}/v1/automation/run-async`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          url,
-          goal: FORM_GOAL,
-          browser_profile: "stealth",
-          output_schema: FORM_SCHEMA,
-          agent_config: { max_duration_seconds: INSPECT_MAX_DURATION_SECONDS },
-        }),
-      },
-      20_000,
-    );
-    const record = asRecord(body);
-    const runId = record ? stringField(record, "run_id") : "";
-    if (!runId) throw new TinyFishError("TinyFish did not return a run id", "INVALID_RESPONSE", 200);
-    return { runId };
-  }
-
-  private async readWithAgent<T>(
-    url: string,
-    start: (pageUrl: string) => Promise<{ runId: string }>,
-    read: (result: unknown, pageUrl: string) => T,
-    hooks?: InspectHooks,
-  ): Promise<T> {
-    let previous: TinyFishError | null = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (previous?.runId) await this.abandonRun(previous.runId);
-      try {
-        const started = await start(url);
-        this.note(`Job link run ${started.runId} status=STARTED`);
-        const snapshot = await this.pollInspect(started.runId, INSPECT_BUDGET_MS);
-        throwOnPageStatus(snapshot.result, started.runId);
-        return read(snapshot.result, url);
-      } catch (error) {
-        if (!(error instanceof TinyFishError) || !retryableInspect(error) || attempt === 1) {
-          if (error instanceof TinyFishError && error.code === "TIMEOUT" && error.runId && hooks?.onStillReading) {
-            await this.keepReading(error, hooks);
-            const followed = await this.pollInspect(error.runId, INSPECT_FOLLOW_BUDGET_MS);
-            throwOnPageStatus(followed.result, error.runId);
-            return read(followed.result, url);
-          }
-          throw error;
-        }
-        this.warn(
-          `Job link retry after run=${error.runId || "none"} status=${error.code} body=${this.clipBody(error.body || error.message)}`,
-        );
-        previous = error;
-      }
-    }
-    throw previous ?? new TinyFishError("The job page took too long to open", "TIMEOUT", 0);
-  }
-
-  private async keepReading(error: TinyFishError, hooks: InspectHooks): Promise<void> {
-    this.note(`Job link follow run=${error.runId} status=${error.code}`);
-    try {
-      await hooks.onStillReading?.({ runId: error.runId, status: error.code, partial: error.partial });
-    } catch (notifyError) {
-      const message = notifyError instanceof Error ? notifyError.message : "notify failed";
-      this.warn(`Job link notify failed run=${error.runId} status=error body=${this.clipBody(message)}`);
-    }
-  }
-
-  private async pollInspect(runId: string, budgetMs: number): Promise<RunSnapshot> {
-    const waits = inspectPollPlan(budgetMs);
-    let last: RunSnapshot | null = null;
-    let lastLogged = "";
-    for (let index = 0; index <= waits.length; index += 1) {
-      try {
-        const snapshot = await this.getRun(runId);
-        last = snapshot;
-        if (snapshot.status !== lastLogged) {
-          lastLogged = snapshot.status;
-          this.note(`Job link run ${runId} status=${snapshot.status}`);
-        }
-        if (snapshot.status === "COMPLETED") return snapshot;
-        if (snapshot.status === "FAILED" || snapshot.status === "CANCELLED") {
-          const body = snapshot.errorMessage || "";
-          this.warn(
-            `Job link run ${runId} status=${snapshot.status} body=${this.clipBody(body)}${snapshot.errorCategory ? ` category=${snapshot.errorCategory}` : ""}`,
-          );
-          throw new TinyFishError(
-            snapshot.errorMessage || "The job page could not be read",
-            failedRunCode(snapshot),
-            200,
-            body,
-            runId,
-            snapshot.result,
-            snapshot.retryAfterSeconds ?? null,
-          );
-        }
-      } catch (error) {
-        if (error instanceof TinyFishError && isPollBlip(error)) {
-          this.warn(`Job link poll run=${runId} status=${error.code} body=${this.clipBody(error.body || error.message)}`);
-        } else if (error instanceof TinyFishError) {
-          throw error.runId
-            ? error
-            : new TinyFishError(error.message, error.code, error.status, error.body, runId, error.partial);
-        } else {
-          throw error;
-        }
-      }
-      const wait = waits[index];
-      if (wait === undefined) break;
-      await (this.options.sleep ?? delay)(wait);
-    }
-    const status = last?.status ?? "UNKNOWN";
-    const body = last?.errorMessage || "";
-    this.warn(`Job link timeout run=${runId} status=${status} body=${this.clipBody(body)}`);
-    throw new TinyFishError("The job page took too long to open", "TIMEOUT", 0, body, runId, last?.result);
-  }
-
-  private async abandonRun(runId: string): Promise<void> {
-    try {
-      await this.cancelRun(runId);
-    } catch (error) {
-      const code = error instanceof TinyFishError ? error.code : "error";
-      const body = error instanceof TinyFishError ? error.body || error.message : error instanceof Error ? error.message : "";
-      this.warn(`Job link cancel run=${runId} status=${code} body=${this.clipBody(body)}`);
-    }
-  }
-
-  private note(message: string): void {
-    (this.options.log ?? silentLogger).info(message);
-  }
-
-  private warn(message: string): void {
-    (this.options.log ?? silentLogger).warn(message);
-  }
-
-  private clipBody(value: string): string {
-    return redactSecret(value, this.options.apiKey).replace(/\s+/g, " ").trim().slice(0, 500);
-  }
-
-  private async pollStructured(runId: string, label: string): Promise<unknown> {
-    for (let attempt = 0; attempt < LISTING_POLLS; attempt += 1) {
-      const snapshot = await this.getRun(runId);
-      if (snapshot.status === "COMPLETED") return snapshot.result;
-      if (snapshot.status === "FAILED" || snapshot.status === "CANCELLED") {
-        throw new TinyFishError(snapshot.errorMessage || `${label} did not finish`, snapshot.status, 200);
-      }
-      await (this.options.sleep ?? delay)(LISTING_POLL_MS);
-    }
-    throw new TinyFishError(`${label} timed out`, "TIMEOUT", 0);
-  }
-
-  private async startListingRun(url: string): Promise<{ runId: string }> {
-    return this.startStructuredRun(url, LISTING_GOAL, LISTING_SCHEMA);
-  }
-
-  private async startStructuredRun(
-    url: string,
-    goal: string,
-    outputSchema: { type: string; properties: object; required: string[] },
-  ): Promise<{ runId: string }> {
-    const body = await this.request(
-      `${AGENT_ORIGIN}/v1/automation/run-async`,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          url,
-          goal,
-          browser_profile: "stealth",
-          output_schema: outputSchema,
-          agent_config: { max_duration_seconds: LISTING_MAX_DURATION_SECONDS },
-        }),
-      },
-      20_000,
-    );
-    const record = asRecord(body);
-    const runId = record ? stringField(record, "run_id") : "";
-    if (!runId) throw new TinyFishError("TinyFish did not return a run id", "INVALID_RESPONSE", 200);
-    return { runId };
-  }
-
-  async getRun(runId: string): Promise<RunSnapshot> {
-    const body = await this.request(
-      `${AGENT_ORIGIN}/v1/runs/${encodeRunId(runId)}?screenshots=none&html=none`,
-      { method: "GET" },
-      15_000,
-    );
-    const record = asRecord(body);
-    const status = record ? stringField(record, "status") : "";
-    if (!record || !isRunStatus(status)) {
-      throw new TinyFishError("TinyFish returned an unexpected run status", "INVALID_RESPONSE", 200);
-    }
-    const error = asRecord(record.error);
-    const snapshot: RunSnapshot = {
-      runId: stringField(record, "run_id") || runId,
-      status,
-      result: record.result,
-    };
-    const errorMessage = error ? stringField(error, "message") : "";
-    if (errorMessage) snapshot.errorMessage = errorMessage;
-    const errorCode = error ? stringField(error, "code") : "";
-    if (errorCode) snapshot.errorCode = errorCode;
-    const category = error ? stringField(error, "category") : "";
-    if (isRunErrorCategory(category)) snapshot.errorCategory = category;
-    const retryAfter = error?.retry_after;
-    if (typeof retryAfter === "number" && Number.isFinite(retryAfter)) snapshot.retryAfterSeconds = retryAfter;
-    return snapshot;
-  }
-
-  /** Proof for an agent submit: the latest run step that captured a screenshot. */
-  async confirmationImage(runId: string): Promise<Uint8Array | null> {
-    let steps: unknown[];
-    try {
-      const body = await this.request(`${AGENT_ORIGIN}/v1/runs/${encodeRunId(runId)}?screenshots=url&html=none`, { method: "GET" }, 15_000);
-      const record = asRecord(body);
-      steps = Array.isArray(record?.steps) ? record.steps : [];
-    } catch {
-      return null;
-    }
-    for (const stepId of screenshotStepIds(steps).slice(0, STEP_SCREENSHOT_TRIES)) {
-      const bytes = await this.stepScreenshot(runId, stepId);
-      if (bytes) return bytes;
-    }
-    return null;
-  }
-
-  private async stepScreenshot(runId: string, stepId: string): Promise<Uint8Array | null> {
-    try {
-      const response = await this.fetchImpl(
-        `${AGENT_ORIGIN}/v1/runs/${encodeRunId(runId)}/steps/${stepId}/screenshot`,
-        {
-          method: "GET",
-          headers: { "X-API-Key": this.options.apiKey, Accept: "image/jpeg" },
-          signal: AbortSignal.timeout(15_000),
-        },
-      );
-      if (!response.ok) return null;
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      return isJpeg(bytes) ? bytes : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async cancelRun(runId: string): Promise<void> {
-    await this.request(
-      `${AGENT_ORIGIN}/v1/runs/${encodeRunId(runId)}/cancel`,
-      { method: "POST" },
-      15_000,
-    );
-  }
-
-  private async request(url: string, init: { method: string; body?: string }, timeoutMs: number): Promise<unknown> {
-    if (!this.options.apiKey) {
-      throw new TinyFishError("TINYFISH_API_KEY is not set", "MISSING_API_KEY", 401);
-    }
-    let response: Response;
-    try {
-      response = await this.fetchImpl(url, {
-        method: init.method,
-        body: init.body,
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          "X-API-Key": this.options.apiKey,
-          Accept: "application/json",
-          ...(init.body ? { "Content-Type": "application/json" } : {}),
-        },
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.name : "FETCH_FAILED";
-      throw new TinyFishError("TinyFish request failed", message === "TimeoutError" ? "TIMEOUT" : "FETCH_FAILED", 0);
-    }
-    const text = await response.text();
-    const body = text ? parseJson(text) : {};
-    if (!response.ok) {
-      const record = asRecord(body);
-      const error = record ? asRecord(record.error) : null;
-      throw new TinyFishError(
-        describeTinyFishError(error, response.statusText || "TinyFish request failed"),
-        (error && stringField(error, "code")) || "HTTP_ERROR",
-        response.status,
-        redactSecret(text, this.options.apiKey),
-        "",
-        undefined,
-        retryAfterSeconds(response.headers.get("retry-after")),
-      );
-    }
-    const record = asRecord(body);
-    const error = record ? asRecord(record.error) : null;
-    // A run snapshot may carry error.message beside status FAILED. That is the run, not a bad HTTP call.
-    const runStatus = record ? stringField(record, "status") : "";
-    if (error && stringField(error, "message") && !isRunStatus(runStatus)) {
-      throw new TinyFishError(
-        describeTinyFishError(error, "TinyFish request failed"),
-        stringField(error, "code") || "REQUEST_FAILED",
-        response.status,
-        redactSecret(text, this.options.apiKey),
-      );
-    }
-    return body;
-  }
-}
-
-function describeTinyFishError(error: Record<string, unknown> | null, fallback: string): string {
-  const message = (error && stringField(error, "message")) || fallback;
-  const details = formatErrorDetails(error?.details);
-  if (!details || message.includes(details)) return message;
-  return `${message} (${details})`;
-}
-
-function formatErrorDetails(value: unknown): string {
-  if (!Array.isArray(value)) return "";
-  const parts: string[] = [];
-  for (const item of value) {
-    if (typeof item === "string" && item) {
-      parts.push(item);
-      continue;
-    }
-    const record = asRecord(item);
-    if (!record) continue;
-    const path = errorPath(record.path);
-    const detail = stringField(record, "message");
-    if (path && detail) parts.push(`${path}: ${detail}`);
-    else if (detail) parts.push(detail);
-  }
-  return parts.join("; ");
-}
-
-function errorPath(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (!Array.isArray(value)) return "";
-  return value
-    .map((part) => (typeof part === "string" || typeof part === "number" ? String(part) : ""))
-    .filter(Boolean)
-    .join(".");
-}
-
-function retryAfterSeconds(header: string | null): number | null {
-  if (!header) return null;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds, 600);
-  const at = Date.parse(header);
-  return Number.isFinite(at) ? Math.min(600, Math.max(0, Math.ceil((at - Date.now()) / 1000))) : null;
-}
-
-function redactSecret(text: string, secret: string): string {
-  const safe = secret ? text.split(secret).join("[redacted]") : text;
-  return safe.slice(0, 4000);
-}
-
-export function explainTinyFish(error: unknown): string {
-  if (error instanceof TinyFishError) {
+export function explainWebError(error: unknown): string {
+  if (error instanceof WebError) {
     if (error.code === "MISSING_API_KEY" || error.status === 401) {
       return "I can't reach the page reader. Set EXA_API_KEY on the machine running the bot.";
     }
@@ -990,7 +430,7 @@ export function pageStatusCode(result: unknown): "SITE_BLOCKED" | "POSTING_CLOSE
 
 export function throwOnPageStatus(result: unknown, runId: string): void {
   const code = pageStatusCode(result);
-  if (code) throw new TinyFishError(PAGE_STATUS_MESSAGE[code], code, 200, "", runId);
+  if (code) throw new WebError(PAGE_STATUS_MESSAGE[code], code, 200, "", runId);
 }
 
 const PAGE_STATUS_MESSAGE: Record<NonNullable<ReturnType<typeof pageStatusCode>>, string> = {
@@ -1087,7 +527,7 @@ function firstFetchError(value: unknown): string {
   return "";
 }
 
-function retryableInspect(error: TinyFishError): boolean {
+function retryableInspect(error: WebError): boolean {
   if (error.code === "CANCELLED" || error.code === "MISSING_API_KEY" || error.code === "INVALID_INPUT") return false;
   if (error.code in PAGE_STATUS_MESSAGE) return false;
   if (error.code === "INVALID_RESPONSE" || error.code === "INSUFFICIENT_CREDITS") return false;
@@ -1116,7 +556,7 @@ function failedRunCode(snapshot: RunSnapshot): string {
 }
 
 /** A single poll request dying must not end the whole read. The run itself may still be going. */
-function isPollBlip(error: TinyFishError): boolean {
+function isPollBlip(error: WebError): boolean {
   return error.status === 0 && error.runId === "" && (error.code === "TIMEOUT" || error.code === "FETCH_FAILED");
 }
 
@@ -1129,7 +569,7 @@ function delay(ms: number): Promise<void> {
 function parseHits(body: unknown): SearchHit[] {
   const record = asRecord(body);
   if (!record || !Array.isArray(record.results)) {
-    throw new TinyFishError("Search response was missing results", "INVALID_RESPONSE", 200);
+    throw new WebError("Search response was missing results", "INVALID_RESPONSE", 200);
   }
   const hits: SearchHit[] = [];
   for (const item of record.results) {
@@ -1152,7 +592,7 @@ function parseHits(body: unknown): SearchHit[] {
 
 function encodeRunId(runId: string): string {
   if (!/^[A-Za-z0-9_-]+$/.test(runId)) {
-    throw new TinyFishError("Refusing to call TinyFish with an unexpected run id", "INVALID_INPUT", 400);
+    throw new WebError("Refusing to call WebTools with an unexpected run id", "INVALID_INPUT", 400);
   }
   return runId;
 }
@@ -1211,4 +651,33 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 function stringField(record: Record<string, unknown>, key: string): string {
   const value = record[key];
   return typeof value === "string" ? value : "";
+}
+
+/** No web provider is configured: every web read fails with the same clear error. */
+export class NoWebTools implements WebTools {
+  constructor(private readonly why = "EXA_API_KEY is not set") {}
+
+  private fail(): never {
+    throw new WebError(this.why, "MISSING_API_KEY", 0);
+  }
+
+  async search(): Promise<SearchHit[]> {
+    return this.fail();
+  }
+
+  async fetchPage(): Promise<string> {
+    return this.fail();
+  }
+
+  async scrapeListings(): Promise<string> {
+    return this.fail();
+  }
+
+  async inspectJob(): Promise<JobPage> {
+    return this.fail();
+  }
+
+  async inspectApplication(): Promise<ApplicationForm> {
+    return this.fail();
+  }
 }

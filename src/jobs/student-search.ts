@@ -9,7 +9,7 @@ import type { OpportunityQuery, OpportunityRanker, RankedHit } from "../opportun
 import { profileSecrets, scrubSecrets } from "../privacy.js";
 import type { RateLimiter } from "../rate-limit.js";
 import type { Store } from "../store.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import { silentLogger, type Logger, type Profile, type SavedSearch } from "../types.js";
 import { mergeSearchQuery, specificRolePhrase } from "./constraints.js";
 import { findRankedListings } from "./find.js";
@@ -44,7 +44,7 @@ export const SEARCH_BUDGET_MS = 45_000;
 export async function runStudentSearch(input: {
   store: Store;
   ranker: OpportunityRanker;
-  tinyfish: TinyFish | null;
+  web: WebTools | null;
   limiter: RateLimiter;
   config: AppConfig;
   userJid: string;
@@ -116,7 +116,7 @@ async function finish(
     findRankedListings({
       store,
       ranker: input.ranker,
-      tinyfish: input.tinyfish,
+      web: input.web,
       query: asked,
       student: signalsFromProfile(profile),
       now,
@@ -154,13 +154,13 @@ async function finish(
     noteSearch("zero", found.catalogEmpty ? "catalog_empty" : "no_match", 0);
     return options.length > 0 ? { kind: "miss", text, options } : { kind: "miss", text };
   }
-  const upgraded = await upgradeListedApplyUrls(input.tinyfish, found.ranked, {
+  const upgraded = await upgradeListedApplyUrls(input.web, found.ranked, {
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     ...(input.openOffsite ? { openOffsite: input.openOffsite } : {}),
   });
   if (upgraded.unresolvedLinkedIn) log.info("Employer apply URL unresolved; listing the LinkedIn posting.");
-  const fetchPage = input.tinyfish
-    ? (url: string) => input.tinyfish?.fetchPage(url) ?? Promise.resolve("")
+  const fetchPage = input.web
+    ? (url: string) => input.web?.fetchPage(url) ?? Promise.resolve("")
     : undefined;
   const linked = await linkedOpenings({
     hits: upgraded.hits,

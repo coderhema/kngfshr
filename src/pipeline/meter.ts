@@ -1,4 +1,4 @@
-/** TinyFish search allows 28 calls a minute. X-domain searches use this same budget. */
+/** Web search allows 28 calls a minute. X-domain searches use this same budget. */
 export const SEARCH_LIMIT_PER_MINUTE = 28;
 export const PIPELINE_BUDGET_MS = 25_000;
 export const BROWSER_SESSION_CAP = 5;

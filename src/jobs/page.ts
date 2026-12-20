@@ -2,9 +2,9 @@ import { assertNever } from "../assert-never.js";
 import { normalizeFields, type NeededField } from "./form.js";
 import { isAvatureJobDetail } from "./search.js";
 import { asRecord, stringField } from "../sources/json.js";
-import { readJobPage, type ApplicationForm, type JobPage } from "../tinyfish/client.js";
+import { readJobPage, type ApplicationForm, type JobPage } from "../web/tools.js";
 
-/** Plain HTTP budget for a job page or an ATS API. TinyFish is only the fallback. */
+/** Plain HTTP budget for a job page or an ATS API. WebTools is only the fallback. */
 export const PAGE_FETCH_TIMEOUT_MS = 10_000;
 
 export const PAGE_USER_AGENT =
@@ -33,7 +33,7 @@ interface AtsTarget {
 /**
  * Read a posting without a browser: the ATS's own API when the URL is one we know,
  * otherwise the HTML (JSON-LD JobPosting, then Open Graph / meta). Null means the
- * page is a JS shell or a block page, and the caller should use TinyFish.
+ * page is a JS shell or a block page, and the caller should use WebTools.
  */
 export async function readJobPageFast(url: string, fetchImpl?: typeof fetch): Promise<FastJobPage | null> {
   const fetchPage = fetchImpl ?? globalThis.fetch.bind(globalThis);
@@ -66,7 +66,7 @@ export function applicationFromFast(fast: FastJobPage): ApplicationForm {
   };
 }
 
-/** A partial TinyFish result is worth saving when it already has a real title. */
+/** A partial WebTools result is worth saving when it already has a real title. */
 export function pageFromPartial(result: unknown, pageUrl: string): JobPage | null {
   if (!result || typeof result !== "object") return null;
   const page = readJobPage(result, pageUrl);

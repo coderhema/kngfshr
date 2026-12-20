@@ -36,13 +36,10 @@ services:
         sync: false
       - key: MORNING_PICKS_MAX_QUERIES
         sync: false
-      - key: TINYFISH_API_KEY
         sync: false
-      - key: TINYFISH_AGENT
         sync: false
       - key: LLAMA_CLOUD_API_KEY
         sync: false
-      - key: STEEL_API_KEY
         sync: false
       - key: DEEPGRAM_API_KEY
         sync: false
@@ -92,5 +89,4 @@ services:
         value: qwen-3.8-27b
       - key: CEREBRAS_API_KEY
         sync: false
-      - key: TINYFISH_API_KEY
         sync: false

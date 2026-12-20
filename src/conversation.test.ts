@@ -40,7 +40,7 @@ function hit(title: string, url: string, snippet: string, siteName = ""): Search
 describe("conversation replays", () => {
   it("replays the Goldman Sachs transcript to one list from the company's own site", async () => {
     const chats: string[] = [];
-    const { bot, tinyfish } = setup({}, {
+    const { bot, web } = setup({}, {
       chat: {
         async reply(_userJid, text) {
           chats.push(text);
@@ -48,7 +48,7 @@ describe("conversation replays", () => {
         },
       },
     });
-    tinyfish.hits = [
+    web.hits = [
       hit("Data Analytics Intern - All Locations Dashboard", "https://ring.com/all-locations", "Internship. Data analytics. Apply now.", "Goldman Sachs"),
       hit("Data Analytics Intern Pilot", "https://pilotflyingj.com/locations", "Internship. Data analytics store locator.", "Goldman Sachs"),
       hit("Data Analytics Intern", "https://higher.gs.com/roles/data-analytics-intern", "Internship. Data analytics. Apply now.", "Goldman Sachs"),
@@ -68,16 +68,16 @@ describe("conversation replays", () => {
     for (const junk of ["ring.com", "pilotflyingj.com"]) expect(whole).not.toContain(junk);
     expect(whole.match(/Set your level and field/g) ?? []).toHaveLength(1);
     expect(chat.questionsAsked()).toBeLessThanOrEqual(1);
-    const query = tinyfish.searches.at(-1)?.query ?? "";
+    const query = web.searches.at(-1)?.query ?? "";
     expect(query).toMatch(/goldman sachs/i);
     expect(query).toMatch(/data analytics/i);
     expect(query).not.toMatch(/all locations|any role/i);
-    expect(tinyfish.searches.at(-1)?.countryCode).toBeUndefined();
+    expect(web.searches.at(-1)?.countryCode).toBeUndefined();
   });
 
   it("replays the Bloomberg frontend transcript: Lagos, then remote on yes, then a fresh search", async () => {
-    const { bot, store, tinyfish } = setup();
-    tinyfish.hits = [
+    const { bot, store, web } = setup();
+    web.hits = [
       hit("Frontend Developer Intern 2026", "https://bloomberg.avature.net/careers/JobDetail/Frontend-Intern/1", "Internship. Frontend developer. Remote. Apply now.", "Bloomberg"),
       hit("Frontend Developer Intern 2026", "https://www.linkedin.com/jobs/view/999", "Bloomberg. Internship. Frontend developer. Remote.", "LinkedIn"),
     ];
@@ -125,11 +125,11 @@ describe("slot memory across turns", () => {
   });
 
   it("asks at most one clarifying question, then searches what it knows", async () => {
-    const { bot, tinyfish } = setup();
+    const { bot, web } = setup();
     const chat = conversation(bot);
     await chat.say("any jobs?");
     expect(chat.transcript[0]).toContain(clarifyOpportunity("en"));
-    expect(tinyfish.searches).toEqual([]);
+    expect(web.searches).toEqual([]);
 
     await chat.say("anything");
     await chat.say("any opportunities?");
@@ -163,7 +163,7 @@ describe("slot memory across turns", () => {
   });
 
   it("feeds a quoted list reply into the same apply path with confirm before submit", async () => {
-    const { bot, store, tinyfish } = setup();
+    const { bot, store, web } = setup();
     await saveProfile(bot);
     const chat = conversation(bot);
     await chat.say("nurse jobs in Lagos");
@@ -173,10 +173,10 @@ describe("slot memory across turns", () => {
 
     await chat.say("apply to this", { replyTo: { id: "list-1", senderJid: "", text: "• *1. Ward nurse* — Kuda, Lagos" } });
     expect(chat.transcript[1]).toContain("good");
-    expect(tinyfish.started).toEqual([]);
+    expect(web.started).toEqual([]);
 
     await chat.say("confirm");
-    expect(tinyfish.started).toHaveLength(1);
+    expect(web.started).toHaveLength(1);
   });
 
   it("counts the 2 a day in the student's own time zone", async () => {

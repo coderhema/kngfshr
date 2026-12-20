@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resolveHeldChoice } from "./bot.js";
 import type { NeededField } from "./jobs/form.js";
 import { countryName, dialFromPhone, matchOptions, profileOption } from "./jobs/option-match.js";
-import { pickListed } from "./steel/fill.js";
+import { pickListed } from "./browser/fill.js";
 import { BOT, USER, message, saveProfile, setup } from "./testing/bot-harness.js";
 
 /** The Greenhouse phone-country list from the bug screenshot, alphabetical, with Other last. */
@@ -162,8 +162,8 @@ describe("a long list before the fill", () => {
   async function intake(fields: NeededField[]) {
     const harness = setup();
     await saveProfile(harness.bot);
-    harness.tinyfish.form = {
-      ...harness.tinyfish.form,
+    harness.web.form = {
+      ...harness.web.form,
       title: "Data Analyst",
       company: "Acme",
       applyUrl: "https://jobs.ashbyhq.com/acme/1",

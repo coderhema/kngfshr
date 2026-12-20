@@ -6,7 +6,7 @@ import { RuleRanker } from "../rank/rule-ranker.js";
 import { RateLimiter } from "../rate-limit.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
-import { TinyFishError } from "../tinyfish/client.js";
+import { WebError } from "../web/tools.js";
 import type { Profile } from "../types.js";
 import { runStudentTool, type StudentToolContext } from "./tools.js";
 
@@ -111,7 +111,7 @@ describe("student chat tools", () => {
     store.saveProfile(profile());
     const started: string[] = [];
     const ctx = toolCtx(store, {
-      tinyfish: {
+      web: {
         async search() {
           return [];
         },
@@ -135,13 +135,6 @@ describe("student chat tools", () => {
             pageUrl: url,
           };
         },
-        async startApplication(input) {
-          started.push(input.url);
-          return { runId: "run-1" };
-        },
-        async getRun() {
-          return { runId: "run-1", status: "RUNNING" };
-        },
         async inspectApplication(url: string) {
           return {
             title: "Data intern",
@@ -159,7 +152,19 @@ describe("student chat tools", () => {
             fields: [],
           };
         },
-        async cancelRun() {},
+      },
+      browser: {
+        async startApplication(input) {
+          started.push(input.startUrl);
+          return { taskId: "browser-1" };
+        },
+        async applicationRun() {
+          return { runId: "browser-1", status: "COMPLETED", result: { submitted: false, ready: true, confirmation: "", notes: "", screenshot: "", step: "confirm", fields: [] } };
+        },
+        async cancelApplication() {},
+        holdsBeforeSubmit() {
+          return true;
+        },
       },
     });
     await runStudentTool(
@@ -185,102 +190,6 @@ describe("student chat tools", () => {
     store.close();
   });
 
-  it("fills the same confirmed application with Steel when TinyFish cannot start", async () => {
-    const store = Store.open(":memory:");
-    store.upsertCatalog([
-      toCatalogListing(
-        posting({
-          sourceId: "workable:city",
-          externalId: "nurse-2",
-          title: "Ward nurse",
-          organisation: "City Hospital",
-          url: "https://apply.workable.com/j/nurse",
-          locationText: "Lagos, Nigeria",
-          description: "Entry-level ward nurse. Bachelor degree.",
-          department: "Health",
-          educationText: "BSc",
-        }),
-        NOW,
-      ),
-    ]);
-    store.saveProfile(profile());
-    const tasks: string[] = [];
-    const ctx = toolCtx(store, {
-      allowSubmit: true,
-      tinyfish: {
-        async search() {
-          return [];
-        },
-        async fetchPage() {
-          return "";
-        },
-        async scrapeListings() {
-          return "";
-        },
-        async inspectJob(url: string) {
-          return {
-            title: "Ward nurse",
-            company: "City Hospital",
-            location: "Lagos",
-            remote: "hybrid",
-            deadline: "",
-            requirements: "",
-            eligibility: "OND to BSc",
-            salary: "",
-            applyUrl: url,
-            pageUrl: url,
-          };
-        },
-        async startApplication() {
-          throw new TinyFishError("timed out", "TIMEOUT", 0);
-        },
-        async getRun() {
-          return { runId: "run-1", status: "RUNNING" };
-        },
-        async inspectApplication(url: string) {
-          return {
-            title: "Ward nurse",
-            company: "City Hospital",
-            location: "Lagos",
-            remote: "hybrid",
-            deadline: "",
-            requirements: "",
-            eligibility: "OND to BSc",
-            salary: "",
-            applyUrl: url,
-            pageUrl: url,
-            blocker: "none" as const,
-            blockerNote: "",
-            fields: [],
-          };
-        },
-        async cancelRun() {},
-      },
-      browser: {
-        async startApplication(input) {
-          tasks.push(input.task);
-          return { taskId: "browser-9" };
-        },
-        async applicationRun() {
-          return null;
-        },
-        async cancelApplication() {},
-      },
-    });
-    await runStudentTool(
-      "search_jobs",
-      JSON.stringify({ role: "nurse", location: "Lagos", type: "job", country: "", level: "", remote: false }),
-      ctx,
-    );
-    await runStudentTool("start_application", JSON.stringify({ rank: 1 }), ctx);
-    const sent = await runStudentTool("confirm_application", "{}", ctx);
-    expect(sent).toContain('"filling":true');
-    expect(ctx.privateNotes.some((note) => note.includes("already confirmed"))).toBe(true);
-    expect(tasks[0]).toContain("ada@university.edu");
-    expect(tasks[0]).toContain("https://secret.example/ada.pdf");
-    expect(store.latestByStatus(USER, "running")?.runId).toBe("st:browser-9");
-    store.close();
-  });
 
   it("keeps profile, status, and deletion out of a group and behind an explicit erase", async () => {
     const store = Store.open(":memory:");
@@ -399,7 +308,7 @@ describe("student chat tools", () => {
   it("saves a checked job link and reports a timeout without opening a menu", async () => {
     const store = Store.open(":memory:");
     const ctx = toolCtx(store, {
-      tinyfish: {
+      web: {
         async search() {
           return [];
         },
@@ -423,12 +332,6 @@ describe("student chat tools", () => {
             pageUrl: url,
           };
         },
-        async startApplication() {
-          return { runId: "run-1" };
-        },
-        async getRun() {
-          return { runId: "run-1", status: "RUNNING" };
-        },
         async inspectApplication(url: string) {
           return {
             title: "Data intern",
@@ -446,7 +349,6 @@ describe("student chat tools", () => {
             fields: [],
           };
         },
-        async cancelRun() {},
       },
     });
     const raw = await runStudentTool("check_job_link", JSON.stringify({ url: "https://jobs.example/data-intern" }), ctx);
@@ -457,7 +359,7 @@ describe("student chat tools", () => {
     expect(raw).not.toContain("1. Confirm");
 
     const slow = toolCtx(store, {
-      tinyfish: {
+      web: {
         async search() {
           return [];
         },
@@ -468,13 +370,7 @@ describe("student chat tools", () => {
           return "";
         },
         async inspectJob() {
-          throw new TinyFishError("The job page took too long to open", "TIMEOUT", 0);
-        },
-        async startApplication() {
-          return { runId: "run-1" };
-        },
-        async getRun() {
-          return { runId: "run-1", status: "RUNNING" };
+          throw new WebError("The job page took too long to open", "TIMEOUT", 0);
         },
         async inspectApplication(url: string) {
           return {
@@ -493,7 +389,6 @@ describe("student chat tools", () => {
             fields: [],
           };
         },
-        async cancelRun() {},
       },
     });
     const timedOut = await runStudentTool("check_job_link", JSON.stringify({ url: "https://jobs.example/slow" }), slow);

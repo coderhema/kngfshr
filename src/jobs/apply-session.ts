@@ -6,18 +6,13 @@ import { cvDelivery, type CvVault } from "../cv/files.js";
 import type { Store } from "../store.js";
 import { quotaZoneFor, zonePlace } from "../time/zone.js";
 import type { Profile } from "../types.js";
-import type { TinyFish } from "../tinyfish/client.js";
-import { TinyFishError } from "../tinyfish/client.js";
 import { applicationGoal, skipsSignIn } from "./apply.js";
 import { atsOf, recordEvent, scrub } from "../report/events.js";
 import {
   busyApplyMessage,
-  chooseProvider,
-  fallbackProvider,
   etaMinutes,
   queueNotice,
   quotaMessage,
-  startOfUtcDay,
   startOfZonedDay,
   fillingText,
   submittingText,
@@ -53,7 +48,6 @@ export async function beginQueuedApplication(input: {
   /** Fill without submitting and wait for the student's ok on a screenshot. */
   fillFirst?: FillFirst;
   vault?: CvVault | null;
-  tinyfish: TinyFish | null;
   browser: BrowserApplyClient | null;
 }): Promise<ApplyStart> {
   const active = input.store.activeApply(input.application.userJid, input.now);
@@ -101,11 +95,10 @@ export async function pumpApplyQueue(input: {
   now: number;
   settings: ApplySessionSettings;
   vault?: CvVault | null;
-  tinyfish: TinyFish | null;
   browser: BrowserApplyClient | null;
 }): Promise<Array<Extract<ApplyStart, { kind: "started" }>>> {
   const started: Array<Extract<ApplyStart, { kind: "started" }>> = [];
-  const available = availableProviders(input.tinyfish, input.browser);
+  const available = availableProviders(input.browser);
   while (input.store.runningApplyCount() < input.settings.concurrency) {
     const next = input.store.nextWaitingApply();
     if (!next) break;
@@ -124,7 +117,7 @@ export async function pumpApplyQueue(input: {
       providers:
         ticket && ticket.fillFirst !== "off"
           ? holdingProviders(available, input.browser)
-          : orderedProviders(input.store, input.now, available, input.browser, {
+          : orderedProviders(available, input.browser, {
               url: application.url,
               localCv,
             }),
@@ -135,7 +128,6 @@ export async function pumpApplyQueue(input: {
       publicBase: input.settings.publicBase,
       proxyCountry: input.settings.proxyCountry,
       vault: input.vault ?? null,
-      tinyfish: input.tinyfish,
       browser: input.browser,
       store: input.store,
       now: input.now,
@@ -151,7 +143,7 @@ export async function pumpApplyQueue(input: {
         applicationId: application.id,
         userJid: application.userJid,
         title: application.title,
-        provider: available[0] ?? "tinyfish",
+        provider: available[0] ?? "browser",
         held: false,
         failed: true,
         text: startFailedText(application.title, application.url),
@@ -174,58 +166,9 @@ export async function pumpApplyQueue(input: {
   return started;
 }
 
-export async function switchApplyProvider(input: {
-  store: Store;
-  now: number;
-  settings: ApplySessionSettings;
-  application: { id: string; userJid: string; title: string; url: string };
-  vault?: CvVault | null;
-  tinyfish: TinyFish | null;
-  browser: BrowserApplyClient | null;
-}): Promise<{ runId: string; provider: ApplyProviderName } | null> {
-  const ticket = input.store.applyTicket(input.application.id);
-  if (!ticket || ticket.fallbackUsed) return null;
-  // The TinyFish agent submits by itself, so it is never the backup for a fill-first run.
-  if (ticket.fillFirst !== "off") return null;
-  const current: ApplyProviderName = ticket.provider === "browser" || isBrowserRun(input.store.getApplication(input.application.id)?.runId) ? "browser" : "tinyfish";
-  const next = fallbackProvider(current, availableProviders(input.tinyfish, input.browser));
-  if (!next) return null;
-  const profile = input.store.getProfile(input.application.userJid);
-  if (!profile) return null;
-  const storedRun = input.store.getApplication(input.application.id)?.runId;
-    if (current === "tinyfish" && storedRun && !isBrowserRun(storedRun)) {
-      try {
-        await input.tinyfish?.cancelRun(storedRun);
-      } catch {
-        // The backup filler still starts.
-      }
-    } else if (current === "browser" && storedRun && isBrowserRun(storedRun)) {
-      try {
-        await input.browser?.cancelApplication(browserRunId(storedRun));
-      } catch {
-        // The backup filler still starts.
-      }
-    }
-  const queued = input.store.applyTicket(input.application.id);
-  const switched = await startFill({
-    providers: [next],
-    application: input.application,
-    profile,
-    extras: queued?.extras ?? {},
-    uploadField: queued?.uploadField ?? false,
-    publicBase: input.settings.publicBase,
-    proxyCountry: input.settings.proxyCountry,
-    vault: input.vault ?? null,
-    tinyfish: input.tinyfish,
-    browser: input.browser,
-    store: input.store,
-    now: input.now,
-  });
-  if (!switched.started) return null;
-  const run = switched;
-  input.store.markApplyStarted(input.application.id, run.provider, input.now, true);
-  input.store.markApplication(input.application.id, "running", "Filling the form another way.", input.now, run.runId);
-  return { runId: run.runId, provider: run.provider };
+/** There is only one apply provider now, so there is never another one to switch to. */
+export async function switchApplyProvider(_input: { store: Store; now: number; application: { id: string } }): Promise<null> {
+  return null;
 }
 
 async function startFill(input: {
@@ -237,7 +180,6 @@ async function startFill(input: {
   publicBase: string;
   proxyCountry: ProxyCountry | null;
   vault: CvVault | null;
-  tinyfish: TinyFish | null;
   browser: BrowserApplyClient | null;
   store: Store;
   now: number;
@@ -254,7 +196,7 @@ async function startFill(input: {
       return { started: true, ...run, fallbackUsed, held: provider === "browser" && input.browser?.holdsBeforeSubmit?.() === true };
     }
     reasons.push(`${provider}: ${run.reason}`);
-    if (provider === "tinyfish" ? input.tinyfish : input.browser) {
+    if (input.browser) {
       input.store.recordApplyOutcome(provider, false, input.now);
     }
     fallbackUsed = true;
@@ -272,7 +214,6 @@ async function runProvider(
     publicBase: string;
     proxyCountry: ProxyCountry | null;
     vault: CvVault | null;
-    tinyfish: TinyFish | null;
     browser: BrowserApplyClient | null;
   },
 ): Promise<{ runId: string; provider: ApplyProviderName } | { reason: string }> {
@@ -280,27 +221,6 @@ async function runProvider(
   const task = applicationGoal(input.profile, input.application, delivery, input.extras, {
     uploadField: input.uploadField,
   });
-  if (provider === "tinyfish") {
-    if (!input.tinyfish) return { reason: "TinyFish is not configured" };
-    try {
-      const started = await input.tinyfish.startApplication({
-        url: input.application.url,
-        goal: task,
-        proxyCountry: input.proxyCountry,
-      });
-      return { runId: started.runId, provider };
-    } catch (error) {
-      if (error instanceof TinyFishError && error.runId) {
-        try {
-          await input.tinyfish.cancelRun(error.runId);
-        } catch {
-          // A timed-out start should not keep running beside the backup.
-        }
-      }
-      const detail = error instanceof Error ? `${error.name}: ${error.message}` : "start failed";
-      return { reason: scrub(detail, 120) };
-    }
-  }
   if (provider === "browser") {
     if (!input.browser) return { reason: "no browser filler is configured" };
     const stored = input.profile.cvToken && input.vault ? input.vault.bytesFor(input.profile.cvToken) : null;
@@ -320,23 +240,11 @@ async function runProvider(
 }
 
 function orderedProviders(
-  store: Store,
-  now: number,
   available: readonly ApplyProviderName[],
-  browser: BrowserApplyClient | null,
-  options: { url: string; localCv: boolean } = { url: "", localCv: false },
+  _browser: BrowserApplyClient | null,
+  _options: { url: string; localCv: boolean } = { url: "", localCv: false },
 ): ApplyProviderName[] {
-  const browserFirst =
-    available.includes("browser") &&
-    (browser?.holdsBeforeSubmit?.() === true || options.localCv || skipsSignIn(options.url));
-  if (browserFirst) {
-    const rest = available.filter((name) => name !== "browser");
-    return ["browser", ...rest];
-  }
-  const primary = chooseProvider(store.applyScores(startOfUtcDay(now) - 30 * 86_400_000), available);
-  if (!primary) return [];
-  const next = fallbackProvider(primary, available);
-  return next ? [primary, next] : [primary];
+  return available.includes("browser") ? ["browser"] : [];
 }
 
 /** Fillers that stop before submit, for fill-first runs. */
@@ -345,15 +253,12 @@ function holdingProviders(available: readonly ApplyProviderName[], browser: Brow
 }
 
 /** True when this deployment can fill a form and hold it for a screenshot check. */
-export function canFillFirst(tinyfish: TinyFish | null, browser: BrowserApplyClient | null): boolean {
-  return holdingProviders(availableProviders(tinyfish, browser), browser).length > 0;
+export function canFillFirst(browser: BrowserApplyClient | null): boolean {
+  return holdingProviders(availableProviders(browser), browser).length > 0;
 }
 
-function availableProviders(tinyfish: TinyFish | null, browser: BrowserApplyClient | null): ApplyProviderName[] {
-  const names: ApplyProviderName[] = [];
-  if (tinyfish) names.push("tinyfish");
-  if (browser && (browser.fillsApplications?.() ?? true)) names.push("browser");
-  return names;
+function availableProviders(browser: BrowserApplyClient | null): ApplyProviderName[] {
+  return browser && (browser.fillsApplications?.() ?? true) ? ["browser"] : [];
 }
 
 /** What the student reads when no filler opened: the direct link, so they are never stuck. */

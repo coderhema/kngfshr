@@ -2,7 +2,7 @@
   "name": "kngfshr",
   "version": "0.1.0",
   "private": true,
-  "description": "WhatsApp bot that helps students find jobs and apply with TinyFish.",
+  "description": "WhatsApp bot that helps students find jobs and apply for them.",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -30,8 +30,8 @@
     "pino": "^10.4.0",
     "playwright-core": "^1.64.1",
     "qrcode": "^1.5.4",
-    "steel-sdk": "^0.18.0",
     "tesseract.js": "^5.1.1",
+    "tinybrowser": "^0.0.25",
     "unpdf": "^1.8.1",
     "zod": "^3.25.76"
   },

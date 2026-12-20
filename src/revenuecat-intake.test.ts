@@ -42,7 +42,7 @@ const neverJev = (calls: string[]) =>
 async function revenueCatIntake(jevCalls: string[]) {
   const harness = setup({}, { jev: neverJev(jevCalls) });
   await saveProfile(harness.bot);
-  harness.tinyfish.readPosting = async () => ({
+  harness.web.readPosting = async () => ({
     url: "https://jobs.ashbyhq.com/revenuecat/1",
     finalUrl: "https://jobs.ashbyhq.com/revenuecat/1",
     title: "Data Analyst",
@@ -52,8 +52,8 @@ async function revenueCatIntake(jevCalls: string[]) {
     links: [],
     iframeLinks: [],
   });
-  harness.tinyfish.form = {
-    ...harness.tinyfish.form,
+  harness.web.form = {
+    ...harness.web.form,
     title: "Data Analyst",
     company: "RevenueCat",
     applyUrl: "https://jobs.ashbyhq.com/revenuecat/1",

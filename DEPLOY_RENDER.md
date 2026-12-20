@@ -23,7 +23,7 @@ WhatsApp allows one linked session. The blueprint sets `numInstances: 1` and att
 | SQLite | `/var/data/kngfshr.sqlite` |
 | CV files | `/var/data/cvs` |
 
-`CV_PUBLIC_BASE` is left empty. On Render the process uses `RENDER_EXTERNAL_URL` (the `https://….onrender.com` origin) so TinyFish can fetch a CV. Set `CV_PUBLIC_BASE` yourself only when you put a different public origin in front.
+`CV_PUBLIC_BASE` is left empty. On Render the process uses `RENDER_EXTERNAL_URL` (the `https://….onrender.com` origin) so the browser can fetch a CV. Set `CV_PUBLIC_BASE` yourself only when you put a different public origin in front.
 
 On `SIGTERM` (a deploy or a manual stop) the process stops reconnecting, closes the WhatsApp socket, then closes SQLite and the HTTP server. Render does not allow `maxShutdownDelaySeconds` on a service that has a disk, so the process should exit as soon as that close finishes.
 
@@ -59,7 +59,6 @@ In Render: New → Web Service → Existing Image, then enter that image URL. At
 
 1. In Render: New → Blueprint. Select the repo and the `main` branch.
 2. Render reads `render.yaml` and asks for every `sync: false` value. Enter them there. They are not stored in the repo, and later blueprint syncs will not overwrite them.
-   - `TINYFISH_API_KEY`
    - `CEREBRAS_API_KEY` (leave blank if chat should stay off)
    - `JEV_API_KEY` (the `apikey_...` value, no `Bearer ` prefix)
    - `OPENROUTER_API_KEY` (optional fallback)

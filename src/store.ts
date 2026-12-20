@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS applications (
   user_jid TEXT NOT NULL,
   listing_id TEXT NOT NULL,
   status TEXT NOT NULL,
-  tinyfish_run_id TEXT,
+  run_id TEXT,
   summary TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -475,7 +475,7 @@ CREATE TABLE IF NOT EXISTS morning_usage (
 
 const APPLICATION_SELECT = `
 SELECT
-  a.id, a.user_jid, a.listing_id, a.status, a.tinyfish_run_id, a.summary,
+  a.id, a.user_jid, a.listing_id, a.status, a.run_id, a.summary,
   a.created_at, a.updated_at, a.attempts, a.source_message_id, a.source_chat_jid, a.proof_path,
   l.title, l.url, l.site_name, l.rank
 FROM applications a
@@ -1155,21 +1155,6 @@ export class Store {
     this.db.prepare("INSERT INTO apply_outcomes (provider, success, created_at) VALUES (?, ?, ?)").run(provider, success ? 1 : 0, now);
   }
 
-  applyScores(since: number): { tinyfish: { success: number; failure: number }; browser: { success: number; failure: number } } {
-    const scores = {
-      tinyfish: { success: 0, failure: 0 },
-      browser: { success: 0, failure: 0 },
-    };
-    const rows = this.db.prepare("SELECT provider, success, COUNT(*) AS total FROM apply_outcomes WHERE created_at >= ? GROUP BY provider, success").all(since);
-    for (const row of rows) {
-      const provider = text(row, "provider");
-      if (provider !== "tinyfish" && provider !== "browser") continue;
-      const bucket = integer(row, "success") === 1 ? "success" : "failure";
-      scores[provider][bucket] = integer(row, "total");
-    }
-    return scores;
-  }
-
   touchChat(jid: string, kind: "dm" | "group", now: number): void {
     this.db
       .prepare(
@@ -1692,7 +1677,7 @@ export class Store {
       }
       this.db
         .prepare(
-          `INSERT INTO applications (id, user_jid, listing_id, status, tinyfish_run_id, summary, created_at, updated_at, attempts)
+          `INSERT INTO applications (id, user_jid, listing_id, status, run_id, summary, created_at, updated_at, attempts)
            VALUES (?, ?, ?, 'awaiting_confirm', NULL, NULL, ?, ?, 0)`,
         )
         .run(id, input.userJid, input.listingId, input.now, input.now);
@@ -1777,7 +1762,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE applications
-         SET status = ?, summary = ?, updated_at = ?, tinyfish_run_id = COALESCE(?, tinyfish_run_id)
+         SET status = ?, summary = ?, updated_at = ?, run_id = COALESCE(?, run_id)
          WHERE id = ?`,
       )
       .run(status, summary, now, runId ?? null, id);
@@ -2191,7 +2176,7 @@ function toApplication(row: Record<string, SQLOutputValue>): ApplicationRecord {
     userJid: text(row, "user_jid"),
     listingId: text(row, "listing_id"),
     status: asStatus(text(row, "status")),
-    runId: text(row, "tinyfish_run_id") || null,
+    runId: text(row, "run_id") || null,
     summary: text(row, "summary") || null,
     createdAt: integer(row, "created_at"),
     updatedAt: integer(row, "updated_at"),
@@ -2456,6 +2441,10 @@ function migrateApplications(db: DatabaseSync): void {
   addColumn(db, "applications", "source_message_id", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "applications", "source_chat_jid", "TEXT NOT NULL DEFAULT ''");
   addColumn(db, "applications", "proof_path", "TEXT NOT NULL DEFAULT ''");
+  const columns = db.prepare("PRAGMA table_info(applications)").all() as Array<Record<string, SQLOutputValue>>;
+  if (columns.some((column) => text(column, "name") === "tinyfish_run_id")) {
+    db.exec("ALTER TABLE applications RENAME COLUMN tinyfish_run_id TO run_id");
+  }
 }
 
 const PROFILE_RECORD_MARK = "profile_record_v1";

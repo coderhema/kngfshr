@@ -3,16 +3,13 @@
  *
  *   npm run eval:apply -- https://example.com/jobs/1
  *
- * TINYFISH_API_KEY fills the form in a TinyFish browser and is cancelled before submit.
- * STEEL_API_KEY is used only when that fill stops on a login wall, and the session is closed.
- * The keys are never printed. Exits 2 when TINYFISH_API_KEY is missing.
+ * tinybrowser fills the form and is cancelled before submit. Exits 2 when the URL is missing.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 
 import { loadEnvFile } from "../src/config.js";
-import { SteelClient } from "../src/steel/client.js";
-import { screeningAnswer } from "../src/steel/screening.js";
-import { TinyFishBrowser } from "../src/tinyfish/browser.js";
+import { screeningAnswer } from "../src/browser/screening.js";
+import { TinyBrowserFiller } from "../src/tinybrowser/filler.js";
 import { silentLogger } from "../src/types.js";
 
 const OUT = "eval-artifacts";
@@ -36,8 +33,6 @@ const PDF = Buffer.from(
 
 loadEnvFile(".env");
 const url = process.argv.slice(2).find((arg) => arg.startsWith("http"))?.trim() ?? "";
-const apiKey = process.env.TINYFISH_API_KEY?.trim() ?? "";
-const steelKey = process.env.STEEL_API_KEY?.trim() ?? "";
 mkdirSync(OUT, { recursive: true });
 
 if (!url) {
@@ -46,20 +41,14 @@ if (!url) {
   process.exit(2);
 }
 
-if (!apiKey) {
-  process.stdout.write(table([[clip(url), "", "false", "", "", "", "TINYFISH_API_KEY is not set"]]));
-  process.stdout.write("\n");
-  process.exit(2);
-}
-
-const browser = new TinyFishBrowser({ apiKey, log: silentLogger, timeoutMs: 120_000 });
+const browser = new TinyBrowserFiller({ log: silentLogger });
 const started = await browser.startApplication({
   task: TASK,
   startUrl: url,
   cv: { bytes: PDF, fileName: "Ada-Tester.pdf", mime: "application/pdf" },
 });
 if (!started) {
-  process.stdout.write(table([[clip(url), "open_page", "false", "", "", "", "TinyFish browser did not start"]]));
+  process.stdout.write(table([[clip(url), "open_page", "false", "", "", "", "tinybrowser did not start"]]));
   process.stdout.write("\n");
   process.exit(1);
 }
@@ -90,12 +79,8 @@ if (image) {
 }
 await browser.cancelApplication(started.taskId);
 
-let note = fields.notes || snapshot?.errorMessage || "stopped before submit";
+const note = fields.notes || snapshot?.errorMessage || "stopped before submit";
 const wall = fields.blocker;
-if (wall === "login" || wall === "account") {
-  if (!steelKey) note = "STEEL_API_KEY is not set";
-  else note = await steelLive(steelKey, url);
-}
 
 const submitted = fields.submitted ? "true" : "false";
 process.stdout.write(
@@ -103,15 +88,6 @@ process.stdout.write(
 );
 process.stdout.write("\n");
 if (fields.submitted) process.exit(1);
-
-async function steelLive(key: string, startUrl: string): Promise<string> {
-  const steel = new SteelClient({ apiKey: key, log: silentLogger, timeoutMs: 60_000 });
-  const session = await steel.openSignIn({ startUrl }).catch(() => null);
-  if (!session) return "Steel did not open a session";
-  const live = session.liveUrl;
-  await steel.closeSignIn(session.sessionId).catch(() => undefined);
-  return live ? `steel ${live}` : "Steel did not return a live URL";
-}
 
 function resultFields(result: unknown): { step: string; submitted: boolean; ready: boolean; blocker: string; notes: string } {
   const record = result && typeof result === "object" ? (result as Record<string, unknown>) : {};

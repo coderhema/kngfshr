@@ -17,14 +17,8 @@ export type ProxyCountry = (typeof PROXY_COUNTRIES)[number];
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 export interface AppConfig {
-  tinyFishApiKey: string;
-  /** Exa API key: search, page reads, and extraction. Empty keeps the old TinyFish reader. */
+  /** Exa API key: search, page reads, and extraction. */
   exaApiKey: string;
-  /**
-   * TINYFISH_AGENT=on lets TinyFish spend credits on agent runs and fill browsers when Exa is on.
-   * Off by default: Exa reads pages and Steel fills forms.
-   */
-  tinyFishAgent: boolean;
   authDir: string;
   databasePath: string;
   authMode: "qr" | "pairing";
@@ -84,8 +78,6 @@ export interface AppConfig {
   chat: ChatSettings;
   /** Empty leaves LlamaParse off. Local PDF, DOCX, and OCR readers still run. */
   llamaApiKey: string;
-  /** Empty leaves Steel off, and a login wall gets the guided handoff. */
-  steelApiKey: string;
   /** Google OAuth for the student's own Gmail. Empty offers copy and mailto. */
   googleOauthClientId: string;
   googleOauthClientSecret: string;
@@ -106,7 +98,7 @@ export interface AppConfig {
   announceOnDeploy: boolean;
   changelogPath: string;
   dataDir: string;
-  /** Empty skips the official X API. Hiring posts still come from TinyFish Search. */
+  /** Empty skips the official X API. Hiring posts still come from web search. */
   xBearerToken: string;
   /** Context.dev people search, used only when a student asks who to reach out to. Blank turns it off. */
   contextDevApiKey: string;
@@ -198,9 +190,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
   const dataDir = dataDirEnv(env);
   const renderPort = envValue(env, "PORT");
   return {
-    tinyFishApiKey: envValue(env, "TINYFISH_API_KEY"),
     exaApiKey: envValue(env, "EXA_API_KEY"),
-    tinyFishAgent: envValue(env, "TINYFISH_AGENT").toLowerCase() === "on",
     authDir: storedPath(env, "AUTH_DIR", dataDir, "auth", "./data/auth"),
     databasePath: storedPath(env, "DATABASE_PATH", dataDir, "kngfshr.sqlite", "./data/kngfshr.sqlite"),
     authMode,
@@ -248,7 +238,6 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     decision: decisionSettings(env),
     chat: chatSettings(env),
     llamaApiKey: envValue(env, "LLAMA_CLOUD_API_KEY"),
-    steelApiKey: envValue(env, "STEEL_API_KEY"),
     googleOauthClientId: envValue(env, "GOOGLE_OAUTH_CLIENT_ID"),
     googleOauthClientSecret: envValue(env, "GOOGLE_OAUTH_CLIENT_SECRET"),
     googleOauthRedirect: envValue(env, "GOOGLE_OAUTH_REDIRECT"),
@@ -321,9 +310,7 @@ export function chatStartupLine(config: AppConfig): string {
 export function configForTests(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
     ...readConfig({}),
-    tinyFishApiKey: "test-key",
     exaApiKey: "",
-    tinyFishAgent: false,
     commandsPerWindow: 30,
     searchesPerWindow: 10,
     appliesPerWindow: 10,

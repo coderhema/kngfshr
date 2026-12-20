@@ -326,45 +326,45 @@
     "audienceHint": "emea-board"
   },
   {
-    "id": "tinyfish:discovery",
+    "id": "discovery",
     "adapter": "discovery",
     "organisation": "Discovery",
     "query": "student internships graduate programmes fellowships entry level visa sponsorship"
   },
   {
-    "id": "tinyfish:discovery-us",
+    "id": "discovery-us",
     "adapter": "discovery",
     "organisation": "Discovery United States",
     "query": "student internships graduate programmes United States New York entry level",
     "country": "US"
   },
   {
-    "id": "tinyfish:discovery-apac",
+    "id": "discovery-apac",
     "adapter": "discovery",
     "organisation": "Discovery Asia Pacific",
     "query": "student internships graduate programmes Singapore Sydney Tokyo Bengaluru entry level"
   },
   {
-    "id": "tinyfish:discovery-latam",
+    "id": "discovery-latam",
     "adapter": "discovery",
     "organisation": "Discovery Latin America",
     "query": "student internships graduate programmes Sao Paulo Mexico City entry level"
   },
   {
-    "id": "tinyfish:discovery-ng",
+    "id": "discovery-ng",
     "adapter": "discovery",
     "organisation": "Discovery Nigeria",
     "query": "entry level jobs internships graduate programmes Nigeria Lagos Abuja student OND HND BSc",
     "country": "NG"
   },
   {
-    "id": "tinyfish:discovery-eu",
+    "id": "discovery-eu",
     "adapter": "discovery",
     "organisation": "Discovery Europe",
     "query": "student internships graduate schemes UK Europe visa sponsorship entry level"
   },
   {
-    "id": "tinyfish:discovery-remote",
+    "id": "discovery-remote",
     "adapter": "discovery",
     "organisation": "Discovery Remote",
     "query": "remote internships graduate jobs open to international applicants entry level"

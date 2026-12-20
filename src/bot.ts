@@ -29,7 +29,6 @@ import {
 } from "./cv/extract.js";
 import { buildProfileFromCv } from "./cv/profile.js";
 import type { BrowserApplyClient } from "./jobs/apply-browsers.js";
-import { steelSignInBlocked } from "./steel/client.js";
 import type { AppConfig } from "./config.js";
 import { GroupQueue } from "./group-queue.js";
 import { isBotMentioned, isBroadcastJid, jidUser, phoneDigits, redactJid, sameUser, SenderKeys } from "./jid.js";
@@ -198,7 +197,7 @@ import { PresenceController } from "./presence.js";
 import { profileSecrets, textIfSafe } from "./privacy.js";
 import { DuplicateFilter, RateLimiter } from "./rate-limit.js";
 import type { ApplyIntake, Store } from "./store.js";
-import { TinyFishError, explainTinyFish, type ApplicationForm, type TinyFish } from "./tinyfish/client.js";
+import { WebError, explainWebError, type ApplicationForm, type WebTools } from "./web/tools.js";
 import type { ApplicationRecord, Clock, InboundMessage, Listing, Logger, Profile, ProfileDraft, Reply, ReplyBind, ReplyPrompt, RunSnapshot } from "./types.js";
 import { toWhatsAppMarkdown } from "./whatsapp/format.js";
 import { ChoiceBook, flattenChoices, isUnsupportedNotice, withNumbers, type RenderBook } from "./whatsapp/interactive.js";
@@ -216,7 +215,7 @@ const MORNING_SENDS_PER_RUN = 40;
 
 export interface BotDeps {
   store: Store;
-  tinyfish: TinyFish;
+  web: WebTools;
   ranker: OpportunityRanker;
   limiter: RateLimiter;
   clock: Clock;
@@ -224,7 +223,7 @@ export interface BotDeps {
   log: Logger;
   acceptInvite: (code: string) => Promise<void>;
   downloadDocument: (messageId: string) => Promise<Uint8Array>;
-  /** TinyFish browser sessions fill and read pages. Steel only opens the live sign-in page. */
+  /** Browser sessions fill and read pages. */
   browser?: BrowserApplyClient | null;
   /** Deepgram. Absent when DEEPGRAM_API_KEY is empty. The bytes stay on this process. */
   transcribeVoice?: ((bytes: Uint8Array, mime: string) => Promise<Transcript | null>) | null;
@@ -420,7 +419,7 @@ export class KngfshrBot {
             ? await this.pollSignIn(application, now, sessionMs)
             : isBrowserRun(application.runId)
               ? await this.pollBrowser(application, now, sessionMs)
-              : await this.pollTinyFish(application, now, sessionMs);
+              : null;
       if (update) replies.push(update);
     }
     replies.push(...(await this.outreachTick()));
@@ -732,9 +731,9 @@ export class KngfshrBot {
         hasResults: Boolean(saved && saved.listings.length > 0),
         jev,
         book: this.specs,
-        search: (request) => this.deps.tinyfish.search(request),
+        search: (request) => this.deps.web.search(request),
         fetchImpl: this.pageFetch(),
-        fetchPage: (url) => this.deps.tinyfish.fetchPage(url),
+        fetchPage: (url) => this.deps.web.fetchPage(url),
         expandBoard: (url) => this.expandBoard(url),
         ...(this.deps.config.xBearerToken ? { xBearerToken: this.deps.config.xBearerToken } : {}),
         log: (line) => this.deps.log.info(line),
@@ -847,10 +846,10 @@ export class KngfshrBot {
   }
 
   private async expandBoard(url: string): Promise<string[]> {
-    const html = await this.deps.tinyfish.fetchPage(url).catch(() => "");
+    const html = await this.deps.web.fetchPage(url).catch(() => "");
     const fromHtml = postingLinksFromHtml(html, url);
     if (fromHtml.length > 0) return fromHtml;
-    const markdown = await this.deps.tinyfish.scrapeListings(url).catch(() => "");
+    const markdown = await this.deps.web.scrapeListings(url).catch(() => "");
     return urlsInText(markdown).filter((item) => classifyJobUrl(item) === "posting").slice(0, 8);
   }
 
@@ -1172,7 +1171,7 @@ export class KngfshrBot {
       return url;
     }
     if (linkPreference(url, company) <= 1) return url;
-    const fetched = await readPostingWithFetch(this.deps.tinyfish, url);
+    const fetched = await readPostingWithFetch(this.deps.web, url);
     const next = fetched ? canonicalApplyUrl(fetched.applyUrl) : "";
     if (!next || !isApplyUrl(next)) return url;
     if (linkPreference(next, fetched?.company || company) < linkPreference(url, company)) return next;
@@ -1202,33 +1201,33 @@ export class KngfshrBot {
     if (fast && (fast.fields.length > 0 || !boardNeedsFields(url))) {
       return this.finishOpenedForm(message, applicationFromFast(fast), listingId, cvDeclined, url);
     }
-    const fetched = await readPostingWithFetch(this.deps.tinyfish, url);
+    const fetched = await readPostingWithFetch(this.deps.web, url);
     if (fetched && !boardNeedsFields(url)) {
       return this.finishOpenedForm(message, applicationFromPage(fetched), listingId, cvDeclined, url);
     }
     this.deps.log.info(`Job link fast path missed host=${hostOf(url)}`);
     let form: ApplicationForm;
     try {
-      form = await this.deps.tinyfish.inspectApplication(url, {
+      form = await this.deps.web.inspectApplication(url, {
         onStillReading: (update) => this.noteStillReading(message, url, update.partial),
       });
     } catch (error) {
-      this.logTinyFish("TinyFish inspect failed", error);
+      this.logWeb("WebTools inspect failed", error);
       const backup = await this.readWithBrowser(url);
       if (backup) return this.finishOpenedForm(message, backup, listingId, cvDeclined, url);
       if (fetched) return this.finishOpenedForm(message, applicationFromPage(fetched), listingId, cvDeclined, url);
       if (fast) return this.finishOpenedForm(message, applicationFromFast(fast), listingId, cvDeclined, url);
-      if (error instanceof TinyFishError && error.code === "TIMEOUT") {
+      if (error instanceof WebError && error.code === "TIMEOUT") {
         const partial = pageFromPartial(error.partial, url);
         if (partial) saveJobPage(this.deps.store, message.senderJid, partial, this.now());
         return this.deliverApply(message, jobLinkNextStep(url, partial));
       }
-      return this.deliverApply(message, explainTinyFish(error));
+      return this.deliverApply(message, explainWebError(error));
     }
     return this.finishOpenedForm(message, form, listingId, cvDeclined, url);
   }
 
-  /** A TinyFish browser session is the backup when a posting is too slow for the fast read and the agent. */
+  /** A WebTools browser session is the backup when a posting is too slow for the fast read and the agent. */
   private async readWithBrowser(url: string): Promise<ApplicationForm | null> {
     try {
       const html = await this.deps.browser?.readPage?.(url);
@@ -1422,7 +1421,7 @@ export class KngfshrBot {
       now: this.now(),
       expiresAt: this.now() + this.deps.config.confirmTtlMs,
     });
-    if (!message.isGroup && canFillFirst(this.deps.tinyfish, this.deps.browser ?? null)) {
+    if (!message.isGroup && canFillFirst(this.deps.browser ?? null)) {
       return this.startFillFirst(message, application, profile, intake);
     }
     const preview = applyPreview({
@@ -1481,7 +1480,6 @@ export class KngfshrBot {
       uploadField: intake.fields.some((field) => field.key === "cv"),
       fillFirst: "await",
       vault: this.deps.vault,
-      tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
     });
     this.deps.store.clearIntake(message.senderJid);
@@ -1598,7 +1596,7 @@ ${result.text}` : lead);
     if (!request.url) return needLinkReport();
     return this.withTyping(message.chatJid, () =>
       checkJobLink({
-        tinyfish: this.deps.tinyfish,
+        web: this.deps.web,
         store: this.deps.store,
         userJid: message.senderJid,
         url: request.url,
@@ -1618,8 +1616,8 @@ ${result.text}` : lead);
     return this.deps.fetchImpl ?? globalThis.fetch.bind(globalThis);
   }
 
-  private logTinyFish(where: string, error: unknown): void {
-    if (!(error instanceof TinyFishError)) {
+  private logWeb(where: string, error: unknown): void {
+    if (!(error instanceof WebError)) {
       this.deps.log.warn(`${where}.`);
       return;
     }
@@ -1691,7 +1689,7 @@ ${result.text}` : lead);
       runStudentSearch({
         store: this.deps.store,
         ranker: this.deps.ranker,
-        tinyfish: this.deps.tinyfish,
+        web: this.deps.web,
         limiter: this.deps.limiter,
         config: this.deps.config,
         userJid: message.senderJid,
@@ -1971,7 +1969,6 @@ ${result.text}` : lead);
       extras: intake?.extras ?? {},
       uploadField: Boolean(intake?.fields.some((field) => field.key === "cv")),
       vault: this.deps.vault,
-      tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
     });
     if (result.kind === "started" || result.kind === "queued") {
@@ -2034,10 +2031,6 @@ ${result.text}` : lead);
       if (isNeedAnswers(running.runId)) {
         return this.finishCancelled(message, running, "Cancelled. Nothing was submitted.", async () => {});
       }
-      const runId = running.runId;
-      return this.finishCancelled(message, running, "I asked TinyFish to stop that submission.", async () => {
-        await this.deps.tinyfish.cancelRun(runId);
-      });
     }
     const intake = this.deps.store.getIntake(message.senderJid);
     if (intake && (intake.stage === "need_cv" || intake.stage === "cv_review" || intake.stage === "fields")) {
@@ -2456,22 +2449,6 @@ ${result.text}` : lead);
     }
   }
 
-  private async pollTinyFish(
-    application: { id: string; userJid: string; title: string; url: string; runId: string | null; sourceMessageId: string; sourceChatJid: string; attempts: number },
-    now: number,
-    sessionMs: number,
-  ): Promise<Reply | null> {
-    if (!application.runId) return null;
-    try {
-      const snapshot = await this.deps.tinyfish.getRun(application.runId);
-      return this.settleRun(application, snapshot, now, sessionMs, "tinyfish");
-    } catch (error) {
-      const code = error instanceof TinyFishError ? error.code : "error";
-      this.deps.log.warn(`Run poll failed (${code}).`);
-      return null;
-    }
-  }
-
   private async pollBrowser(
     application: { id: string; userJid: string; title: string; url: string; runId: string | null; sourceMessageId: string; sourceChatJid: string; attempts: number },
     now: number,
@@ -2502,7 +2479,7 @@ ${result.text}` : lead);
     snapshot: RunSnapshot,
     now: number,
     sessionMs: number,
-    provider: "tinyfish" | "browser",
+    provider: "browser",
   ): Promise<Reply | null> {
     const outcome = interpretRun(snapshot);
     if (outcome.kind === "pending") {
@@ -2549,10 +2526,6 @@ ${result.text}` : lead);
           return switched;
         }
       }
-      if (provider === "tinyfish" && this.deps.decisions) {
-        const steered = await this.steerFailure(application, snapshot, outcome.summary, now);
-        if (steered) return steered;
-      }
     }
     if (outcome.status === "submitted") return this.finishConfirmed(application, snapshot, now, provider);
     this.deps.store.finishApply(application.id);
@@ -2570,7 +2543,7 @@ ${result.text}` : lead);
     application: { id: string; userJid: string; title: string; url: string; siteName?: string; runId: string | null },
     snapshot: RunSnapshot,
     now: number,
-    provider: "tinyfish" | "browser",
+    provider: "browser",
   ): Promise<Reply> {
     const stored = application.runId ?? snapshot.runId;
     const sessionId = provider === "browser" && isBrowserRun(stored) ? browserRunId(stored) : stored;
@@ -2967,9 +2940,8 @@ ${result.text}` : lead);
       extras: kept.extras,
       uploadField: kept.uploadField,
       // Fill-first only when a filler can hold the form; otherwise the normal fillers run after this explicit retry.
-      ...(canFillFirst(this.deps.tinyfish, this.deps.browser ?? null) ? { fillFirst: "await" as const } : {}),
+      ...(canFillFirst(this.deps.browser ?? null) ? { fillFirst: "await" as const } : {}),
       vault: this.deps.vault,
-      tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
     });
     switch (result.kind) {
@@ -2988,7 +2960,7 @@ ${result.text}` : lead);
     application: { id: string; userJid: string; title: string; siteName?: string; sourceMessageId: string; sourceChatJid: string },
     snapshot: RunSnapshot,
     now: number,
-    provider: "tinyfish" | "browser",
+    provider: "browser",
   ): Promise<Reply> {
     const parsed = readApplicationResult(snapshot.result);
     const bytes = await this.loadConfirmationImage(provider, snapshot.runId, parsed.screenshot);
@@ -3042,14 +3014,10 @@ ${result.text}` : lead);
     };
   }
 
-  private async loadConfirmationImage(provider: "tinyfish" | "browser", runId: string, screenshot: string): Promise<Uint8Array | null> {
+  private async loadConfirmationImage(_provider: "browser", runId: string, screenshot: string): Promise<Uint8Array | null> {
     try {
-      if (provider === "browser" && isBrowserRun(runId)) {
+      if (isBrowserRun(runId)) {
         const bytes = await this.deps.browser?.confirmationImage?.(browserRunId(runId));
-        if (bytes && isImage(bytes)) return bytes;
-      }
-      if (provider === "tinyfish" && runId) {
-        const bytes = await this.deps.tinyfish.confirmationImage?.(runId);
         if (bytes && isImage(bytes)) return bytes;
       }
     } catch {
@@ -3065,11 +3033,7 @@ ${result.text}` : lead);
     const switched = await switchApplyProvider({
       store: this.deps.store,
       now,
-      settings: this.applySettings(),
       application,
-      vault: this.deps.vault,
-      tinyfish: this.deps.tinyfish,
-      browser: this.deps.browser ?? null,
     });
     if (!switched) return null;
     const running = this.deps.store.getApplication(application.id);
@@ -3214,7 +3178,7 @@ ${result.text}` : lead);
       try {
         await this.deps.browser?.closeSignIn?.(sessionId);
       } catch {
-        this.deps.log.warn("Steel sign-in close failed.");
+        this.deps.log.warn("Sign-in close failed.");
       }
     }
     this.releaseRun(application.id);
@@ -3282,7 +3246,7 @@ ${result.text}` : lead);
       if (!opened || !liveUrl || /api[_-]?key|password|token|secret/i.test(liveUrl)) return null;
       return { sessionId: opened.sessionId, liveUrl };
     } catch (error) {
-      this.deps.log.warn(steelOpenFailure(error));
+      this.deps.log.warn(signInOpenFailure(error));
       return null;
     }
   }
@@ -3308,7 +3272,7 @@ ${result.text}` : lead);
       return { kind: "signin", reply: { jid: application.userJid, text: signInMessage(application.title, liveUrl) } };
     }
     const blocked = this.deps.browser?.signInBlockReason?.() ?? "";
-    return { kind: "handoff", reply: await this.expireSignIn(application, now, steelSignInBlocked(blocked) ? "blocked" : "failed") };
+    return { kind: "handoff", reply: await this.expireSignIn(application, now, "failed") };
   }
 
   private async blockerReply(
@@ -3346,7 +3310,7 @@ ${result.text}` : lead);
         cv: stored ? { bytes: stored.bytes, fileName: profile.cvFileName || "cv", mime: stored.mime } : null,
       });
     } catch {
-      this.deps.log.warn("Steel captcha handoff failed.");
+      this.deps.log.warn("Sign-in captcha handoff failed.");
       return null;
     }
     if (!handed?.liveUrl || /api[_-]?key|password|token|secret/i.test(handed.liveUrl)) return null;
@@ -3381,9 +3345,9 @@ ${result.text}` : lead);
     try {
       await close();
     } catch (error) {
-      if (error instanceof TinyFishError) {
+      if (error instanceof WebError) {
         this.deps.log.warn(`Cancel failed (${error.code}).`);
-        return this.say(message.chatJid, "I couldn't reach TinyFish to stop that submission. I'll message you when it finishes.");
+        return this.say(message.chatJid, "I couldn't reach WebTools to stop that submission. I'll message you when it finishes.");
       }
       throw error;
     }
@@ -3414,7 +3378,6 @@ ${result.text}` : lead);
     try {
       const bytes =
         (sessionId ? await this.deps.browser?.confirmationImage?.(sessionId) : null) ??
-        (sessionId ? await this.deps.tinyfish.confirmationImage?.(sessionId) : null) ??
         null;
       image = bytes && isImage(bytes) ? bytes : null;
     } catch {
@@ -3449,9 +3412,7 @@ ${result.text}` : lead);
       const bytes =
         presetImage !== undefined
           ? presetImage
-          : ((await this.deps.browser?.confirmationImage?.(snapshot.runId)) ??
-            (await this.deps.tinyfish.confirmationImage?.(snapshot.runId)) ??
-            null);
+          : ((await this.deps.browser?.confirmationImage?.(snapshot.runId)) ?? null);
       if (bytes && isImage(bytes)) imagePath = saveProof(this.deps.config.proofDir, `${application.id}-stop`, bytes) ?? "";
     } catch {
       this.deps.log.warn("Stop screenshot failed.");
@@ -3552,7 +3513,6 @@ ${result.text}` : lead);
       extras,
       uploadField: Boolean(ticket?.uploadField),
       vault: this.deps.vault,
-      tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
     });
     switch (result.kind) {
@@ -3618,33 +3578,11 @@ ${result.text}` : lead);
     }
     if (steer.action === "proceed") return null;
     if (steer.action === "retry") {
-      const profile = this.deps.store.getProfile(application.userJid);
-      if (!profile) {
-        this.deps.store.markApplication(application.id, "failed", summary, now);
-        return {
-          jid: application.userJid,
-          text: this.withTries(application.userJid, handoffMessage(application.title, application.url, summary), now),
-        };
-      }
-      this.deps.store.bumpAttempts(application.id);
-      try {
-        const started = await this.deps.tinyfish.startApplication({
-          url: application.url,
-          goal: applicationGoal(profile, application, cvDelivery(profile, this.deps.config.cvPublicBase)),
-          proxyCountry: this.deps.config.proxyCountry,
-        });
-        this.deps.store.markApplication(application.id, "running", "Trying the form once more.", now, started.runId);
-        const retrying = this.deps.store.getApplication(application.id);
-        if (retrying) this.holdRun(retrying);
-        return { jid: application.userJid, text: retryMessage(application.title) };
-      } catch (error) {
-        this.logTinyFish("TinyFish retry failed", error);
-        this.deps.store.markApplication(application.id, "failed", summary, now);
-        return {
-          jid: application.userJid,
-          text: this.withTries(application.userJid, handoffMessage(application.title, application.url, summary), now),
-        };
-      }
+      this.deps.store.markApplication(application.id, "failed", summary, now);
+      return {
+        jid: application.userJid,
+        text: this.withTries(application.userJid, handoffMessage(application.title, application.url, summary), now),
+      };
     }
     if (steer.action === "handoff") {
       this.deps.store.markApplication(application.id, "failed", summary, now);
@@ -3671,8 +3609,6 @@ ${result.text}` : lead);
           await this.deps.browser?.closeSignIn?.(signInSessionId(running.runId));
         } else if (isBrowserRun(running.runId)) {
           await this.deps.browser?.cancelApplication(browserRunId(running.runId));
-        } else {
-          await this.deps.tinyfish.cancelRun(running.runId);
         }
       } catch {
         this.deps.log.warn(`Could not cancel a run before deleting data for ${redactJid(message.senderJid)}`);
@@ -3912,7 +3848,7 @@ ${result.text}` : lead);
     return presence.withTyping(jid, run);
   }
 
-  /** Types for the whole answer, and keeps typing if that answer started a TinyFish run. */
+  /** Types for the whole answer, and keeps typing if that answer started a WebTools run. */
   private inChat<T>(jid: string, run: () => T | Promise<T>): Promise<T> {
     return this.withTyping(jid, async () => {
       try {
@@ -4102,7 +4038,6 @@ ${result.text}` : lead);
       now,
       settings: this.applySettings(),
       vault: this.deps.vault,
-      tinyfish: this.deps.tinyfish,
       browser: this.deps.browser ?? null,
     };
   }
@@ -4304,12 +4239,12 @@ function labelStillMissing(label: string, profile: { phone: string; cvToken: str
   return true;
 }
 
-function steelOpenFailure(error: unknown): string {
-  if (!error || typeof error !== "object") return "Steel sign-in skipped: session create error.";
+function signInOpenFailure(error: unknown): string {
+  if (!error || typeof error !== "object") return "Sign-in skipped: session create error.";
   const name = "name" in error && typeof error.name === "string" ? error.name : "";
   const message = "message" in error && typeof error.message === "string" ? error.message : "";
-  if (name === "TimeoutError" || name === "AbortError" || /timeout/i.test(message)) return "Steel sign-in skipped: timeout.";
-  return "Steel sign-in skipped: session create error.";
+  if (name === "TimeoutError" || name === "AbortError" || /timeout/i.test(message)) return "Sign-in skipped: timeout.";
+  return "Sign-in skipped: session create error.";
 }
 
 function submissionBlocker(snapshot: RunSnapshot): "login" | "captcha" | "account" | null {

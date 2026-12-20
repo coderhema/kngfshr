@@ -1,26 +1,10 @@
 import { assertNever } from "../assert-never.js";
 
-export type ApplyProviderName = "tinyfish" | "browser";
+export type ApplyProviderName = "browser";
 
 export interface ProviderScore {
   success: number;
   failure: number;
-}
-
-export function chooseProvider(
-  scores: Record<ApplyProviderName, ProviderScore>,
-  available: readonly ApplyProviderName[],
-): ApplyProviderName | null {
-  if (available.length === 0) return null;
-  const first = available[0];
-  if (available.length === 1) return first ?? null;
-  const ranked = [...available].sort((left, right) => compareProviders(scores, left, right));
-  return ranked[0] ?? null;
-}
-
-export function fallbackProvider(primary: ApplyProviderName, available: readonly ApplyProviderName[]): ApplyProviderName | null {
-  const other = available.find((name) => name !== primary);
-  return other ?? null;
 }
 
 /** How long a waiting student should expect to wait, in whole minutes. */
@@ -135,36 +119,4 @@ function zonedParts(now: number, timeZone: string): { hour: number; minute: numb
     minute: pick("minute"),
     second: pick("second"),
   };
-}
-
-function compareProviders(
-  scores: Record<ApplyProviderName, ProviderScore>,
-  left: ApplyProviderName,
-  right: ApplyProviderName,
-): number {
-  const leftRate = rate(scores[left]);
-  const rightRate = rate(scores[right]);
-  if (leftRate !== rightRate) return rightRate - leftRate;
-  const leftTries = tries(scores[left]);
-  const rightTries = tries(scores[right]);
-  if (leftTries !== rightTries) return rightTries - leftTries;
-  return tieBreak(left, right);
-}
-
-function rate(score: ProviderScore): number {
-  const total = tries(score);
-  return total === 0 ? 0 : score.success / total;
-}
-
-function tries(score: ProviderScore): number {
-  return score.success + score.failure;
-}
-
-/** With no evidence, the agent stays first. The browser filler does not jump ahead until it wins more often. */
-function tieBreak(left: ApplyProviderName, right: ApplyProviderName): number {
-  if (left === right) return 0;
-  if (left === "tinyfish") return -1;
-  if (right === "tinyfish") return 1;
-  if (left === "browser") return 0;
-  return assertNever(left);
 }

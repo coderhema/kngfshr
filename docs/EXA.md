@@ -11,15 +11,14 @@ kngfshr reads the web through [Exa](https://exa.ai) when `EXA_API_KEY` is set. T
 | Country | `userLocation` (ISO alpha-2) |
 | Read one posting, check links | `POST /contents`, `text`, `extras.links`, `maxAgeHours: 1`, `livecrawlTimeout: 15000` (12000 for link checks) |
 | Board pages for link scrapers | `POST /contents` with `text.includeHtmlTags`, links appended as anchors |
-| Structured posting/form/listing reads | `POST /contents` `summary.schema` (same JSON schemas the TinyFish agent used) |
+| Structured posting/form/listing reads | `POST /contents` `summary.schema` (the same JSON schemas used before) |
 
 Per-URL failures come from `statuses[]`: `CRAWL_NOT_FOUND`/404/410 → page not found, 401/403/429 → site blocked, `*_TIMEOUT` → timeout.
 A 401 or 402 pauses Exa for 10 minutes.
 Search stays under 8 requests a second (team limit 10 QPS); `/contents` under 60 (limit 100).
 
-Exa does not click, log in, or submit. Form filling uses the apply browser: Steel, then local Chrome.
-TinyFish agent runs and fill browsers are used only when `TINYFISH_AGENT=on` and `TINYFISH_API_KEY` is set.
-Without `EXA_API_KEY` the old TinyFish reader is used unchanged.
+Exa does not click, log in, or submit. Form filling uses the tinybrowser apply browser.
+Without `EXA_API_KEY` web search and page reads are off.
 
 ## Morning picks
 

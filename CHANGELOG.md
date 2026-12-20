@@ -2,7 +2,7 @@
 
 ## 2026-10-15
 
-Applications wait in one fair line, with a time limit and two confirmed submissions a day. A try counts only when the confirmation page is there, and that page is sent as a screenshot. Steel fills forms in a cloud browser and backs up a slow page. A login wall opens a live sign-in page; the password stays with the student, and that try counts only if the bot submits. Voice notes are read as messages. Stickers show up sometimes on a greeting, a search, or a confirmed submit. The public page shows Fischer and live totals. A search keeps the company and role; a wildcard only opens that slot. A reply uses the list or confirmation it quotes. Each list is a 2026 role. No place means worldwide.
+Applications wait in one fair line, with a time limit and two confirmed submissions a day. A try counts only when the confirmation page is there, and that page is sent as a screenshot. A local browser fills forms and reads a slow page. A login wall sends the link and the saved answers instead. Voice notes are read as messages. Stickers show up sometimes on a greeting, a search, or a confirmed submit. The public page shows Fischer and live totals. A search keeps the company and role; a wildcard only opens that slot. A reply uses the list or confirmation it quotes. Each list is a 2026 role. No place means worldwide.
 
 ## 2026-10-16
 
@@ -18,11 +18,11 @@ The hero cards and Fischer stickers can be dragged. Chat on WhatsApp uses a fill
 
 ## 2026-10-19
 
-The backup filler and slow page reads run in a TinyFish browser, so one key covers filling and proof screenshots. An agent submit's proof is its last captured step. Steel only opens the live sign-in page and fills that same page. With no Steel key, a login wall sends the link, your saved answers, and your CV. Confirm before submit and two tries a day stay the same.
+The browser filler and slow page reads run in one browser session, so one setup covers filling and proof screenshots. A login wall sends the link, your saved answers, and your CV. Confirm before submit and two tries a day stay the same.
 
 ## 2026-10-20
 
-Every message takes one path, so you get one reply. I ask at most one question, then I search what I know. A wildcard opens only its own slot, and the profile tip shows once. Every search runs the same steps: the company's own careers page first, then its job boards, LinkedIn, and a worldwide search. Then I drop closed and pre-2026 roles, keep one link per opening (the company's own link wins), and list the newest first. Confirm before submit and two tries a day stay the same. The page now says Powered by TinyFish, with their logo, under the hero buttons and in the footer.
+Every message takes one path, so you get one reply. I ask at most one question, then I search what I know. A wildcard opens only its own slot, and the profile tip shows once. Every search runs the same steps: the company's own careers page first, then its job boards, LinkedIn, and a worldwide search. Then I drop closed and pre-2026 roles, keep one link per opening (the company's own link wins), and list the newest first. Confirm before submit and two tries a day stay the same. The page now says Powered by Exa, with the logo, under the hero buttons and in the footer.
 
 ## 2026-10-21
 

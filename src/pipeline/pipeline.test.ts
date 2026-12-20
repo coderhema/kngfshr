@@ -48,7 +48,7 @@ describe("search extraction", () => {
 });
 
 describe("query builder", () => {
-  it("searches X through TinyFish include_domains and never uses site:", () => {
+  it("searches X through web search include_domains and never uses site:", () => {
     const queries = buildQueries(spec({ titles: ["Software Engineer"], locations: ["London"] }, "Software Engineer in London"));
     const x = queries.filter((query) => query.source === "x");
     expect(x).toHaveLength(1);

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { TinyFishError, explainTinyFish, type TinyFish } from "../tinyfish/client.js";
+import { WebError, explainWebError, type WebTools } from "../web/tools.js";
 import { ExaClient } from "./client.js";
 import { ExaWeb } from "./web.js";
 
@@ -55,9 +55,9 @@ describe("ExaWeb", () => {
   it("maps Exa credit errors to the codes the bot explains", async () => {
     const { exa } = exaWith(() => ({ status: 402, body: { error: "no credits", tag: "NO_MORE_CREDITS" } }));
     const error = await new ExaWeb({ exa }).search({ query: "intern", purpose: "p" }).catch((caught: unknown) => caught);
-    expect(error).toBeInstanceOf(TinyFishError);
-    expect((error as TinyFishError).code).toBe("INSUFFICIENT_CREDITS");
-    expect(explainTinyFish(error)).toMatch(/out of credits/);
+    expect(error).toBeInstanceOf(WebError);
+    expect((error as WebError).code).toBe("INSUFFICIENT_CREDITS");
+    expect(explainWebError(error)).toMatch(/out of credits/);
   });
 
   it("reads a posting fresh through /contents and reports per-URL failures", async () => {
@@ -122,19 +122,4 @@ describe("ExaWeb", () => {
     expect(await new ExaWeb({ exa }).scrapeListings("https://x.example/jobs")).toContain("[Intern A](https://x.example/a)");
   });
 
-  it("keeps agent runs off unless a TinyFish agent is passed in", async () => {
-    const { exa, calls } = exaWith(() => ({ body: {} }));
-    const web = new ExaWeb({ exa });
-    const error = await web.startApplication({ url: "https://x.example", goal: "g", proxyCountry: null }).catch((caught: unknown) => caught);
-    expect((error as TinyFishError).code).toBe("AGENT_DISABLED");
-    expect(explainTinyFish(error)).not.toMatch(/TinyFish/);
-    await expect(web.cancelRun("r")).resolves.toBeUndefined();
-    expect(await web.confirmationImage("r")).toBeNull();
-    expect(calls).toHaveLength(0);
-
-    const started: string[] = [];
-    const agent = { startApplication: async (input: { url: string }) => (started.push(input.url), { runId: "run-1" }) } as unknown as TinyFish;
-    expect(await new ExaWeb({ exa, agent }).startApplication({ url: "https://x.example", goal: "g", proxyCountry: null })).toEqual({ runId: "run-1" });
-    expect(started).toEqual(["https://x.example"]);
-  });
 });

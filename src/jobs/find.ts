@@ -6,7 +6,7 @@ import type { CatalogListing, OpportunityQuery, OpportunityRanker, RankedHit, St
 import { fresherFirst, parsePostedAt, postedPhrase } from "../sources/posted.js";
 import { posting } from "../sources/posting.js";
 import type { Store } from "../store.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import { silentLogger, type Logger, type SearchHit } from "../types.js";
 import type { AvatureReader } from "./avature.js";
 import { fetchKnownBoard, fetchRoleAcrossBoards } from "./ats-live.js";
@@ -26,11 +26,11 @@ import { canonicalApplyUrl, dedupeOpenings, hostnameOf, isApplyUrl, isJobPosting
 
 /** Below this many usable matches, a student search also reads the live sources, and a country pass widens. */
 const THIN_MATCHES = 5;
-const LIVE_SOURCE_ID = "tinyfish:live";
+const LIVE_SOURCE_ID = "web:live";
 const LIVE_LIMIT = 12;
 /** The whole fan-out shares this budget and returns whatever has arrived. */
 export const LIVE_BUDGET_MS = 25_000;
-/** TinyFish search stays under the 28-a-minute cap. Browser sessions are a different path and stay capped at five. */
+/** WebTools search stays under the 28-a-minute cap. Browser sessions are a different path and stay capped at five. */
 export const SEARCH_CONCURRENCY = 4;
 
 export interface FindResult {
@@ -55,7 +55,7 @@ export interface PublicJobSources {
 interface FindInput {
   store: Store;
   ranker: OpportunityRanker;
-  tinyfish: TinyFish | null;
+  web: WebTools | null;
   query: OpportunityQuery;
   student: StudentSignals;
   now: number;
@@ -108,8 +108,8 @@ async function retrieve(input: FindInput): Promise<Omit<FindResult, "widened">> 
   let partial = false;
   const log = input.log ?? silentLogger;
   let checked = "";
-  if (usable(ranked, input.query, input.now) < THIN_MATCHES && (input.tinyfish || sources)) {
-    const reader = avatureReader(input.tinyfish);
+  if (usable(ranked, input.query, input.now) < THIN_MATCHES && (input.web || sources)) {
+    const reader = avatureReader(input.web);
     await withSearchTrace(async () => {
       await withLiveContext({ query: input.query, reader }, async () => {
         const live = await storeLiveHits({ ...input, sources });
@@ -183,7 +183,7 @@ export function preferStated(hits: readonly RankedHit[], query: OpportunityQuery
 async function storeLiveHits(input: FindInput & { sources: PublicJobSources | null }): Promise<{ stored: number; partial: boolean }> {
   const log = input.log ?? silentLogger;
   const collected = await collectSources(input);
-  const fetched = await preferFetchedApplyUrls(input.tinyfish, collected.hits);
+  const fetched = await preferFetchedApplyUrls(input.web, collected.hits);
   if (fetched.length === 0) return { stored: 0, partial: collected.partial };
   const drops = emptyDrops();
   const matched = fetched.filter((hit) => {
@@ -224,7 +224,7 @@ async function storeLiveHits(input: FindInput & { sources: PublicJobSources | nu
 
 /**
  * Company careers, ATS boards, LinkedIn public posts, and aggregator searches.
- * They start together. TinyFish searches stay at SEARCH_CONCURRENCY. A source that misses the deadline counts as empty
+ * They start together. WebTools searches stay at SEARCH_CONCURRENCY. A source that misses the deadline counts as empty
  * and the rest of the queue is still merged. This path does not open a browser session.
  */
 async function collectSources(input: FindInput & { sources: PublicJobSources | null }): Promise<{ hits: SearchHit[]; partial: boolean }> {
@@ -255,18 +255,18 @@ async function collectSources(input: FindInput & { sources: PublicJobSources | n
           ),
         ).then((lists) => lists.flat());
   const ycWork =
-    input.tinyfish || input.fetchImpl
+    input.web || input.fetchImpl
       ? collectYcRoles({
           company: input.query.company,
           titles: [input.query.role, input.query.industry ?? ""].filter(Boolean),
           startupOnly: ycQuery,
           now: input.now,
-          ...(input.tinyfish ? { fetchPage: (url: string) => input.tinyfish?.fetchPage(url) ?? Promise.resolve("") } : {}),
+          ...(input.web ? { fetchPage: (url: string) => input.web?.fetchPage(url) ?? Promise.resolve("") } : {}),
           ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
         }).catch(() => [] as SearchHit[])
       : Promise.resolve([] as SearchHit[]);
   const [searched, boards, linkedin, yc, fanout] = await Promise.all([
-    runSearches(input.tinyfish, liveSearchRequests(input.query), deadline, log, markLate),
+    runSearches(input.web, liveSearchRequests(input.query), deadline, log, markLate),
     boardWork,
     bounded("linkedin", sources ? sources.linkedin(input.query) : [], deadline, log).then((outcome) => {
       if (outcome.late) markLate();
@@ -291,7 +291,7 @@ async function discoveredBoards(input: FindInput, hits: readonly SearchHit[]): P
   const upgraded = before?.kind === "custom" && learned.kind !== "custom";
   const filled = Boolean(learned.endpoint) && learned.endpoint !== (before?.endpoint ?? "");
   if (!upgraded && !filled) return [];
-  return fetchKnownBoard(learned, fetchImpl, input.query, avatureReader(input.tinyfish)).catch(() => []);
+  return fetchKnownBoard(learned, fetchImpl, input.query, avatureReader(input.web)).catch(() => []);
 }
 
 function logDrop(log: Logger, reason: string, title: string): void {
@@ -303,13 +303,13 @@ function boardCompanies(query: OpportunityQuery): string[] {
   return [...employersInIndustry(query.industry ?? "")].slice(0, 6);
 }
 
-function avatureReader(tinyfish: TinyFish | null): AvatureReader | null {
-  if (!tinyfish) return null;
+function avatureReader(web: WebTools | null): AvatureReader | null {
+  if (!web) return null;
   const reader: AvatureReader = {
-    fetchPage: (url) => tinyfish.fetchPage(url),
-    scrapeListings: (url) => tinyfish.scrapeListings(url),
+    fetchPage: (url) => web.fetchPage(url),
+    scrapeListings: (url) => web.scrapeListings(url),
   };
-  if (tinyfish.scrapeMetaJobs) reader.scrapeMetaJobs = (url) => tinyfish.scrapeMetaJobs?.(url) ?? Promise.resolve("");
+  if (web.scrapeMetaJobs) reader.scrapeMetaJobs = (url) => web.scrapeMetaJobs?.(url) ?? Promise.resolve("");
   return reader;
 }
 
@@ -326,13 +326,13 @@ function checkedLine(visits: readonly SourceVisit[]): string {
 }
 
 async function runSearches(
-  tinyfish: TinyFish | null,
+  web: WebTools | null,
   requests: readonly JobSearchRequest[],
   deadline: number,
   log: Logger,
   markLate: () => void,
 ): Promise<SearchHit[]> {
-  if (!tinyfish || requests.length === 0) return [];
+  if (!web || requests.length === 0) return [];
   const limit = createLimiter(SEARCH_CONCURRENCY);
   const settled = await Promise.allSettled(
     requests.map((request, index) =>
@@ -341,7 +341,7 @@ async function runSearches(
           markLate();
           return Promise.resolve([] as SearchHit[]);
         }
-        return bounded(`search:${index}`, tinyfish.search(request), deadline, log).then((outcome) => {
+        return bounded(`search:${index}`, web.search(request), deadline, log).then((outcome) => {
           if (outcome.late) markLate();
           const host = request.includeDomains?.[0] ?? "";
           noteVisit({

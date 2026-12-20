@@ -6,7 +6,7 @@ import { chromium } from "playwright-core";
 import { describe, expect, it } from "vitest";
 
 import type { Logger } from "../types.js";
-import { OPEN_FORM } from "../steel/fill.js";
+import { OPEN_FORM } from "../browser/fill.js";
 import { adaptPlaywrightPage, assemblePageFields, cleanFieldLabel, controlFromRaw, optionRank, pickEmbeddedForm, pickWorkdayApplyId } from "./browser-page.js";
 
 describe("combobox option rank", () => {

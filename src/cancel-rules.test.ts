@@ -16,8 +16,8 @@ const WHY: NeededField = { key: "other", label: "Why do you want this role?" };
 async function intake(fields: NeededField[]) {
   const harness = setup();
   await saveProfile(harness.bot);
-  harness.tinyfish.form = {
-    ...harness.tinyfish.form,
+  harness.web.form = {
+    ...harness.web.form,
     title: "Data Analyst",
     company: "Acme",
     applyUrl: "https://jobs.ashbyhq.com/acme/1",
@@ -140,7 +140,7 @@ describe("missing answers after a fill stop", () => {
     await harness.bot.handle(message({ id: "s1", text: "!jobs nurse" }), BOT);
     await harness.bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
     await harness.bot.handle(message({ id: "c1", text: "confirm" }), BOT);
-    harness.tinyfish.snapshot = {
+    harness.web.snapshot = {
       runId: "run-1",
       status: "COMPLETED",
       result: { submitted: false, confirmation: "", notes:

@@ -7,7 +7,7 @@ import { RuleRanker } from "../rank/rule-ranker.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
 import type { SearchHit } from "../types.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import { mergeSearchQuery, parseSearchText } from "./constraints.js";
 import { hasSearchIntent, isVagueOpportunityAsk } from "../chat/intent.js";
 import { findRankedListings } from "./find.js";
@@ -127,7 +127,7 @@ async function search(text: string, hits: SearchHit[] = []) {
   const store = Store.open(":memory:");
   store.upsertCatalog(catalog());
   const searches: string[] = [];
-  const tinyfish: TinyFish = {
+  const web: WebTools = {
     async search(request) {
       searches.push(request.query);
       return hits;
@@ -158,20 +158,13 @@ async function search(text: string, hits: SearchHit[] = []) {
         fields: [],
       };
     },
-    async startApplication() {
-      return { runId: "run" };
-    },
-    async getRun() {
-      return { runId: "run", status: "RUNNING" };
-    },
-    async cancelRun() {},
   };
   const command = parseCommand(`jobs ${text}`);
   if (command.type !== "jobs") throw new Error(text);
   const found = await findRankedListings({
     store,
     ranker: new RuleRanker(),
-    tinyfish: hits.length > 0 ? tinyfish : null,
+    web: hits.length > 0 ? web : null,
     query: {
       role: command.role,
       location: command.location,
@@ -301,7 +294,7 @@ describe("precise search", () => {
     expect(hits[0]?.score).toBeGreaterThan(hits[1]?.score ?? 0);
   });
 
-  it("asks TinyFish for the same terms and drops live hits that miss the role or the city", async () => {
+  it("asks WebTools for the same terms and drops live hits that miss the role or the city", async () => {
     const { found, searches } = await search("frontend internship Lagos", [
       {
         title: "Data Analyst",
@@ -459,7 +452,7 @@ describe("precise search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: {
+      web: {
         async search(request) {
           searches.push(request.query);
           return [
@@ -509,13 +502,6 @@ describe("precise search", () => {
             fields: [],
           };
         },
-        async startApplication() {
-          return { runId: "run" };
-        },
-        async getRun() {
-          return { runId: "run", status: "RUNNING" };
-        },
-        async cancelRun() {},
       },
       query: mergeSearchQuery(command, null),
       student: signalsFromProfile(null),
@@ -598,7 +584,7 @@ describe("precise search", () => {
     const ranked = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       query: mergeSearchQuery(command, { location: "Lagos", type: null, country: "NG", level: null, remote: false }),
       student: signalsFromProfile(null),
       now: NOW,
@@ -616,7 +602,7 @@ describe("precise search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: {
+      web: {
         async search() {
           return [
             {
@@ -659,13 +645,6 @@ describe("precise search", () => {
             fields: [],
           };
         },
-        async startApplication() {
-          return { runId: "run" };
-        },
-        async getRun() {
-          return { runId: "run", status: "RUNNING" };
-        },
-        async cancelRun() {},
       },
       query: mergeSearchQuery(command, null),
       student: signalsFromProfile(null),

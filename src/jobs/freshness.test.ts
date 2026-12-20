@@ -8,7 +8,7 @@ describe("isRecentOpening", () => {
   it("keeps an open ATS role with no date and drops a 2015 aggregator", () => {
     expect(
       isRecentOpening(
-        { postedAt: null, url: "https://boards.greenhouse.io/stripe/jobs/1", sourceId: "tinyfish:live", deadlineAt: null, atsOpen: true },
+        { postedAt: null, url: "https://boards.greenhouse.io/stripe/jobs/1", sourceId: "web:live", deadlineAt: null, atsOpen: true },
         NOW,
       ),
     ).toBe(true);
@@ -23,7 +23,7 @@ describe("isRecentOpening", () => {
         {
           postedAt: Date.UTC(2015, 0, 1),
           url: "https://www.myjobmag.com/job/old",
-          sourceId: "tinyfish:live",
+          sourceId: "web:live",
           deadlineAt: null,
         },
         NOW,
@@ -31,7 +31,7 @@ describe("isRecentOpening", () => {
     ).toBe(false);
     expect(
       isRecentOpening(
-        { postedAt: NOW - 10 * 86_400_000, url: "https://www.linkedin.com/jobs/view/1", sourceId: "tinyfish:live", deadlineAt: null },
+        { postedAt: NOW - 10 * 86_400_000, url: "https://www.linkedin.com/jobs/view/1", sourceId: "web:live", deadlineAt: null },
         NOW,
       ),
     ).toBe(true);
@@ -40,7 +40,7 @@ describe("isRecentOpening", () => {
         {
           postedAt: NOW - FRESH_WINDOW_MS - 86_400_000,
           url: "https://www.linkedin.com/jobs/view/2",
-          sourceId: "tinyfish:live",
+          sourceId: "web:live",
           deadlineAt: null,
         },
         NOW,
@@ -48,7 +48,7 @@ describe("isRecentOpening", () => {
     ).toBe(false);
     expect(
       isRecentOpening(
-        { postedAt: null, url: "https://www.linkedin.com/jobs/view/3", sourceId: "tinyfish:live", deadlineAt: null },
+        { postedAt: null, url: "https://www.linkedin.com/jobs/view/3", sourceId: "web:live", deadlineAt: null },
         NOW,
       ),
     ).toBe(false);

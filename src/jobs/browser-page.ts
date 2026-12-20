@@ -1,6 +1,6 @@
 import type { Frame, Locator, Page } from "playwright-core";
 
-import type { FieldKind, PageField, SteelPage } from "../steel/fill.js";
+import type { FieldKind, PageField, BrowserPage } from "../browser/fill.js";
 import type { Logger } from "../types.js";
 
 export interface CdpBrowser {
@@ -25,7 +25,7 @@ export function firstPage(browser: CdpBrowser): Page {
  * Playwright page narrowed to what the filler reads and writes.
  * With a file, upload sends its bytes. Without one, upload treats the path as a file already inside the session.
  */
-export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null = null, log: Logger | null = null): SteelPage {
+export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null = null, log: Logger | null = null): BrowserPage {
   const page = firstPage(browser);
   const controls = new Map<string, ControlHint>();
   return {
@@ -640,7 +640,7 @@ function fieldKind(tag: string, type: string): FieldKind {
   }
 }
 
-/** Steel stores uploads inside the session, so the input gets that path over CDP. */
+/** The browser stores uploads inside the session, so the input gets that path over CDP. */
 async function uploadSessionPath(page: Page, id: string, filePath: string): Promise<void> {
   try {
     const cdp = await page.context().newCDPSession(page);

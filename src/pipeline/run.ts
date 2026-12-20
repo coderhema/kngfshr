@@ -14,11 +14,11 @@ import { isShortLink, isXHost, linksFromXHit, recentPostUrls, urlsInText } from 
 export interface PipelineDeps {
   search(request: JobSearchRequest): Promise<SearchHit[]>;
   fetchImpl?: typeof fetch;
-  /** TinyFish Fetch. Tried before a direct GET for YC job pages. */
+  /** Web fetch. Tried before a direct GET for YC job pages. */
   fetchPage?: (url: string) => Promise<string>;
   /** Board pages. At most five run. */
   expandBoard?: (url: string) => Promise<string[]>;
-  /** Optional official X API. Empty skips it. TinyFish Search still runs. */
+  /** Optional official X API. Empty skips it. Web search still runs. */
   xBearerToken?: string;
   now: number;
   budgetMs?: number;

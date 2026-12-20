@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { afterSubmitState, confirmed, EMAIL_CODE_LABEL, fillConfirmedApplication, isCodeBox, pageWall, profileFromTask, submitFilledPage, type PageField, type SteelPage } from "./fill.js";
+import { afterSubmitState, confirmed, EMAIL_CODE_LABEL, fillConfirmedApplication, isCodeBox, pageWall, profileFromTask, submitFilledPage, type PageField, type BrowserPage } from "./fill.js";
 import { screeningAnswer } from "./screening.js";
 
 const PROFILE = profileFromTask(
@@ -18,7 +18,7 @@ const PROFILE = profileFromTask(
   ].join("\n"),
 );
 
-describe("Steel form fill", () => {
+describe("browser form fill", () => {
   it("fills the profile, uploads the CV, and screenshots a real confirmation", async () => {
     const page = scripted({
       fields: [
@@ -106,7 +106,7 @@ describe("Steel form fill", () => {
     expect(extra.clicked).toEqual([]);
   });
 
-  it("continues after Steel clears a captcha", async () => {
+  it("continues after the browser clears a captcha", async () => {
     const page = scripted({
       fields: [],
       fieldsAfterWait: [{ id: "email", kind: "email", label: "Email", required: true }],
@@ -200,7 +200,7 @@ describe("Steel form fill", () => {
     expect(page.clicked).not.toContain("Submit");
   });
 
-  it("opens Apply Manually and treats the sign-in modal as a Steel handoff", async () => {
+  it("opens Apply Manually and treats the sign-in modal as a browser handoff", async () => {
     const page = workdayPage();
     const blocked = await fillConfirmedApplication(page, {
       startUrl: "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite/job/Engineer/JR2022645",
@@ -348,7 +348,7 @@ describe("Steel form fill", () => {
     const clicked: string[] = [];
     const filled: Array<[string, string]> = [];
     let opened = false;
-    const page: SteelPage = {
+    const page: BrowserPage = {
       async goto() {},
       url: () => "https://bloomberg.avature.net/careers/JobDetail/Software-Engineer/12345",
       async text() {
@@ -443,7 +443,7 @@ describe("Steel form fill", () => {
   });
 });
 
-function workdayPage(): SteelPage & { clicked: string[] } {
+function workdayPage(): BrowserPage & { clicked: string[] } {
   const clicked: string[] = [];
   let body = "Apply";
   return {
@@ -480,7 +480,7 @@ function workdayPage(): SteelPage & { clicked: string[] } {
   };
 }
 
-function gitlabScreen(): SteelPage & { selected: Map<string, string>; clicked: string[] } {
+function gitlabScreen(): BrowserPage & { selected: Map<string, string>; clicked: string[] } {
   const selected = new Map<string, string>();
   const clicked: string[] = [];
   const questions: PageField[] = [
@@ -578,7 +578,7 @@ function gitlabScreen(): SteelPage & { selected: Map<string, string>; clicked: s
   };
 }
 
-function greenhousePage(): SteelPage {
+function greenhousePage(): BrowserPage {
   return {
     async goto() {},
     url: () => "https://job-boards.greenhouse.io/gitlab/jobs/8843512002",
@@ -613,7 +613,7 @@ function scripted(input: {
   text?: string;
   afterWait?: string;
   after: string;
-}): SteelPage & { filled: Array<[string, string]>; uploaded: Array<[string, string]>; clicked: string[]; waits: number[] } {
+}): BrowserPage & { filled: Array<[string, string]>; uploaded: Array<[string, string]>; clicked: string[]; waits: number[] } {
   let body = input.text ?? "Apply for the role";
   const waits: number[] = [];
   const filled: Array<[string, string]> = [];
@@ -621,7 +621,7 @@ function scripted(input: {
   const clicked: string[] = [];
   let cleared = false;
   let fields = input.fields;
-  const page: SteelPage & { filled: Array<[string, string]>; uploaded: Array<[string, string]>; clicked: string[]; waits: number[] } = {
+  const page: BrowserPage & { filled: Array<[string, string]>; uploaded: Array<[string, string]>; clicked: string[]; waits: number[] } = {
     filled,
     uploaded,
     clicked,
@@ -749,7 +749,7 @@ describe("multi-step submit", () => {
     let step = 0;
     const clicks: string[] = [];
     let text = "Form";
-    const page: SteelPage = {
+    const page: BrowserPage = {
       goto: async () => undefined,
       url: () => "https://jobs.smartrecruiters.com/oneclick-ui/company/A/publication/x",
       text: async () => text,
@@ -856,7 +856,7 @@ describe("after Submit", () => {
     let body = "Your details";
     let fields: PageField[] = [{ id: "email", kind: "email", label: "Email", required: true }];
     const filled: Array<[string, string]> = [];
-    const page: SteelPage = {
+    const page: BrowserPage = {
       goto: async () => undefined,
       url: () => "https://jobs.example/apply",
       text: async () => body,
@@ -909,7 +909,7 @@ describe("after Submit", () => {
     let body = "Your details";
     let fields: PageField[] = [{ id: "email", kind: "email", label: "Email", required: true }];
     const filled: Array<[string, string]> = [];
-    const page: SteelPage = {
+    const page: BrowserPage = {
       goto: async () => undefined,
       url: () => (round >= 2 ? "https://jobs.example/apply/success" : "https://jobs.example/apply"),
       text: async () => body,

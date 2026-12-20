@@ -19,9 +19,7 @@ import QRCode from "qrcode";
 
 import { assertNever } from "./assert-never.js";
 import { KngfshrBot } from "./bot.js";
-import { SteelClient, steelFillApi } from "./steel/client.js";
-import { LocalChromeSessions, SteelFillSessions, type FillSessionSource } from "./jobs/fill-sessions.js";
-import { TinyFishBrowser } from "./tinyfish/browser.js";
+import { TinyBrowserFiller } from "./tinybrowser/filler.js";
 import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { HttpChatClient } from "./chat/client.js";
 import { CareerGuide } from "./chat/converse.js";
@@ -59,7 +57,7 @@ import { CatalogRefresher } from "./sources/refresh.js";
 import { createSource, DEFAULT_SOURCE_SPECS, loadSourceSpecs } from "./sources/registry.js";
 import type { SourceSpec } from "./sources/types.js";
 import { Store } from "./store.js";
-import { TinyFishClient, type TinyFish } from "./tinyfish/client.js";
+import { NoWebTools, type WebTools } from "./web/tools.js";
 import { modelSlotReader } from "./jobs/slot-model.js";
 import { metaCacheFile, startMetaCacheRefresh } from "./jobs/slow-board.js";
 import type { Logger, Reply } from "./types.js";
@@ -81,17 +79,15 @@ async function main(): Promise<void> {
   }
   const log = tapLogger(createLogger(config.logLevel));
   if (config.exaApiKey) {
-    log.info(`Exa is on for search, page reads, and extraction. TinyFish agent runs are ${config.tinyFishAgent && config.tinyFishApiKey ? "on (TINYFISH_AGENT=on)" : "off; Steel fills forms"}.`);
-  } else if (!config.tinyFishApiKey) {
-    log.warn("EXA_API_KEY and TINYFISH_API_KEY are empty. Public career-page APIs still refresh. Search and page reads need EXA_API_KEY.");
+    log.info("Exa is on for search, page reads, and extraction.");
+  } else {
+    log.warn("EXA_API_KEY is empty. Public career-page APIs still refresh. Search and page reads need EXA_API_KEY.");
   }
   const decisions = openDecisionClient(config, (message) => log.warn(message));
   if (decisions) log.info(`Decision scoring is on via ${config.decision.provider}.`);
   else log.info("Decision scoring is off. Ranking uses the local rules.");
   if (config.llamaApiKey) log.info("LlamaParse is on.");
   else log.info("LlamaParse is off. PDFs, DOCX, and OCR still read a CV locally.");
-  if (config.steelApiKey) log.info("Steel is on for student sign-in pages.");
-  else log.info("Steel is off. A login wall gets the guided handoff.");
   if (config.deepgramApiKey) log.info(`Deepgram is on for voice notes (${config.deepgramLanguage || "auto language"}).`);
   else log.warn("Deepgram is off. Voice notes get a type-it reply until DEEPGRAM_API_KEY is set.");
   log.info(chatStartupLine(config));
@@ -106,16 +102,8 @@ async function main(): Promise<void> {
   const held: { store: Store | null; morning: MorningPicks | null } = { store: null, morning: null };
   setEventSink((event) => held.store?.recordEvent(event, Date.now()));
   const outreachGate: { repo: OutreachRepo | null } = { repo: null };
-  // Exa reads the web when EXA_API_KEY is set. TinyFish only runs agents when TINYFISH_AGENT=on.
-  const tinyFishKey = config.exaApiKey && !config.tinyFishAgent ? "" : config.tinyFishApiKey;
   const exaClient = config.exaApiKey ? new ExaClient({ apiKey: config.exaApiKey, log }) : null;
-  const tinyfish: TinyFish = exaClient
-    ? new ExaWeb({
-        exa: exaClient,
-        agent: tinyFishKey ? new TinyFishClient({ apiKey: tinyFishKey, log }) : null,
-        log,
-      })
-    : new TinyFishClient({ apiKey: config.tinyFishApiKey, log });
+  const web: WebTools = exaClient ? new ExaWeb({ exa: exaClient, log }) : new NoWebTools();
   const vault = new CvVault(config.cvDir);
   const pairing = new PairBoard();
   let cvServer: Server | null = null;
@@ -240,18 +228,9 @@ async function main(): Promise<void> {
   else if (!outreachKey) log.info("Outreach email is off until OUTREACH_ENC_KEY is set (32 bytes, base64 or hex).");
   else log.info("Outreach email is on: students send from their own Gmail.");
   outreachGate.repo = outreachRepo;
-  const sessionMs = config.applySessionMinutes * 60_000;
-  // Form fill: TinyFish browser only with TINYFISH_AGENT=on (or no Exa key); otherwise Steel, then local Chrome (only when LOCAL_CHROME_PATH is set) when it can't open one.
-  const fillFallbacks: FillSessionSource[] = [];
-  if (config.steelApiKey) fillFallbacks.push(new SteelFillSessions({ api: steelFillApi(config.steelApiKey), log }));
-  const localChrome = (process.env.LOCAL_CHROME_PATH ?? "").trim();
-  if (localChrome) fillFallbacks.push(new LocalChromeSessions({ executablePath: localChrome, log }));
-  const browser = new ApplyBrowsers(
-    tinyFishKey || fillFallbacks.length > 0
-      ? new TinyFishBrowser({ apiKey: tinyFishKey, log, timeoutMs: sessionMs, fallbacks: fillFallbacks })
-      : null,
-    config.steelApiKey ? new SteelClient({ apiKey: config.steelApiKey, log, timeoutMs: sessionMs }) : null,
-  );
+  
+  // Form fill runs in the local tinybrowser daemon. A login wall gets the guided handoff.
+  const browser = new ApplyBrowsers(new TinyBrowserFiller({ log }), null);
   const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);
   if (stickers.length > 0) log.info(`Sticker pack has ${stickers.length} stickers.`);
   const pendingDocs = new Map<string, RawInbound>();
@@ -265,9 +244,8 @@ async function main(): Promise<void> {
   const refresher = new CatalogRefresher({
     store,
     client: new HttpSourceClient({
-      // Exa is pay-per-call, not TinyFish credits: discovery and blocked boards use it, capped and cached.
-      exa: config.exaApiKey ? tinyfish : null,
-      ...(process.env.BACKGROUND_TINYFISH === "on" && !config.exaApiKey ? { tinyfish } : {}),
+      // Exa is pay-per-call, not WebTools credits: discovery and blocked boards use it, capped and cached.
+      exa: config.exaApiKey ? web : null,
     }),
     sources,
     log,
@@ -288,7 +266,7 @@ async function main(): Promise<void> {
   refreshTimer = config.refreshMs > 0 ? setInterval(runRefresh, config.refreshMs) : undefined;
   slowRefresh = startMetaCacheRefresh({
     file: metaCacheFile(config.dataDir),
-    scrape: (config.exaApiKey || config.tinyFishApiKey) && process.env.BACKGROUND_TINYFISH === "on" ? (url) => tinyfish.scrapeMetaJobs?.(url) ?? Promise.resolve("") : null,
+    scrape: config.exaApiKey && process.env.BACKGROUND_SCRAPE === "on" ? (url) => web.scrapeMetaJobs?.(url) ?? Promise.resolve("") : null,
     log,
   });
 
@@ -307,7 +285,7 @@ async function main(): Promise<void> {
     store,
     ranker,
     limiter,
-    tinyfish,
+    web,
     vault,
     decisions,
     decisionCache,
@@ -341,7 +319,7 @@ async function main(): Promise<void> {
   const bot = new KngfshrBot({
     store,
     exa: exaClient,
-    tinyfish,
+    web: web,
     ranker,
     limiter,
     clock: { now: () => Date.now() },
@@ -550,7 +528,7 @@ function openCareerGuide(
   store: Store,
   ranker: DecisionRanker,
   limiter: RateLimiter,
-  tinyfish: TinyFish,
+  web: WebTools,
   vault: CvVault,
   decisions: DecisionClient | null,
   decisionCache: DecisionCache,
@@ -582,7 +560,7 @@ function openCareerGuide(
         limiter,
         config,
         now: Date.now(),
-        tinyfish,
+        web,
         browser,
         vault,
         classifyText: decisions
@@ -604,7 +582,7 @@ function openCareerGuide(
             await browser?.cancelApplication(browserRunId(running.runId));
             return;
           }
-          await tinyfish.cancelRun(running.runId);
+          // Only browser runs can be cancelled now.
         },
       }),
   });

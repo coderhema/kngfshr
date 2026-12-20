@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { Store } from "../store.js";
-import { TinyFishError, type FetchedPage, type JobPage, type TinyFish } from "../tinyfish/client.js";
+import { WebError, type FetchedPage, type JobPage, type WebTools } from "../web/tools.js";
 import { checkJobLink, jobLinkNextStep, jobLinkRequest, linkReportText, needLinkReport } from "./link.js";
 
 describe("jobLinkRequest", () => {
@@ -57,11 +57,11 @@ describe("linkReportText", () => {
 });
 
 describe("checkJobLink", () => {
-  it("saves a JSON-LD page without calling TinyFish", async () => {
+  it("saves a JSON-LD page without calling WebTools", async () => {
     const store = Store.open(":memory:");
     let inspected = 0;
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(async () => {
+      web: linkWeb(async () => {
         inspected += 1;
         return samplePage("https://jobs.example/data-intern");
       }),
@@ -90,11 +90,11 @@ describe("checkJobLink", () => {
     store.close();
   });
 
-  it("falls through to TinyFish when the HTML is only a block page", async () => {
+  it("falls through to WebTools when the HTML is only a block page", async () => {
     const store = Store.open(":memory:");
     let inspected = 0;
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(async () => {
+      web: linkWeb(async () => {
         inspected += 1;
         return samplePage("https://jobs.example/slow");
       }),
@@ -115,13 +115,13 @@ describe("checkJobLink", () => {
     const store = Store.open(":memory:");
     const notes: string[] = [];
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(async (_url, hooks) => {
+      web: linkWeb(async (_url, hooks) => {
         await hooks?.onStillReading?.({
           runId: "run-9",
           status: "TIMEOUT",
           partial: { title: "Ward nurse", company: "Kuda" },
         });
-        throw new TinyFishError("The job page took too long to open", "TIMEOUT", 0, "still running", "run-9", {
+        throw new WebError("The job page took too long to open", "TIMEOUT", 0, "still running", "run-9", {
           title: "Ward nurse",
           company: "Kuda",
         });
@@ -154,7 +154,7 @@ describe("checkJobLink", () => {
     const store = Store.open(":memory:");
     const order: string[] = [];
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(
+      web: linkWeb(
         async () => {
           order.push("agent");
           return samplePage("https://jobs.example/slow");
@@ -183,7 +183,7 @@ describe("checkJobLink", () => {
     const store = Store.open(":memory:");
     const order: string[] = [];
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(
+      web: linkWeb(
         async () => {
           order.push("agent");
           return samplePage("https://jobs.example/slow");
@@ -208,11 +208,11 @@ describe("checkJobLink", () => {
     store.close();
   });
 
-  it("asks TinyFish to inspect when the fast fetch is a challenge page", async () => {
+  it("asks WebTools to inspect when the fast fetch is a challenge page", async () => {
     const store = Store.open(":memory:");
     let inspected = 0;
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(async () => {
+      web: linkWeb(async () => {
         inspected += 1;
         return samplePage("https://jobs.example/role");
       }),
@@ -229,12 +229,12 @@ describe("checkJobLink", () => {
     store.close();
   });
 
-  it("reads a slow page with Steel when TinyFish times out", async () => {
+  it("reads a slow page through the browser when the web reader times out", async () => {
     const store = Store.open(":memory:");
     const html = `<title>Ward nurse</title><meta name="description" content="Entry-level ward nurse for students in Lagos, Nigeria.">`;
     const report = await checkJobLink({
-      tinyfish: linkTinyFish(async () => {
-        throw new TinyFishError("The job page took too long to open", "TIMEOUT", 0, "still running", "run-9");
+      web: linkWeb(async () => {
+        throw new WebError("The job page took too long to open", "TIMEOUT", 0, "still running", "run-9");
       }),
       store,
       userJid: "user",
@@ -282,7 +282,7 @@ function fetchedPosting(url: string): FetchedPage {
   };
 }
 
-function linkTinyFish(inspectJob: TinyFish["inspectJob"], readPosting?: TinyFish["readPosting"]): TinyFish {
+function linkWeb(inspectJob: WebTools["inspectJob"], readPosting?: WebTools["readPosting"]): WebTools {
   return {
     async search() {
       return [];
@@ -298,12 +298,5 @@ function linkTinyFish(inspectJob: TinyFish["inspectJob"], readPosting?: TinyFish
     async inspectApplication(url) {
       return { ...samplePage(url), blocker: "none", blockerNote: "", fields: [] };
     },
-    async startApplication() {
-      return { runId: "run-1" };
-    },
-    async getRun() {
-      return { runId: "run-1", status: "RUNNING" };
-    },
-    async cancelRun() {},
   };
 }

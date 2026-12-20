@@ -26,7 +26,7 @@ describe("chat fallback", () => {
   it("uses the local planner after a ChatError and skips the model for 10 minutes on HTTP 402", async () => {
     let now = NOW;
     const seen: string[] = [];
-    const { bot, tinyfish } = setup(
+    const { bot, web } = setup(
       {},
       {
         now: () => now,
@@ -44,7 +44,7 @@ describe("chat fallback", () => {
     const first = await bot.handle(message({ id: "q1", text: "Ward nurse in Lagos", timestamp: now }), BOT);
     expect(first.map((reply) => reply.text).join("\n")).not.toMatch(/hit an error/i);
     expect(seen).toEqual(["Ward nurse in Lagos"]);
-    expect(tinyfish.searches.length).toBeGreaterThan(0);
+    expect(web.searches.length).toBeGreaterThan(0);
     const before = seen.length;
     await bot.handle(message({ id: "q2", text: "data analyst in Berlin", timestamp: now }), BOT);
     expect(seen).toHaveLength(before);
@@ -141,7 +141,7 @@ describe("chat fallback", () => {
     const fourth = await bot.handle(message({ id: "d4", text: "!jobs nurse in Lagos", senderJid: lid, chatJid: lid }), BOT);
     expect(fourth).toEqual([]);
 
-    const { bot: edited, tinyfish: edits } = setup();
+    const { bot: edited, web: edits } = setup();
     const help = await edited.handle(message({ id: "m1", text: "!help" }), BOT);
     expect(help.length).toBeGreaterThan(0);
     const again = await edited.handle(message({ id: "m2", text: "!jobs nurse in Lagos", editedFromId: "m1" }), BOT);

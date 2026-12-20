@@ -5,7 +5,7 @@ import { toCatalogListing } from "../opportunities/normalize.js";
 import { parsePostedAt } from "../sources/posted.js";
 import type { CatalogListing, IngestedPosting } from "../opportunities/types.js";
 import type { Store } from "../store.js";
-import { explainTinyFish, TinyFishError, type JobPage, type TinyFish } from "../tinyfish/client.js";
+import { explainWebError, WebError, type JobPage, type WebTools } from "../web/tools.js";
 import type { Profile } from "../types.js";
 import { jobPageFromContent, pageFromPartial, readJobPageFast } from "./page.js";
 import { readPostingWithFetch } from "./read-posting.js";
@@ -26,7 +26,7 @@ export function jobLinkRequest(text: string): JobLinkRequest | null {
 }
 
 export async function checkJobLink(input: {
-  tinyfish: TinyFish;
+  web: WebTools;
   store: Store;
   userJid: string;
   url: string;
@@ -34,17 +34,17 @@ export async function checkJobLink(input: {
   audience: "dm" | "group";
   profile: Profile | null;
   fetchImpl?: typeof fetch;
-  /** A TinyFish browser session, when a posting is too slow for the fast read and the agent. */
+  /** A WebTools browser session, when a posting is too slow for the fast read and the agent. */
   pageBackup?: { readPage?(url: string): Promise<string | null> } | null;
-  /** Sends the "still reading" note while TinyFish keeps going. Typing should stay on around this call. */
+  /** Sends the "still reading" note while WebTools keeps going. Typing should stay on around this call. */
   onStillReading?: (text: string) => void | Promise<void>;
 }): Promise<string> {
   const fast = await readJobPageFast(input.url, input.fetchImpl);
   let page: JobPage | null = fast?.page ?? null;
-  if (!page) page = await readPostingWithFetch(input.tinyfish, input.url);
+  if (!page) page = await readPostingWithFetch(input.web, input.url);
   if (!page) {
     try {
-      page = await input.tinyfish.inspectJob(input.url, {
+      page = await input.web.inspectJob(input.url, {
         onStillReading: async (update) => {
           const partial = pageFromPartial(update.partial, input.url);
           if (partial) saveJobPage(input.store, input.userJid, partial, input.now);
@@ -52,8 +52,8 @@ export async function checkJobLink(input: {
         },
       });
     } catch (error) {
-      const timeout = error instanceof TinyFishError && error.code === "TIMEOUT";
-      const partial = timeout && error instanceof TinyFishError ? pageFromPartial(error.partial, input.url) : null;
+      const timeout = error instanceof WebError && error.code === "TIMEOUT";
+      const partial = timeout && error instanceof WebError ? pageFromPartial(error.partial, input.url) : null;
       if (partial) saveJobPage(input.store, input.userJid, partial, input.now);
       const recovered = await recoverSlowPage(input.pageBackup, input.url);
       if (recovered) {
@@ -65,7 +65,7 @@ export async function checkJobLink(input: {
           saved: Boolean(partial),
           title: partial?.title ?? "",
           company: partial?.company ?? "",
-          message: timeout ? jobLinkNextStep(input.url, partial) : explainTinyFish(error),
+          message: timeout ? jobLinkNextStep(input.url, partial) : explainWebError(error),
         });
       }
     }

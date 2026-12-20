@@ -1,8 +1,6 @@
 /**
  * Live apply dry-run. Stops before submit.
- * Uses the TinyFish Browser API when TINYFISH_API_KEY is set, otherwise the same
- * Playwright filler locally. Steel is used only when STEEL_API_KEY is set.
- * The key is never printed. Screenshots land in /opt/cursor/artifacts/apply-dry-run.
+ * Drives the same Playwright filler locally. Screenshots land in /opt/cursor/artifacts/apply-dry-run.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,10 +10,8 @@ import { chromium, type Browser, type Page } from "playwright-core";
 import { adaptPlaywrightPage, uploadFile } from "../src/jobs/browser-page.js";
 import { employerUrlFromPages, resolveLinkedInApply } from "../src/jobs/linkedin-apply.js";
 import { isLinkedInJobUrl } from "../src/jobs/search.js";
-import { signInMessage } from "../src/messages.js";
-import { boardSignIn, fillConfirmedApplication, pageWall, profileFromTask, type FieldAsk, type FillProfile, type FillResult } from "../src/steel/fill.js";
+import { boardSignIn, fillConfirmedApplication, pageWall, profileFromTask, type FieldAsk, type FillProfile, type FillResult } from "../src/browser/fill.js";
 import { silentLogger } from "../src/types.js";
-import { TinyFishBrowser } from "../src/tinyfish/browser.js";
 
 const OUT = "/opt/cursor/artifacts/apply-dry-run";
 const TASK = [
@@ -54,32 +50,23 @@ interface CaseReport {
 
 async function main(): Promise<void> {
   mkdirSync(OUT, { recursive: true });
-  const tinyfishKey = process.env.TINYFISH_API_KEY?.trim() ?? "";
-  const steelKey = process.env.STEEL_API_KEY?.trim() ?? "";
   const browser = await chromium.launch({ headless: true });
   const reports: CaseReport[] = [];
   try {
     const greenhouse = await greenhouseJob();
     reports.push(await fillPublic(browser, "greenhouse", greenhouse.url, greenhouse.title));
     const workday = await workdayJob();
-    reports.push(await signInCase(browser, workday.url, workday.title, steelKey));
+    reports.push(await signInCase(browser, workday.url, workday.title));
     const linkedIn = await linkedInOffsite(browser);
     reports.push(linkedIn);
   } finally {
     await browser.close();
   }
   const summary = {
-    tinyfish: tinyfishKey ? "key present, cloud browser not required for this local proof" : "TINYFISH_API_KEY is not set, so the same filler ran in local Chromium",
-    steel: steelKey ? "key present" : "STEEL_API_KEY is not set, so no live view URL was created",
     cases: reports,
   };
   writeFileSync(join(OUT, "report.json"), JSON.stringify(summary, null, 2));
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
-  if (tinyfishKey) {
-    const cloud = new TinyFishBrowser({ apiKey: tinyfishKey, log: silentLogger, timeoutMs: 60_000 });
-    const session = await cloud.readPage(reports[0]?.startUrl || "https://example.com");
-    process.stdout.write(`tinyfish read ${session ? "ok" : "failed"}\n`);
-  }
 }
 
 async function fillPublic(browser: Browser, name: string, url: string, title: string): Promise<CaseReport> {
@@ -110,7 +97,7 @@ async function fillPublic(browser: Browser, name: string, url: string, title: st
   return report;
 }
 
-async function signInCase(browser: Browser, url: string, title: string, steelKey: string): Promise<CaseReport> {
+async function signInCase(browser: Browser, url: string, title: string): Promise<CaseReport> {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const report = blank("workday-signin", url);
   try {
@@ -134,11 +121,9 @@ async function signInCase(browser: Browser, url: string, title: string, steelKey
     report.step = wall ? "sign_in" : "open_page";
     report.notes = wall ? `Detected ${wall} on ${page.url()} (started ${before}).` : `No sign-in wall after Apply. URL ${page.url()}.`;
     report.screenshot = await saveShot(page, "workday-after-apply");
-    if (wall && !steelKey) {
-      report.handoff = `STEEL_API_KEY is not set. The message that would be sent once Steel returns a live view: ${signInMessage(title, "https://api.steel.dev/v1/sessions/debug?sessionId=LIVE&interactive=true")}`;
-      report.error = "No Steel session was created.";
-    } else if (wall && steelKey) {
-      report.handoff = "Steel key is set. A live session was not opened by this local script; the bot opens it on a login wall.";
+    if (wall) {
+      report.handoff = `*${title}* needs an account. Open the employer page to sign in: ${page.url()}. I'll notice when you're in and keep filling. Reply *done* if I don't.`;
+      report.error = "A login wall stopped the fill. The guided handoff is sent instead of a live session.";
     }
     report.submitted = false;
     report.readyToSubmit = false;
@@ -173,8 +158,8 @@ async function linkedInOffsite(browser: Browser): Promise<CaseReport> {
       report.finalUrl = page.url();
       report.step = "sign_in";
       report.wall = "login";
-      report.handoff = `The offsite Apply click is behind a LinkedIn sign-in. ${signInMessage("Software Engineer, Intern", "https://api.steel.dev/v1/sessions/debug?sessionId=LIVE&interactive=true")}`;
-      report.error = "The guest page did not resolve an employer URL, and STEEL_API_KEY is not set.";
+      report.handoff = "The offsite Apply click is behind a LinkedIn sign-in. Open the employer page and sign in there.";
+      report.error = "The guest page did not resolve an employer URL.";
       return report;
     }
     await page.goto(resolved.url, { waitUntil: "domcontentloaded", timeout: 40_000 });

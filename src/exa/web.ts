@@ -1,13 +1,8 @@
 /**
  * Search, page reads, listing scrapes, and posting extraction through Exa.
- *
- * Every read uses Exa. Agent runs (startApplication,
- * getRun, cancelRun, confirmationImage) are not web reads: they go to the optional `agent`
- * (TinyFish) only when it is passed in, and fail with AGENT_DISABLED otherwise. Form filling is
- * done by the apply browser (Steel first), not here.
+ * Every read uses Exa; form filling is done by the apply browser.
  */
 
-import type { ProxyCountry } from "../config.js";
 import { jobPageFromContent } from "../jobs/page.js";
 import { SEARCH_EXCLUDE_DOMAINS, type JobSearchRequest } from "../jobs/search.js";
 import {
@@ -18,7 +13,7 @@ import {
   META_JOBS_SCHEMA,
   PAGE_STATUS_RULES,
   POSTING_FIELDS,
-  TinyFishError,
+  WebError,
   listingsToMarkdown,
   readApplicationForm,
   readJobPage,
@@ -30,9 +25,9 @@ import {
   type FetchOptions,
   type InspectHooks,
   type JobPage,
-  type TinyFish,
-} from "../tinyfish/client.js";
-import { silentLogger, type Logger, type RunSnapshot, type SearchHit } from "../types.js";
+  type WebTools,
+} from "../web/tools.js";
+import { silentLogger, type Logger, type SearchHit } from "../types.js";
 import { ExaError, summaryObject, type ExaClient, type ExaContentsOptions, type ExaResult, type ExaStatus } from "./client.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -70,13 +65,11 @@ const META_SUMMARY = [
 
 export interface ExaWebOptions {
   exa: ExaClient;
-  /** TinyFish agent, only when TINYFISH_AGENT=on. Null keeps every agent call off. */
-  agent?: TinyFish | null;
   log?: Logger;
   now?: () => number;
 }
 
-export class ExaWeb implements TinyFish {
+export class ExaWeb implements WebTools {
   constructor(private readonly options: ExaWebOptions) {}
 
   async search(request: JobSearchRequest): Promise<SearchHit[]> {
@@ -90,7 +83,7 @@ export class ExaWeb implements TinyFish {
       return hits;
     } catch (error) {
       this.warn(`Exa search failed status=${errorTag(error)} ms=${this.now() - started}`);
-      throw asTinyFishError(error);
+      throw asWebError(error);
     }
   }
 
@@ -127,7 +120,7 @@ export class ExaWeb implements TinyFish {
       parsed = toBatch(batch, await this.options.exa.contents(batch, exaOptions));
     } catch (error) {
       this.warn(`Exa contents failed status=${errorTag(error)} ms=${this.now() - started}`);
-      throw asTinyFishError(error);
+      throw asWebError(error);
     }
     this.note(`Exa contents urls=${batch.length} ok=${parsed.pages.length} errors=${parsed.errors.length} ms=${this.now() - started}`);
     return parsed;
@@ -164,11 +157,11 @@ export class ExaWeb implements TinyFish {
       const result = results[0];
       if (result && (result.text.trim() || result.links.length > 0)) return withAnchors(result);
       const failed = statuses.find((status) => status.status === "error");
-      if (failed) throw new TinyFishError("Exa could not fetch that page", statusCode(failed), failed.httpStatusCode ?? 200);
+      if (failed) throw new WebError("Exa could not fetch that page", statusCode(failed), failed.httpStatusCode ?? 200);
       return "";
     } catch (error) {
-      if (error instanceof TinyFishError) throw error;
-      throw asTinyFishError(error);
+      if (error instanceof WebError) throw error;
+      throw asWebError(error);
     }
   }
 
@@ -193,7 +186,7 @@ export class ExaWeb implements TinyFish {
     }
     const page = summary?.result.text ? jobPageFromContent(pageDocument(summary.result), url) : null;
     if (page) return page;
-    throw new TinyFishError("The job page could not be read", "NOT_A_POSTING", 200);
+    throw new WebError("The job page could not be read", "NOT_A_POSTING", 200);
   }
 
   async inspectApplication(url: string, _hooks?: InspectHooks): Promise<ApplicationForm> {
@@ -205,35 +198,12 @@ export class ExaWeb implements TinyFish {
     }
     const page = summary?.result.text ? jobPageFromContent(pageDocument(summary.result), url) : null;
     if (page) return { ...page, blocker: "none", blockerNote: "", fields: [] };
-    throw new TinyFishError("The application page could not be read", "NOT_A_POSTING", 200);
-  }
-
-  async startApplication(input: { url: string; goal: string; proxyCountry: ProxyCountry | null }): Promise<{ runId: string }> {
-    return this.agentOrThrow().startApplication(input);
-  }
-
-  async getRun(runId: string): Promise<RunSnapshot> {
-    return this.agentOrThrow().getRun(runId);
-  }
-
-  async cancelRun(runId: string): Promise<void> {
-    const agent = this.options.agent;
-    if (agent) await agent.cancelRun(runId);
-  }
-
-  async confirmationImage(runId: string): Promise<Uint8Array | null> {
-    return (await this.options.agent?.confirmationImage?.(runId)) ?? null;
-  }
-
-  private agentOrThrow(): TinyFish {
-    const agent = this.options.agent;
-    if (!agent) throw new TinyFishError("Agent runs are off; the apply browser fills forms", "AGENT_DISABLED", 0);
-    return agent;
+    throw new WebError("The application page could not be read", "NOT_A_POSTING", 200);
   }
 
   /**
    * One /contents call with a JSON-schema summary plus page text, fresh within the hour.
-   * Throws a TinyFishError page code when Exa reports the page missing or blocked.
+   * Throws a WebError page code when Exa reports the page missing or blocked.
    */
   private async summarize(
     url: string,
@@ -253,7 +223,7 @@ export class ExaWeb implements TinyFish {
       });
     } catch (error) {
       this.warn(`Exa summary failed status=${errorTag(error)} ms=${this.now() - started}`);
-      throw asTinyFishError(error);
+      throw asWebError(error);
     }
     const result = response.results[0];
     const failed = response.statuses.find((status) => status.status === "error");
@@ -262,7 +232,7 @@ export class ExaWeb implements TinyFish {
       if (failed) {
         const code = statusCode(failed);
         if (code) {
-          throw new TinyFishError("Exa could not read that page", code, failed.httpStatusCode ?? 200);
+          throw new WebError("Exa could not read that page", code, failed.httpStatusCode ?? 200);
         }
       }
       return null;
@@ -346,7 +316,7 @@ export function statusCode(status: ExaStatus): string {
   return status.tag || "FETCH_FAILED";
 }
 
-function asTinyFishError(error: unknown): unknown {
+function asWebError(error: unknown): unknown {
   if (error instanceof ExaError) {
     const code =
       error.status === 402 || error.tag === "COOLING_DOWN"
@@ -354,14 +324,14 @@ function asTinyFishError(error: unknown): unknown {
         : error.status === 429
           ? "RATE_LIMIT_EXCEEDED"
           : error.tag;
-    return new TinyFishError(error.message, code, error.status);
+    return new WebError(error.message, code, error.status);
   }
   return error;
 }
 
 function errorTag(error: unknown): string {
   if (error instanceof ExaError) return error.tag;
-  if (error instanceof TinyFishError) return error.code;
+  if (error instanceof WebError) return error.code;
   return "error";
 }
 

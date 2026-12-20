@@ -11,7 +11,7 @@ import { RateLimiter } from "./rate-limit.js";
 import { RuleRanker } from "./rank/rule-ranker.js";
 import { posting } from "./sources/posting.js";
 import type { Store } from "./store.js";
-import type { TinyFish } from "./tinyfish/client.js";
+import type { WebTools } from "./web/tools.js";
 import { BOT, NOW, USER, message, saveRichProfile, setup, signInBrowser } from "./testing/bot-harness.js";
 import type { Reply } from "./types.js";
 
@@ -77,7 +77,7 @@ function harness() {
   let now = NOW;
   const model = new TranscriptModel();
   const late: Reply[][] = [];
-  const holder: { store: Store | null; tinyfish: TinyFish | null } = { store: null, tinyfish: null };
+  const holder: { store: Store | null; web: WebTools | null } = { store: null, web: null };
   const guide = new CareerGuide({
     client: model,
     system: "persona",
@@ -91,7 +91,7 @@ function harness() {
         limiter: new RateLimiter(),
         config: configForTests(),
         now,
-        tinyfish: holder.tinyfish,
+        web: holder.web,
         audience: turn.audience,
         allowSubmit: turn.allowSubmit,
         allowDelete: turn.allowDelete,
@@ -105,7 +105,7 @@ function harness() {
   });
   const built = setup({}, { chat: guide, now: () => now, deliverNow: (replies) => void late.push(replies) });
   holder.store = built.store;
-  holder.tinyfish = built.tinyfish;
+  holder.web = built.web;
   seedSoftware(built.store);
   let turn = 0;
   async function say(text: string, from = USER): Promise<string> {
@@ -198,7 +198,7 @@ describe("live transcript replay", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    chat.tinyfish.search = async () => {
+    chat.web.search = async () => {
       await gate;
       return [];
     };
@@ -226,8 +226,8 @@ describe("live transcript replay", () => {
 
   it("replays a remembered search, a LinkedIn intern list, and a name plus email handoff", async () => {
     const session = signInBrowser();
-    const { bot, store, tinyfish } = setup({}, { catalog: false, browser: session.browser });
-    const client: TinyFish = tinyfish;
+    const { bot, store, web } = setup({}, { catalog: false, browser: session.browser });
+    const client: WebTools = web;
     const linkedIn = "https://www.linkedin.com/jobs/view/software-engineer-intern-1001";
     store.upsertCatalog([
       toCatalogListing(
@@ -259,7 +259,7 @@ describe("live transcript replay", () => {
         NOW,
       ),
     ]);
-    tinyfish.hits = [];
+    web.hits = [];
     client.readPosting = async () => null;
     store.saveSearchDraft(
       USER,
@@ -317,7 +317,7 @@ describe("live transcript replay", () => {
     expect(ask).toContain("cover note");
     expect(ask.toLowerCase()).not.toContain("password");
     expect(session.opened).toEqual([]);
-    expect(tinyfish.started).toEqual([]);
+    expect(web.started).toEqual([]);
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
   });
 });

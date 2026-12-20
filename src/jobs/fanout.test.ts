@@ -10,7 +10,7 @@ import { RuleRanker } from "../rank/rule-ranker.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
 import type { Profile, SearchHit } from "../types.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import { liveSearchRequests } from "./careers.js";
 import { mergeSearchQuery } from "./constraints.js";
 import { SEARCH_CONCURRENCY, dedupeRanked, findRankedListings, type PublicJobSources } from "./find.js";
@@ -31,7 +31,7 @@ const QUERY: OpportunityQuery = {
   programme: null,
 };
 
-function liveSearch(search: TinyFish["search"]): TinyFish {
+function liveSearch(search: WebTools["search"]): WebTools {
   return {
     search,
     fetchPage: async () => "",
@@ -42,9 +42,6 @@ function liveSearch(search: TinyFish["search"]): TinyFish {
     inspectApplication: async () => {
       throw new Error("not used");
     },
-    startApplication: async () => ({ runId: "run" }),
-    getRun: async () => ({ runId: "run", status: "COMPLETED" }),
-    cancelRun: async () => {},
   };
 }
 
@@ -130,7 +127,7 @@ describe("fan-out search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => [
+      web: liveSearch(async () => [
         {
           title: "Software Engineer",
           siteName: "Meta",
@@ -212,7 +209,7 @@ describe("fan-out search", () => {
     const outcome = await runStudentSearch({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       limiter: new RateLimiter(),
       config: configForTests(),
       userJid: USER,
@@ -252,7 +249,7 @@ describe("fan-out search", () => {
     const named = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       sources: null,
       query: { ...QUERY, location: "New York", country: "US" },
       student: signalsFromProfile(profile("NG")),
@@ -264,7 +261,7 @@ describe("fan-out search", () => {
     const open = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       sources: null,
       query: QUERY,
       student: signalsFromProfile(null),
@@ -291,7 +288,7 @@ describe("fan-out search", () => {
     const slow = await runStudentSearch({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => hanging),
+      web: liveSearch(async () => hanging),
       limiter: new RateLimiter(),
       config: configForTests(),
       userJid: USER,
@@ -308,7 +305,7 @@ describe("fan-out search", () => {
     const done = await runStudentSearch({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => []),
+      web: liveSearch(async () => []),
       limiter: new RateLimiter(),
       config: configForTests(),
       userJid: USER,
@@ -323,7 +320,7 @@ describe("fan-out search", () => {
     store.close();
   });
 
-  it("runs at most four TinyFish searches at once and still merges the rest", async () => {
+  it("runs at most four WebTools searches at once and still merges the rest", async () => {
     const store = Store.open(":memory:");
     let active = 0;
     let peak = 0;
@@ -331,7 +328,7 @@ describe("fan-out search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => {
+      web: liveSearch(async () => {
         calls += 1;
         active += 1;
         peak = Math.max(peak, active);
@@ -358,7 +355,7 @@ describe("fan-out search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => [
+      web: liveSearch(async () => [
         {
           title: "Software Engineer",
           siteName: "Airbnb",
@@ -408,7 +405,7 @@ describe("fan-out search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => [
+      web: liveSearch(async () => [
         {
           title: "Software Engineer",
           siteName: "Stripe",

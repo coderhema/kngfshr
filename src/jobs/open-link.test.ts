@@ -152,7 +152,7 @@ describe("probeApplyLink", () => {
     expect(missing).toEqual({ ok: false, url: "", dead: false });
   });
 
-  it("validates a blocked Meta host with TinyFish Fetch", async () => {
+  it("validates a blocked Meta host with web fetch", async () => {
     const file = join(mkdtempSync(join(tmpdir(), "kngfshr-meta-")), "slow-boards.json");
     writeSlowBoardJobs(file, []);
     useSlowBoardCache(file);
@@ -240,7 +240,7 @@ describe("WhatsApp results links", () => {
     const outcome = await runStudentSearch({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       limiter: new RateLimiter(),
       config: configForTests(),
       userJid: "student@s.whatsapp.net",

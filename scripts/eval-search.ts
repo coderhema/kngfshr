@@ -3,7 +3,7 @@
  *
  *   npm run eval:search
  *
- * Reads TINYFISH_API_KEY from the environment or .env. The key is never printed.
+ * Reads EXA_API_KEY from the environment or .env. The key is never printed.
  * Exits 2 when the key is missing. Nothing is called in that case.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -22,7 +22,9 @@ import { signalsFromProfile } from "../src/opportunities/student.js";
 import type { OpportunityQuery } from "../src/opportunities/types.js";
 import { RuleRanker } from "../src/rank/rule-ranker.js";
 import { Store } from "../src/store.js";
-import { TinyFishClient, TinyFishError } from "../src/tinyfish/client.js";
+import { ExaClient } from "../src/exa/client.js";
+import { ExaWeb } from "../src/exa/web.js";
+import { WebError } from "../src/web/tools.js";
 import { silentLogger } from "../src/types.js";
 
 const QUERIES = [
@@ -40,11 +42,11 @@ const QUERIES = [
 ];
 
 loadEnvFile(".env");
-const apiKey = process.env.TINYFISH_API_KEY?.trim() ?? "";
+const apiKey = process.env.EXA_API_KEY?.trim() ?? "";
 const args = parseEvalArgs(process.argv.slice(2));
 
 if (!apiKey) {
-  const note = "TINYFISH_API_KEY is not set";
+  const note = "EXA_API_KEY is not set";
   writeJson(args, args.queries.map((query) => emptyRow(query, note)));
   process.stdout.write(
     table(
@@ -56,7 +58,7 @@ if (!apiKey) {
   process.exit(2);
 }
 
-const client = new TinyFishClient({ apiKey, log: silentLogger });
+const client = new ExaWeb({ exa: new ExaClient({ apiKey, log: silentLogger }), log: silentLogger });
 const queries = args.queries;
 const rows: string[][] = [];
 const jsonRows: EvalJsonRow[] = [];
@@ -77,7 +79,7 @@ for (const text of queries) {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: client,
+      web: client,
       sources: publicSourcesForRuntime(),
       query,
       student: signalsFromProfile(null),
@@ -232,7 +234,7 @@ function hostOf(url: string): string {
 }
 
 function describe(error: unknown): string {
-  if (error instanceof TinyFishError) return `${error.code}${error.status ? ` HTTP ${error.status}` : ""}`;
+  if (error instanceof WebError) return `${error.code}${error.status ? ` HTTP ${error.status}` : ""}`;
   return error instanceof Error ? error.name : "error";
 }
 

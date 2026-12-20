@@ -7,7 +7,7 @@ import { posting } from "../sources/posting.js";
 import { DEFAULT_SOURCE_SPECS } from "../sources/registry.js";
 import { Store } from "../store.js";
 import type { SearchHit } from "../types.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import { companyMatches, parseSearchText } from "./constraints.js";
 import { findRankedListings, type PublicJobSources } from "./find.js";
 import { publicSourcesForRuntime } from "./public.js";
@@ -130,7 +130,7 @@ describe("Bloomberg UK internships", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: fakeTinyfish([LONDON, NEW_YORK, STALE, UPDATED, ...JUNK], searches),
+      web: fakeWeb([LONDON, NEW_YORK, STALE, UPDATED, ...JUNK], searches),
       sources: sources(seen, [
         {
           title: "Summer Analyst Internship",
@@ -170,7 +170,7 @@ describe("Bloomberg UK internships", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: fakeTinyfish(JUNK),
+      web: fakeWeb(JUNK),
       sources: sources([], []),
       query: queryFrom(QUERY),
       student: signalsFromProfile(null),
@@ -200,7 +200,7 @@ describe("worldwide search", () => {
       country: "US",
     });
 
-    const general = DEFAULT_SOURCE_SPECS.find((item) => item.id === "tinyfish:discovery");
+    const general = DEFAULT_SOURCE_SPECS.find((item) => item.id === "discovery");
     expect(general?.country).toBe("");
     expect(general?.query.toLowerCase()).not.toMatch(/nigeria|emea/);
     const queries = DEFAULT_SOURCE_SPECS.filter((item) => item.adapter === "discovery").map((item) => item.query);
@@ -230,7 +230,7 @@ describe("worldwide search", () => {
     const open = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       sources: null,
       query: queryFrom("software internships"),
       student: signalsFromProfile(null),
@@ -241,7 +241,7 @@ describe("worldwide search", () => {
     const unitedStates = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       sources: null,
       query: queryFrom("software internships in New York"),
       student: signalsFromProfile(null),
@@ -252,7 +252,7 @@ describe("worldwide search", () => {
     const uk = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: null,
+      web: null,
       sources: null,
       query: queryFrom("software internships in the UK"),
       student: signalsFromProfile(null),
@@ -307,7 +307,7 @@ function sources(seen: OpportunityProbe[], linkedinHits: SearchHit[]): PublicJob
   };
 }
 
-function fakeTinyfish(hits: SearchHit[], searches: string[] = []): TinyFish {
+function fakeWeb(hits: SearchHit[], searches: string[] = []): WebTools {
   return {
     async search(request) {
       searches.push([request.query, ...(request.includeDomains ?? []).map((host) => `include:${host}`)].join(" "));
@@ -325,13 +325,6 @@ function fakeTinyfish(hits: SearchHit[], searches: string[] = []): TinyFish {
     async inspectApplication(url) {
       return { ...emptyPage(url), blocker: "none", blockerNote: "", fields: [] };
     },
-    async startApplication() {
-      return { runId: "run" };
-    },
-    async getRun() {
-      return { runId: "run", status: "COMPLETED" };
-    },
-    async cancelRun() {},
   };
 }
 

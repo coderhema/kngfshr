@@ -91,7 +91,7 @@ export const INTENT_QUESTIONS: Record<string, DecisionQuestion> = {
 export const STEER_QUESTIONS: Record<string, DecisionQuestion> = {
   next: {
     type: "choice",
-    instructions: "TinyFish was filling a job application. What should happen with this run?",
+    instructions: "The browser was filling a job application. What should happen with this run?",
     criteria: {
       proceed: "Accept this result. The form was submitted, or the failure is final.",
       retry: "A temporary page, upload, or network problem. One more attempt could succeed.",

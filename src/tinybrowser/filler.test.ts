@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+
+import { silentLogger } from "../types.js";
+import { TinyBrowserFiller } from "./filler.js";
+
+function heldPage(text = "Please sign in to continue", url = "https://jobs.example/login") {
+  return {
+    goto: async () => undefined,
+    click: async () => false,
+    fields: async () => [],
+    text: async () => text,
+    url: () => url,
+    wait: async () => undefined,
+  };
+}
+
+function fillerFor(page: Record<string, unknown>, closed: string[] = []) {
+  const live = { ...page, close: async () => closed.push("page") };
+  return new TinyBrowserFiller({
+    log: silentLogger,
+    connect: async () =>
+      ({
+        isConnected: () => true,
+        contexts: () => [{ newPage: async () => live }],
+      }) as never,
+    openPage: () => page as never,
+  });
+}
+
+describe("TinyBrowserFiller", () => {
+  it("holds on a login wall, reports the run, and releases the page on cancel", async () => {
+    const closed: string[] = [];
+    const filler = fillerFor(heldPage(), closed);
+    const started = await filler.startApplication({ task: "Apply", startUrl: "https://jobs.example/login" });
+    expect(started?.taskId).toBe("tinybrowser:1");
+    await filler.settle();
+    const run = await filler.applicationRun(started?.taskId ?? "");
+    expect(run?.status).toBe("COMPLETED");
+    expect(run?.result).toMatchObject({ blocker: "login" });
+    await filler.cancelApplication(started?.taskId ?? "");
+    expect(closed).toEqual(["page"]);
+  });
+
+  it("reads a page in a fresh page and closes it afterwards", async () => {
+    const closed: string[] = [];
+    const page = { goto: async () => undefined, content: async () => "<html>hello</html>", close: async () => closed.push("page") };
+    const filler = new TinyBrowserFiller({
+      log: silentLogger,
+      connect: async () =>
+        ({
+          isConnected: () => true,
+          contexts: () => [{ newPage: async () => page }],
+        }) as never,
+    });
+    expect(await filler.readPage("https://jobs.example/1")).toBe("<html>hello</html>");
+    expect(closed).toEqual(["page"]);
+  });
+
+  it("reports a failure when the daemon cannot be reached", async () => {
+    const filler = new TinyBrowserFiller({
+      log: silentLogger,
+      daemon: { ensure: async () => "http://127.0.0.1:1" } as never,
+      connect: async () => {
+        throw new Error("connect refused");
+      },
+    });
+    expect(await filler.startApplication({ task: "Apply", startUrl: "https://jobs.example/1" })).toBeNull();
+    expect(filler.startFailure()).toContain("tinybrowser failed to open a page");
+  });
+});

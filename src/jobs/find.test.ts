@@ -7,7 +7,7 @@ import { RuleRanker } from "../rank/rule-ranker.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
 import type { SearchHit } from "../types.js";
-import type { FetchedPage, TinyFish } from "../tinyfish/client.js";
+import type { FetchedPage, WebTools } from "../web/tools.js";
 import { dedupeRanked, findRankedListings } from "./find.js";
 
 const NOW = 1_700_000_000_000;
@@ -32,7 +32,7 @@ describe("dedupeRanked", () => {
     );
     const tracked = toCatalogListing(
       posting({
-        sourceId: "tinyfish:live",
+        sourceId: "web:live",
         externalId: "2",
         title: "Ward nurse copy",
         organisation: "Other",
@@ -113,7 +113,7 @@ describe("dedupeRanked", () => {
     );
     const newer = toCatalogListing(
       posting({
-        sourceId: "tinyfish:live",
+        sourceId: "web:live",
         externalId: "new",
         title: "Data Analyst",
         organisation: "Acme",
@@ -191,7 +191,7 @@ describe("findRankedListings", () => {
   it("stores a live apply link when the local catalog is empty", async () => {
     const store = Store.open(":memory:");
     const searches: string[] = [];
-    const tinyfish = fakeTinyfish(
+    const web = fakeWeb(
       [
         {
           title: "Lab analyst",
@@ -205,7 +205,7 @@ describe("findRankedListings", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish,
+      web,
       query: { role: "analyst", location: "", type: null, country: null, level: null, remoteOnly: true, company: "", programme: null },
       student: signalsFromProfile(null),
       now: NOW,
@@ -218,7 +218,7 @@ describe("findRankedListings", () => {
     store.close();
   });
 
-  it("keeps the local list when TinyFish search fails", async () => {
+  it("keeps the local list when WebTools search fails", async () => {
     const store = Store.open(":memory:");
     store.upsertCatalog([
       toCatalogListing(
@@ -237,8 +237,8 @@ describe("findRankedListings", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: {
-        ...fakeTinyfish([]),
+      web: {
+        ...fakeWeb([]),
         async search() {
           throw new Error("down");
         },
@@ -257,7 +257,7 @@ describe("findRankedListings", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: fakeTinyfish([{ title: "Home", siteName: "board", url: "https://example.com/jobs", snippet: "" }]),
+      web: fakeWeb([{ title: "Home", siteName: "board", url: "https://example.com/jobs", snippet: "" }]),
       query: { role: "nurse", location: "", type: null, country: null, level: null, remoteOnly: false, company: "", programme: null },
       student: signalsFromProfile(null),
       now: NOW,
@@ -272,7 +272,7 @@ describe("findRankedListings", () => {
     store.upsertCatalog([
       toCatalogListing(
         posting({
-          sourceId: "tinyfish:discovery",
+          sourceId: "web:discovery",
           externalId: "indeed",
           title: "Internships for international students",
           organisation: "Indeed",
@@ -288,7 +288,7 @@ describe("findRankedListings", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: fakeTinyfish(
+      web: fakeWeb(
         [
           {
             title: "Internships for international students",
@@ -320,7 +320,7 @@ describe("findRankedListings", () => {
     const store = Store.open(":memory:");
     const order: string[] = [];
     const linkedIn = "https://www.linkedin.com/jobs/view/react-developer-123?utm_source=wa&fbclid=abc";
-    const tinyfish = fakeTinyfish([
+    const web = fakeWeb([
       {
         title: "React developer",
         siteName: "Acme",
@@ -328,19 +328,19 @@ describe("findRankedListings", () => {
         snippet: "Frontend React role in Lagos",
       },
     ]);
-    tinyfish.readPosting = async (url) => {
+    web.readPosting = async (url) => {
       order.push(`fetch:${url}`);
       return fetchedLive(url);
     };
-    const inspect = tinyfish.inspectJob.bind(tinyfish);
-    tinyfish.inspectJob = async (url) => {
+    const inspect = web.inspectJob.bind(web);
+    web.inspectJob = async (url) => {
       order.push(`agent:${url}`);
       return inspect(url);
     };
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish,
+      web,
       query: { role: "frontend", location: "Lagos", type: null, country: "NG", level: null, remoteOnly: false, company: "", programme: null },
       student: signalsFromProfile(null),
       now: NOW,
@@ -354,7 +354,7 @@ describe("findRankedListings", () => {
     const store = Store.open(":memory:");
     const linkedIn = "https://www.linkedin.com/jobs/view/react-developer-123";
     const reads: string[] = [];
-    const tinyfish = fakeTinyfish([
+    const web = fakeWeb([
       {
         title: "React developer",
         siteName: "LinkedIn",
@@ -362,14 +362,14 @@ describe("findRankedListings", () => {
         snippet: "Frontend React role in Lagos",
       },
     ]);
-    tinyfish.readPosting = async (url) => {
+    web.readPosting = async (url) => {
       reads.push(url);
       return fetchedLive(url);
     };
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish,
+      web,
       query: { role: "frontend", location: "Lagos", type: null, country: "NG", level: null, remoteOnly: false, company: "", programme: null },
       student: signalsFromProfile(null),
       now: NOW,
@@ -393,7 +393,7 @@ function fetchedLive(url: string): FetchedPage {
   };
 }
 
-function fakeTinyfish(hits: SearchHit[], searches: string[] = []): TinyFish {
+function fakeWeb(hits: SearchHit[], searches: string[] = []): WebTools {
   return {
     async search(request) {
       searches.push(request.query);
@@ -436,12 +436,5 @@ function fakeTinyfish(hits: SearchHit[], searches: string[] = []): TinyFish {
         fields: [],
       };
     },
-    async startApplication() {
-      return { runId: "run" };
-    },
-    async getRun() {
-      return { runId: "run", status: "COMPLETED" };
-    },
-    async cancelRun() {},
   };
 }

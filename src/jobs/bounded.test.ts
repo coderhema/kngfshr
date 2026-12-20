@@ -9,7 +9,7 @@ import { RateLimiter } from "../rate-limit.js";
 import { RuleRanker } from "../rank/rule-ranker.js";
 import { posting } from "../sources/posting.js";
 import { Store } from "../store.js";
-import type { TinyFish } from "../tinyfish/client.js";
+import type { WebTools } from "../web/tools.js";
 import type { SearchHit } from "../types.js";
 import { findRankedListings } from "./find.js";
 import { emptyDraft } from "./search-draft.js";
@@ -18,7 +18,7 @@ import { runStudentSearch } from "./student-search.js";
 const NOW = 1_700_000_000_000;
 const NEVER = new Promise<never>(() => {});
 
-function liveSearch(search: TinyFish["search"]): TinyFish {
+function liveSearch(search: WebTools["search"]): WebTools {
   return {
     search,
     fetchPage: async () => "",
@@ -29,9 +29,6 @@ function liveSearch(search: TinyFish["search"]): TinyFish {
     inspectApplication: async () => {
       throw new Error("not used");
     },
-    startApplication: async () => ({ runId: "run" }),
-    getRun: async () => ({ runId: "run", status: "COMPLETED" }),
-    cancelRun: async () => {},
   };
 }
 
@@ -45,7 +42,7 @@ describe("bounded live search", () => {
     const found = await findRankedListings({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => NEVER),
+      web: liveSearch(async () => NEVER),
       sources: { linkedin: async () => [hit], boards: async () => NEVER },
       query: QUERY,
       student: signalsFromProfile(null),
@@ -67,7 +64,7 @@ describe("bounded live search", () => {
     const outcome = await runStudentSearch({
       store,
       ranker: new RuleRanker(),
-      tinyfish: liveSearch(async () => {
+      web: liveSearch(async () => {
         await gate;
         return [];
       }),
@@ -101,7 +98,7 @@ describe("bounded live search", () => {
     const outcome = await runStudentSearch({
       store,
       ranker: failing,
-      tinyfish: null,
+      web: null,
       limiter: new RateLimiter(),
       config: configForTests(),
       userJid: "student@s.whatsapp.net",

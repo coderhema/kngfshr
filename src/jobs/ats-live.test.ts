@@ -412,7 +412,7 @@ describe("ATS readers", () => {
   it("reads a Meta title from og:title, then JSON-LD, and does not call the agent", async () => {
     const meta = curatedBoard("Meta");
     if (!meta) throw new Error("missing Meta");
-    const search = readFileSync(new URL("./fixtures/meta-tinyfish.md", import.meta.url), "utf8");
+    const search = readFileSync(new URL("./fixtures/meta-web.md", import.meta.url), "utf8");
     const detail = readFileSync(new URL("./fixtures/meta-detail-eeo.html", import.meta.url), "utf8");
     expect(parseMetaJobs(search)).toEqual([]);
     const pages: string[] = [];

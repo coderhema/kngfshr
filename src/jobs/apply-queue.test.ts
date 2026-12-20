@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  chooseProvider,
   etaMinutes,
-  fallbackProvider,
   lagosStamp,
   proofCaption,
   queueNotice,
@@ -13,18 +11,8 @@ import {
   unconfirmedText,
 } from "./apply-queue.js";
 
-const empty = { success: 0, failure: 0 };
 
 describe("apply queue", () => {
-  it("keeps TinyFish first until Steel wins more often", () => {
-    const both = ["tinyfish", "browser"] as const;
-    expect(chooseProvider({ tinyfish: empty, browser: empty }, both)).toBe("tinyfish");
-    expect(chooseProvider({ tinyfish: { success: 1, failure: 1 }, browser: { success: 1, failure: 1 } }, both)).toBe("tinyfish");
-    expect(chooseProvider({ tinyfish: { success: 1, failure: 3 }, browser: { success: 3, failure: 1 } }, both)).toBe("browser");
-    expect(fallbackProvider("browser", both)).toBe("tinyfish");
-    expect(fallbackProvider("tinyfish", ["tinyfish"])).toBeNull();
-  });
-
   it("estimates the wait from the queue position and the session length", () => {
     expect(etaMinutes(1, 2, 10)).toBe(10);
     expect(etaMinutes(2, 2, 10)).toBe(10);
