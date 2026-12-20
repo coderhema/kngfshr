@@ -64,6 +64,16 @@ export class TinyBrowserFiller implements ApplyFiller {
     await Promise.all([...this.jobs.values()]);
   }
 
+  /** Start the daemon and open the CDP connection now, so the first fill does not pay that cost. */
+  async warm(): Promise<void> {
+    try {
+      await this.connection();
+    } catch (error) {
+      this.lastFailure = `tinybrowser warm-up failed (${error instanceof Error ? error.message.slice(0, 80) : "error"})`;
+      this.options.log.warn(this.lastFailure);
+    }
+  }
+
   holdsBeforeSubmit(): boolean {
     return true;
   }
@@ -348,7 +358,6 @@ export class TinyBrowserFiller implements ApplyFiller {
       const context = browser.contexts()[0];
       if (!context) throw new Error("tinybrowser has no context");
       const page = await context.newPage();
-      await page.goto("about:blank").catch(() => undefined);
       this.seq += 1;
       const sessionId = `tinybrowser:${this.seq}`;
       this.pages.set(sessionId, page);

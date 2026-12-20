@@ -230,7 +230,10 @@ async function main(): Promise<void> {
   outreachGate.repo = outreachRepo;
   
   // Form fill runs in the local tinybrowser daemon. A login wall gets the guided handoff.
-  const browser = new ApplyBrowsers(new TinyBrowserFiller({ log }), null);
+  const filler = new TinyBrowserFiller({ log });
+  const browser = new ApplyBrowsers(filler, null);
+  // Warm the daemon and CDP connection now, so the first application does not pay the startup cost.
+  void filler.warm();
   const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);
   if (stickers.length > 0) log.info(`Sticker pack has ${stickers.length} stickers.`);
   const pendingDocs = new Map<string, RawInbound>();

@@ -56,6 +56,21 @@ describe("TinyBrowserFiller", () => {
     expect(closed).toEqual(["page"]);
   });
 
+  it("warms the daemon connection once", async () => {
+    let connects = 0;
+    const filler = new TinyBrowserFiller({
+      log: silentLogger,
+      daemon: { ensure: async () => "http://127.0.0.1:1" } as never,
+      connect: async () => {
+        connects += 1;
+        return { isConnected: () => true } as never;
+      },
+    });
+    await filler.warm();
+    await filler.warm();
+    expect(connects).toBe(1);
+  });
+
   it("reports a failure when the daemon cannot be reached", async () => {
     const filler = new TinyBrowserFiller({
       log: silentLogger,
