@@ -280,31 +280,37 @@ async function clickWorkdayApply(page: Page, pattern: RegExp): Promise<boolean> 
 async function clickLabeled(page: Page, pattern: RegExp): Promise<boolean> {
   // Main page first, then same-page iframes (embedded career widgets).
   const roots: Array<Page | Frame> = [page, ...page.frames().filter((frame) => frame !== page.mainFrame()).slice(0, 6)];
+  const deadline = Date.now() + CLICK_SCAN_BUDGET_MS;
   for (const root of roots) {
-    if (await clickLabeledIn(page, root, pattern)) return true;
+    if (await clickLabeledIn(page, root, pattern, deadline)) return true;
   }
   return false;
 }
 
 const CLICK_SCAN_LIMIT = 150;
+/** A rendered page can expose hundreds of controls; never spend more than this looking for one. */
+const CLICK_SCAN_BUDGET_MS = 20_000;
+/** Each name probe over CDP is bounded too, so one stuck control cannot eat the budget. */
+const PROBE_TIMEOUT_MS = 1_500;
 
-async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp): Promise<boolean> {
+async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp, deadline = Date.now() + CLICK_SCAN_BUDGET_MS): Promise<boolean> {
   const buttons = root.locator("button, [role=button], input[type=submit], input[type=button], a, [data-automation-id], [data-qa*=apply], [class*=apply-button], [id*=apply-button]");
-  const count = await buttons.count().catch(() => 0);
+  const count = await within(buttons.count(), PROBE_TIMEOUT_MS, 0);
   for (let index = 0; index < Math.min(count, CLICK_SCAN_LIMIT); index += 1) {
+    if (Date.now() > deadline) return false;
     const item = buttons.nth(index);
-    if (!(await item.isVisible().catch(() => false))) continue;
-    const visible = (await item.innerText().catch(() => "")) || (await item.getAttribute("value").catch(() => "")) || "";
-    const aria = (await item.getAttribute("aria-label").catch(() => "")) ?? "";
-    const title = (await item.getAttribute("title").catch(() => "")) ?? "";
-    const automation = (await item.getAttribute("data-automation-id").catch(() => "")) ?? "";
+    if (!(await within(item.isVisible(), PROBE_TIMEOUT_MS, false))) continue;
+    const visible = (await item.innerText({ timeout: PROBE_TIMEOUT_MS }).catch(() => "")) || (await item.getAttribute("value", { timeout: PROBE_TIMEOUT_MS }).catch(() => "")) || "";
+    const aria = (await item.getAttribute("aria-label", { timeout: PROBE_TIMEOUT_MS }).catch(() => "")) ?? "";
+    const title = (await item.getAttribute("title", { timeout: PROBE_TIMEOUT_MS }).catch(() => "")) ?? "";
+    const automation = (await item.getAttribute("data-automation-id", { timeout: PROBE_TIMEOUT_MS }).catch(() => "")) ?? "";
     const named = workdayApplyLabel(automation);
     // A shadow-DOM button (SmartRecruiters spl-button) shows its slotted text on the host, not on itself.
-    const hosted = visible || aria || title || named ? "" : await shadowHostText(item);
+    const hosted = visible || aria || title || named ? "" : await within(shadowHostText(item), PROBE_TIMEOUT_MS, "");
     const name = (visible || aria || title || named || hosted).replace(/\s+/g, " ").trim();
     if (!name || name.length > 80 || DENY.test(name) || !pattern.test(name)) continue;
     // A link that opens a new tab would leave this page behind: follow it here instead.
-    const href = await newTabHref(item);
+    const href = await within(newTabHref(item), PROBE_TIMEOUT_MS, "");
     if (href) {
       const opened = await page
         .goto(href, { waitUntil: "domcontentloaded", timeout: 30_000 })
@@ -313,14 +319,17 @@ async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp): 
       if (opened) return true;
       continue;
     }
-    try {
-      await item.click({ timeout: 5_000 });
-      return true;
-    } catch {
-      continue;
-    }
+    if (await within(item.click({ timeout: 5_000 }).then(() => true).catch(() => false), 6_000, false)) return true;
   }
   return false;
+}
+
+/** Settles with fallback when the promise is still pending after ms. */
+function within<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return Promise.race([
+    promise.catch(() => fallback),
+    new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms)),
+  ]);
 }
 
 async function shadowHostText(item: Locator): Promise<string> {
