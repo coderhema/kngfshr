@@ -4,6 +4,7 @@ import { handleAdmin, type AdminStore } from "../admin/profiles.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { handleMe, type MeHooks } from "../web/me.js";
 
 import { handleGoogleOauth, type GoogleOauthHooks } from "../outreach/http.js";
 
@@ -62,6 +63,8 @@ export function startCvHost(options: {
   morningPreview?: () => Promise<unknown>;
   /** GET /admin/outreach(.json): outreach counts per day. No addresses or bodies. Same token as the admin pages. */
   outreach?: (days: number) => unknown;
+  /** GET /me: the student account page. */
+  me?: MeHooks;
   /** GET /healthz/storage: whether the WhatsApp login survives a deploy. */
   storage?: () => unknown;
   attempts?: number;
@@ -83,6 +86,7 @@ export function startCvHost(options: {
       pair,
       dashboardToken: options.dashboardToken ?? "",
       dashboard: options.dashboard,
+      me: options.me,
       storage: options.storage,
       adminToken: options.adminToken ?? "",
       admin: options.admin,
@@ -105,6 +109,7 @@ function handleHttp(
     pair: PairBoard;
     dashboardToken: string;
     dashboard?: () => TrafficSnapshot;
+    me?: MeHooks;
     storage?: () => unknown;
     adminToken?: string;
     admin?: () => AdminStore | null;
@@ -219,6 +224,10 @@ function handleHttp(
   }
   if (url.pathname === "/dashboard" || url.pathname === "/dashboard.json") {
     writeDashboard(response, request, url, options.dashboardToken, options.dashboard, url.pathname === "/dashboard.json");
+    return;
+  }
+  if (url.pathname === "/me" && options.me) {
+    handleMe(request, response, url, options.me);
     return;
   }
   const token = cvTokenFromPath(url.pathname);

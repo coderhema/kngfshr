@@ -1,5 +1,6 @@
 import "./log-filter.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { ExaClient } from "./exa/client.js";
 import { ExaWeb } from "./exa/web.js";
 import { adminId } from "./admin/profiles.js";
@@ -14,6 +15,7 @@ import { setEventSink, tapLogger } from "./report/events.js";
 import { buildReport } from "./report/report.js";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import type { MeAccount } from "./web/me.js";
 
 import QRCode from "qrcode";
 
@@ -126,6 +128,38 @@ async function main(): Promise<void> {
   if (storageNote) log.warn(storageNote);
   else if (storage.onRender) log.info(`WhatsApp auth is on the ${storage.authMount} disk.`);
   process.on("SIGINT", () => shutdown("SIGINT"));
+  // One-time !login links for the account page. The host consumes one and sets a signed cookie.
+  const meTokens = new Map<string, { jid: string; expiresAt: number }>();
+  const meBase = (config.cvPublicBase || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
+  const loginLink = (userJid: string): string | null => {
+    if (!meBase) return null;
+    const token = randomBytes(24).toString("base64url");
+    meTokens.set(token, { jid: userJid, expiresAt: Date.now() + 10 * 60_000 });
+    return `${meBase}/me?token=${token}`;
+  };
+  const consumeMeToken = (token: string): string | null => {
+    const hit = meTokens.get(token);
+    meTokens.delete(token);
+    return hit && hit.expiresAt > Date.now() ? hit.jid : null;
+  };
+  const readMeAccount = (jid: string): MeAccount | null => {
+    const store = held.store;
+    const profile = store?.getProfile(jid);
+    if (!store || !profile) return null;
+    return {
+      name: profile.name,
+      phone: profile.phone,
+      email: profile.email,
+      school: "",
+      course: profile.field,
+      level: profile.education,
+      graduation: profile.studyYear ? String(profile.studyYear) : "",
+      city: "",
+      skills: profile.skills,
+      cvFileName: profile.cvFileName,
+      applications: store.listApplications(jid, 1000).length,
+    };
+  };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   try {
     const hosted = await startCvHost({
@@ -134,6 +168,7 @@ async function main(): Promise<void> {
       pairToken: config.pairToken,
       pair: pairing,
       dashboardToken: config.dashboardToken,
+      ...(config.adminToken ? { me: { consumeToken: consumeMeToken, read: readMeAccount, secret: config.adminToken } } : {}),
       adminToken: config.adminToken,
       admin: () => held.store ?? null,
       report: (days) => {
@@ -343,6 +378,7 @@ async function main(): Promise<void> {
     },
     interactive,
     presence,
+    loginLink,
     acceptInvite: async (code) => {
       if (!current) throw new Error("WhatsApp is not connected yet.");
       const groupJid = await current.groupAcceptInvite(code);

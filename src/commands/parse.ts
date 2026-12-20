@@ -23,6 +23,7 @@ export interface JobsCommand {
 
 export type Command =
   | { type: "help" }
+  | { type: "login" }
   | JobsCommand
   | { type: "results" }
   | { type: "profile_show" }
@@ -105,8 +106,9 @@ export function parseCommand(text: string): Command {
   const body = match?.[2]?.trim() ?? "";
   switch (head) {
     case "help":
+    case "login":
     case "commands":
-      return { type: "help" };
+      return head === "login" ? { type: "login" } : { type: "help" };
     case "jobs":
     case "search":
       return parseJobs(body);
@@ -212,7 +214,8 @@ export function parseCommand(text: string): Command {
 export function commandFingerprint(command: Command): string {
   switch (command.type) {
     case "help":
-      return "help";
+    case "login":
+      return command.type;
     case "jobs":
       return `jobs:${command.role}:${command.location}:${command.opportunityType ?? ""}:${command.country ?? ""}:${command.level ?? ""}:${command.remoteOnly ? "remote" : ""}:${command.company}:${command.programme ?? ""}:${command.roleWaived ? "any-role" : ""}:${command.locationWaived ? "any-place" : ""}`;
     case "results":
