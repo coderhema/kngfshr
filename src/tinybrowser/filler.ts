@@ -242,7 +242,8 @@ export class TinyBrowserFiller implements ApplyFiller {
       }
       if (outcome === "filled" || outcome === "ask") return;
       await this.dropHeld(sessionId);
-    } catch {
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 140) : "error";
       if (!this.aborted.has(sessionId)) {
         this.runs.set(sessionId, {
           status: "FAILED",
@@ -250,7 +251,7 @@ export class TinyBrowserFiller implements ApplyFiller {
           image: null,
         });
       }
-      this.options.log.warn("tinybrowser application failed.");
+      this.options.log.warn(`tinybrowser application failed: ${detail}`);
       await this.dropHeld(sessionId);
     }
   }
