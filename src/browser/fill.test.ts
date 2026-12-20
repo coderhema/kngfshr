@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { afterSubmitState, confirmed, EMAIL_CODE_LABEL, fillConfirmedApplication, isCodeBox, pageWall, profileFromTask, submitFilledPage, type PageField, type BrowserPage } from "./fill.js";
+import { emailApplicationAddress, afterSubmitState, confirmed, EMAIL_CODE_LABEL, fillConfirmedApplication, isCodeBox, pageWall, profileFromTask, submitFilledPage, type PageField, type BrowserPage } from "./fill.js";
 import { screeningAnswer } from "./screening.js";
 
 const PROFILE = profileFromTask(
@@ -937,5 +937,29 @@ describe("after Submit", () => {
     expect(round).toBe(2);
     expect(filled).toContainEqual(["phone2", "+2348012345678"]);
     expect(result.submitted).toBe(true);
+  });
+});
+
+describe("email applications", () => {
+  it("hands over with the address when the page applies by email instead of a form", async () => {
+    const page = scripted({
+      fields: [],
+      text: "No online form. Send your CV and a short cover note to careers@cityhospital.example to apply.",
+      after: "",
+    });
+    const result = await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.example/nurse",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+    });
+    expect(result.step).toBe("email_apply");
+    expect(result.notes).toContain("careers@cityhospital.example");
+    expect(result.submitted).toBe(false);
+  });
+
+  it("does not mistake a support address for an application route", () => {
+    expect(emailApplicationAddress("Questions? Email support@example.com.")).toBe("");
+    expect(emailApplicationAddress("Send your resume to jobs@example.com")).toBe("jobs@example.com");
   });
 });

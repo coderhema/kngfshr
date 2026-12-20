@@ -117,6 +117,16 @@ const APPLY_NOW = /^apply now$/i;
 const APPLY_MANUAL = /\b(?:apply manually|autofill with resume|apply without (?:an )?account|continue as guest|apply as guest)\b/i;
 const COOKIE = /^(accept all|accept all cookies|accept cookies|allow all|allow all cookies|i agree|got it)$/i;
 
+const EMAIL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+const EMAIL_APPLY =
+  /\b(?:send|email|e-mail|mail|forward|submit|drop)\b[\s\S]{0,120}?\b(?:cv|resume|résumé|application|cover letter)\b|\b(?:cv|resume|résumé|application)\b[\s\S]{0,120}?\b(?:to|via|at)\b[\s\S]{0,60}?@/i;
+
+/** The address to write to when the page asks for an email application instead of a form. */
+export function emailApplicationAddress(text: string): string {
+  if (!EMAIL_APPLY.test(text)) return "";
+  return text.match(EMAIL)?.[0] ?? "";
+}
+
 /** Read the "Use only these details" lines from an application goal. */
 const PHOTO_INPUT = /\b(photo|photograph|avatar|picture|headshot|selfie|portrait|profile (image|pic)|image)\b/i;
 const CV_INPUT = /\b(resume|r[eé]sum[eé]|cv|curriculum vitae)\b/i;
@@ -261,6 +271,10 @@ async function fillOnce(page: BrowserPage, input: FillInput): Promise<FillResult
   if (!formFields(fields)) {
     const text = await page.text();
     if (captchaChallenge(text)) return halted(page, "captcha", "The site asked for a captcha.", "captcha", []);
+    const address = emailApplicationAddress(text);
+    if (address) {
+      return halted(page, "email_apply", `This one applies by email: ${address}. Send your CV and a short note there.`, null, []);
+    }
     if (pageStillLoading(text, fields)) {
       return halted(page, "page_load", "The application page didn't finish loading, so nothing was filled or submitted.", null, []);
     }

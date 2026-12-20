@@ -269,6 +269,11 @@ export class TinyBrowserFiller implements ApplyFiller {
       submit: false,
       stay,
     });
+    // An email application has no form to hold: the note already says where to write.
+    if (filled.step === "email_apply") {
+      this.runs.set(sessionId, { status: "FAILED", errorMessage: filled.notes, image: filled.image });
+      return "failed";
+    }
     if (filled.wall === "login" || filled.wall === "account" || filled.wall === "captcha") {
       this.runs.set(sessionId, {
         status: "COMPLETED",
