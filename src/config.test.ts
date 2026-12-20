@@ -140,7 +140,7 @@ describe("readConfig", () => {
       deepgramApiKey: "",
       deepgramLanguage: "",
       applySessionMinutes: 10,
-      applyDailyPerUser: 2,
+      applyDailyPerUser: 5,
       applyConcurrency: 2,
       announceOnDeploy: false,
       ownerJid: "",

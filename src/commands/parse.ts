@@ -516,7 +516,7 @@ export function isExplicitConfirm(text: string): boolean {
 }
 
 const APPROVAL_TEXT =
-  /^(?:[!/.]?\s*)?(?:good|looks good|looks fine|looks right|looks great|all good|perfect|correct|that'?s (?:right|fine|good)|fine|go|go on|lgtm|approved?|ok,? submit|okay,? submit)[.!\s]*$/i;
+  /^(?:[!/.]?\s*)?(?:good|looks good|looks fine|looks right|looks great|all good|perfect|correct|that'?s (?:right|fine|good)|fine|go|go on|lgtm|approved?|accept(?:ed)?|i accept|agree|i agree|ok,? submit|okay,? submit|✅|☑️?|👍)[.!\s]*$/i;
 
 /** The student's ok on a filled form: yes/confirm/1 plus "good", "looks good", "ok". Never a greeting. */
 export function isApproval(text: string): boolean {

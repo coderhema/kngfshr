@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { commandFingerprint, decideInbound, parseCommand, parseProfileFields, type JobsCommand } from "./parse.js";
+import { commandFingerprint, decideInbound, isApproval, parseCommand, parseProfileFields, type JobsCommand } from "./parse.js";
 
 function jobs(overrides: Partial<JobsCommand> = {}): JobsCommand {
   return {
@@ -285,5 +285,16 @@ describe("decideInbound", () => {
     expect(
       decideInbound({ text: "   ", isGroup: false, mentioned: false, prefix: "!", botDigits: [] }),
     ).toEqual({ action: "ignore" });
+  });
+});
+
+describe("isApproval", () => {
+  it("accepts the consent words a student uses for a checkbox", () => {
+    for (const text of ["yes", "confirm", "good", "accept", "I accept", "agree", "I agree", "✅", "☑️", "👍"]) {
+      expect(isApproval(text), text).toBe(true);
+    }
+    for (const text of ["hello", "no", "cancel", "accept the job"]) {
+      expect(isApproval(text), text).toBe(false);
+    }
   });
 });

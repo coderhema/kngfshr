@@ -827,7 +827,7 @@ describe("KngfshrBot", () => {
     expect(text).not.toContain("Per the task");
     expect(text.toLowerCase()).not.toContain("no cv file or link is available");
     expect(text).not.toContain("What I filled:");
-    expect(text).toContain("1 of 2 left today");
+    expect(text).toContain("4 of 5 left today");
     expect(store.latestByStatus(USER, "running")?.runId).toBe("na:");
     expect(store.latestByStatus(USER, "running")?.summary).toBe("need:Address|Salary|Notice period");
 
@@ -843,7 +843,7 @@ describe("KngfshrBot", () => {
     expect(web.started[1]?.goal).toContain("Address: 12 Broad Street, Lagos");
     expect(web.started[1]?.goal).toContain("Salary: 200000");
     expect(web.started[1]?.goal).toContain("Notice period: 2 weeks");
-    expect(continued[0]?.text).toContain("1 of 2 left today");
+    expect(continued[0]?.text).toContain("4 of 5 left today");
     expect(continued[0]?.text).not.toContain("Per the task");
     const running = store.latestByStatus(USER, "running");
     expect(running?.runId).toBe("st:run-1");
@@ -1016,7 +1016,7 @@ describe("KngfshrBot", () => {
     expect(web.cancelled).toEqual(["run-1"]);
     expect(stopped[0]?.text).toContain("I stopped that submission.");
     expect(stopped[0]?.text).toContain("Nothing was filled on the page.");
-    expect(stopped[0]?.text).toContain("2 of 2 left today");
+    expect(stopped[0]?.text).toContain("5 of 5 left today");
     expect(stopped[0]?.imagePath).toContain(proofDir);
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
     expect(store.latestByStatus(USER, "cancelled")).not.toBeNull();
@@ -1085,7 +1085,7 @@ describe("KngfshrBot", () => {
     expect(filler.tasks).toHaveLength(1);
     expect(updates[0]?.text).toContain("https://apply.workable.com/j/nurse");
     expect(updates[0]?.text).toContain("Name: Ada Lovelace");
-    expect(updates[0]?.text).toContain("2 of 2 left today");
+    expect(updates[0]?.text).toContain("5 of 5 left today");
     expect(store.listApplications(USER, 1)[0]?.status).toBe("failed");
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
   });
@@ -2575,7 +2575,7 @@ describe("KngfshrBot", () => {
     await bot.handle(message({ id: "a1", text: "!apply 1" }), BOT);
     const started = await bot.handle(message({ id: "c1", text: "confirm" }), BOT);
     expect(started[0]?.text).toContain("Submitting");
-    expect(started[0]?.text).toContain("2 of 2 left today");
+    expect(started[0]?.text).toContain("5 of 5 left today");
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
     web.snapshot = {
       runId: "run-1",
@@ -2584,7 +2584,7 @@ describe("KngfshrBot", () => {
     };
     const done = await bot.refreshApplications();
     expect(done[0]?.text).toContain("Application received");
-    expect(done[0]?.text).toContain("1 of 2 left today");
+    expect(done[0]?.text).toContain("4 of 5 left today");
     expect(done[0]?.imagePath).toContain(proofDir);
     expect(done[0]?.imageCaption).toContain("Ward nurse");
     expect(done[0]?.imageCaption).toContain("Kuda");
@@ -2607,7 +2607,7 @@ describe("KngfshrBot", () => {
     };
     const done = await bot.refreshApplications();
     expect(done[0]?.text).toContain("didn't see a confirmation");
-    expect(done[0]?.text).toContain("2 of 2 left today");
+    expect(done[0]?.text).toContain("5 of 5 left today");
     expect(done[0]?.imagePath).toBeUndefined();
     expect(store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
     expect(store.latestByStatus(USER, "failed")?.summary).toContain("No confirmation page");
@@ -2628,7 +2628,7 @@ describe("KngfshrBot", () => {
     };
     const handed = await captcha.bot.refreshApplications();
     expect(handed[0]?.text.toLowerCase()).toContain("captcha");
-    expect(handed[0]?.text).toContain("1 of 2 left today");
+    expect(handed[0]?.text).toContain("4 of 5 left today");
     expect(handed[0]?.text).not.toContain("https://apply.workable.com/j/nurse\nhttps://");
     expect(captcha.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(1);
 
@@ -2639,7 +2639,7 @@ describe("KngfshrBot", () => {
     await stopped.bot.handle(message({ id: "c1", text: "confirm" }), BOT);
     const cancelled = await stopped.bot.handle(message({ id: "x1", text: "cancel" }), BOT);
     expect(cancelled[0]?.text).toContain("stop");
-    expect(cancelled[0]?.text).toContain("2 of 2 left today");
+    expect(cancelled[0]?.text).toContain("5 of 5 left today");
     expect(stopped.store.applyUsesSince(USER, startOfLagosDay(NOW))).toBe(0);
 
     let now = NOW;
@@ -2652,7 +2652,7 @@ describe("KngfshrBot", () => {
     timed.web.snapshot = { runId: "run-1", status: "RUNNING" };
     const late = await timed.bot.refreshApplications();
     expect(late[0]?.text).toContain("too long");
-    expect(late[0]?.text).toContain("2 of 2 left today");
+    expect(late[0]?.text).toContain("5 of 5 left today");
     expect(timed.store.applyUsesSince(USER, startOfLagosDay(now))).toBe(0);
   });
 

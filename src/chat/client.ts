@@ -8,7 +8,7 @@ export const NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
 const NVIDIA_URL = `${NVIDIA_BASE_URL}/chat/completions`;
 export const NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 /** Primary chat model (LLM_MODEL). Served on NIM and OpenRouter under this id. */
-export const LLM_MODEL = "nvidia/nemotron-3.5-bolt-e4b";
+export const LLM_MODEL = "thinkingmachines/inkling-2-mini";
 /** NIM models tried after NVIDIA_MODEL (LLM_FALLBACK_MODEL, comma list). */
 export const NIM_FALLBACK_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b"] as const;
 /** A primary model that times out or 5xxs is skipped this long, so replies fall to the next model at once. */

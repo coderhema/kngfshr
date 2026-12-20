@@ -179,7 +179,7 @@ describe("slot memory across turns", () => {
     expect(web.started).toHaveLength(1);
   });
 
-  it("counts the 2 a day in the student's own time zone", async () => {
+  it("counts the 5 a day in the student's own time zone", async () => {
     const tokyo = "819012345678@s.whatsapp.net";
     const { bot, store } = setup();
     await bot.handle(
@@ -197,7 +197,7 @@ describe("slot memory across turns", () => {
     await chat.say("nurse jobs in Lagos");
     await chat.say("apply 1");
     await chat.say("cancel");
-    expect(chat.transcript[2]).toContain("2 of 2 left today");
+    expect(chat.transcript[2]).toContain("5 of 5 left today");
 
     const lagos = "2348012345678@s.whatsapp.net";
     await bot.handle(
@@ -214,6 +214,6 @@ describe("slot memory across turns", () => {
     await home.say("nurse jobs in Lagos");
     await home.say("apply 1");
     await home.say("cancel");
-    expect(home.transcript[2]).toContain("1 of 2 left today");
+    expect(home.transcript[2]).toContain("4 of 5 left today");
   });
 });

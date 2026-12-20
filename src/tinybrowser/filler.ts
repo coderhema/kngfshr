@@ -354,21 +354,30 @@ export class TinyBrowserFiller implements ApplyFiller {
       this.lastFailure = "tinybrowser pages are all in use";
       return null;
     }
-    try {
-      const browser = await this.connection();
-      const context = browser.contexts()[0];
-      if (!context) throw new Error("tinybrowser has no context");
-      const page = await context.newPage();
-      this.seq += 1;
-      const sessionId = `tinybrowser:${this.seq}`;
-      this.pages.set(sessionId, page);
-      return { sessionId, page };
-    } catch (error) {
-      const message = error instanceof Error ? error.message.slice(0, 80) : "error";
-      this.lastFailure = `tinybrowser failed to open a page (${message})`;
-      this.options.log.warn(this.lastFailure);
-      return null;
+    // A dropped CDP connection is the usual failure: drop it and connect once more.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const browser = await this.connection();
+        const context = browser.contexts()[0];
+        if (!context) throw new Error("tinybrowser has no context");
+        const page = await context.newPage();
+        this.seq += 1;
+        const sessionId = `tinybrowser:${this.seq}`;
+        this.pages.set(sessionId, page);
+        return { sessionId, page };
+      } catch (error) {
+        this.browser = null;
+        if (attempt === 0) {
+          this.options.log.info("tinybrowser connection failed; reconnecting once.");
+          continue;
+        }
+        const message = error instanceof Error ? error.message.slice(0, 80) : "error";
+        this.lastFailure = `tinybrowser failed to open a page (${message})`;
+        this.options.log.warn(this.lastFailure);
+        return null;
+      }
     }
+    return null;
   }
 
   private async releasePage(sessionId: string): Promise<void> {

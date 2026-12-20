@@ -244,7 +244,7 @@ export function readConfig(env: NodeJS.ProcessEnv): AppConfig {
     deepgramApiKey: envValue(env, "DEEPGRAM_API_KEY") || envValue(env, "DEEPGRAM_KEY") || envValue(env, "DEEPGRAM_TOKEN"),
     deepgramLanguage: envValue(env, "DEEPGRAM_LANGUAGE"),
     applySessionMinutes: intEnv(env, "APPLY_SESSION_MINUTES", 10, 1, 60),
-    applyDailyPerUser: intEnv(env, "APPLY_DAILY_PER_USER", 2, 1, 50),
+    applyDailyPerUser: intEnv(env, "APPLY_DAILY_PER_USER", 5, 1, 50),
     proofDir: storedPath(env, "PROOF_DIR", dataDir, "proofs", "./data/proofs"),
     applyConcurrency: intEnv(env, "APPLY_CONCURRENCY", 2, 1, 8),
     ownerJid: envValue(env, "OWNER_JID"),
@@ -436,7 +436,7 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
   return {
     nvidiaApiKey: envValue(env, "NVIDIA_API_KEY"),
     nvidiaModel: tokenEnv(env, "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
-    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "nvidia/nemotron-3.5-bolt-e4b"),
+    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "thinkingmachines/inkling-2-mini"),
     nimFallbackModels: (env.LLM_FALLBACK_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b").split(",").map((m) => m.trim()).filter((m) => m && m !== "off"),
     llmBaseUrl: llmBaseUrl(env),
     llmApiKey: envValue(env, "LLM_API_KEY"),

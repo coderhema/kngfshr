@@ -5,7 +5,7 @@ import { languageLabel, type StudentLanguage } from "./language.js";
 import { CHAT_TOOLS, type StudentToolContext, runStudentTool } from "./tools.js";
 import type { ChatClient, ChatWireMessage } from "./types.js";
 
-const HISTORY_LIMIT = 8;
+const HISTORY_LIMIT = 20;
 const TOOL_ROUNDS = 3;
 
 interface MemoryTurn {
