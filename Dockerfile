@@ -5,8 +5,8 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl jq \
   && rm -rf /var/lib/apt/lists/*
 # Lightpanda speaks CDP with real V8 and is far lighter than Chromium.
-RUN curl -fsSL https://pkg.lightpanda.io/install.sh | bash -s 1.0.10
-ENV PATH="/root/.local/bin:${PATH}"
+RUN curl -fsSL "https://github.com/lightpanda-io/browser/releases/download/1.0.10/lightpanda-x86_64-linux" -o /usr/local/bin/lightpanda \
+  && chmod 0755 /usr/local/bin/lightpanda
 
 WORKDIR /app
 
