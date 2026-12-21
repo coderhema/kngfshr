@@ -32,12 +32,48 @@ export class TinyBrowserDaemon {
     const configured = (this.options.url ?? this.options.env?.TINYBROWSER_CDP_URL ?? process.env.TINYBROWSER_CDP_URL ?? "").trim();
     if (configured) return configured;
     if (this.url) return this.url;
+    const env = this.options.env ?? process.env;
+    const engine = (env.TINYBROWSER_ENGINE ?? "").trim();
     if (!this.starting) {
-      this.starting = this.start().finally(() => {
+      this.starting = (engine === "chromium" ? this.startChromium() : this.start()).finally(() => {
         this.starting = null;
       });
     }
     return this.starting;
+  }
+
+  /**
+   * Real Chromium is the most compatible engine: full V8, layout, and a normal
+   * Chrome fingerprint. Started once per process on a loopback CDP port.
+   */
+  private async startChromium(): Promise<string> {
+    const env = this.options.env ?? process.env;
+    const port = Number((env.TINYBROWSER_PORT ?? "9222").trim()) || 9222;
+    const url = `http://127.0.0.1:${port}`;
+    const already = await fetch(`${url}/json/version`).then((response) => response.ok).catch(() => false);
+    if (!already) {
+      const command = (env.CHROMIUM_BIN ?? "chromium").trim();
+      const args = [
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
+        `--remote-debugging-port=${port}`,
+        "--remote-debugging-address=127.0.0.1",
+        "about:blank",
+      ];
+      const child = spawn(command, args, { detached: true, stdio: "ignore" });
+      child.unref();
+      let up = false;
+      for (let attempt = 0; attempt < 50 && !up; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        up = await fetch(`${url}/json/version`).then((response) => response.ok).catch(() => false);
+      }
+      if (!up) throw new Error("chromium did not start");
+    }
+    this.url = url;
+    this.options.log.info(`chromium is listening on ${url}.`);
+    return url;
   }
 
   private async start(): Promise<string> {
