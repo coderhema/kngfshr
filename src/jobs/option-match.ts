@@ -71,6 +71,12 @@ export function matchOptions(answer: string, options: readonly string[]): string
   if (!wanted) return [];
   const sameWords = real.filter((option) => words(option) === wanted);
   if (sameWords.length > 0) return sameWords;
+  // "Yes I am" or "No, I finish in June" against a one-word Yes/No option.
+  const first = wanted.split(" ")[0] ?? "";
+  if (first) {
+    const leading = real.filter((option) => words(option) === first);
+    if (leading.length === 1) return leading;
+  }
   // "Nigeria +234" typed in full, or "Nigeria (+234)".
   const typedDial = optionDial(raw);
   if (typedDial) {

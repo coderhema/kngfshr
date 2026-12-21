@@ -2907,9 +2907,12 @@ ${result.text}` : lead);
         this.deps.store.markApplication(running.id, "running", `ask:${label}`, now, storedHeldQuestion(sessionId));
         this.holdRun(running);
         const short = next.options.length >= 2 && next.options.length <= LONG_OPTION_LIST && tries === 1;
+        const menu = short
+          ? `\n${[...new Set(next.options)].map((option, index) => `- *${index + 1}.* ${option}`).join("\n")}`
+          : "";
         const text =
           tries === 1
-            ? `The form didn't accept "${value.slice(0, 80)}" for *${label}*. ${short ? "Pick one of its options:" : "Type it another way (for example the exact option name)."}`
+            ? `The form didn't accept "${value.slice(0, 80)}" for *${label}*. ${short ? "Pick one of its options:" : "Type it another way (for example the exact option name)."}${menu}`
             : `The form still won't take that for *${label}*. Type the exact option as it appears on the form, or reply cancel to stop. Nothing was submitted.`;
         return this.say(message.chatJid, this.withTries(message.senderJid, text, now), short ? questionPrompt(label, next.options, { multi: next.multi === true }) : undefined);
       }
@@ -4338,7 +4341,18 @@ export function resolveHeldChoice(text: string, options: readonly string[]): { v
   if (isOtherOption(typed) && (options.length > LONG_OPTION_LIST || !options.some(isOtherOption))) {
     return { reply: "Type your answer and I'll match it to the form's list for" };
   }
-  if (options.length <= LONG_OPTION_LIST) return { value: typed };
+  if (options.length <= LONG_OPTION_LIST) {
+    // "1" picks the option shown with that number.
+    const numbered = /^\d{1,2}$/.exec(typed);
+    if (numbered) {
+      const picked = options[Number(numbered[0]) - 1];
+      if (picked) return { value: picked };
+    }
+    const hits = matchOptions(typed, options);
+    if (hits.length === 1) return { value: hits[0]! };
+    if (hits.length > 1) return { reply: "A few options fit. Pick yours for", choices: hits };
+    return { value: typed };
+  }
   const hits = matchOptions(typed, options);
   if (hits.length === 1) return { value: hits[0]! };
   if (hits.length === 0) return { reply: `I couldn't find "${typed.slice(0, 60)}" in the form's list. Type it the usual way (for example "Nigeria" or "+234") for` };
