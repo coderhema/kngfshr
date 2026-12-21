@@ -1,9 +1,12 @@
 FROM node:22-bookworm-slim
 
-# tinybrowser (the apply browser) reads the system CA store; the slim image has none.
+# The apply browser (Lightpanda) and its TLS trust need these; the slim image has neither.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
+  && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/*
+# Lightpanda speaks CDP with real V8 and is far lighter than Chromium.
+RUN curl -fsSL https://pkg.lightpanda.io/install.sh | bash
+ENV PATH="/root/.local/bin:${PATH}"
 
 WORKDIR /app
 
