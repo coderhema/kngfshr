@@ -3438,7 +3438,7 @@ ${result.text}` : lead);
       if (!text.includes("What I filled:")) body = `${text}\n\n${filledProofText(fields, Boolean(imagePath))}`;
     } else if (!asking) {
       const url = this.deps.store.getApplication(application.id)?.url ?? "";
-      const plain = /didn't finish loading|nothing was filled/i.test(text) ? "" : "\n\nNothing was filled on the page.";
+      const plain = /didn't finish loading|nothing was filled|confirm|screening/i.test(text) ? "" : "\n\nNothing was filled on the page.";
       body = `${text}${plain}${url && !text.includes(url) ? `\nApply directly: ${url}` : ""}`;
     }
     const caption = fields.length > 0 ? `Filled, not submitted\n${application.title}` : `Not filled, not submitted\n${application.title}`;
