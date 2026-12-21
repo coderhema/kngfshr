@@ -2632,9 +2632,15 @@ ${result.text}` : lead);
   ): Reply {
     const long = options.length > LONG_OPTION_LIST;
     const prompt = options.length > 0 && !long ? questionPrompt(label, options, { multi }) : undefined;
+    const shown = [...new Set(options.map((option) => option.trim()).filter(Boolean))];
+    // The option text itself, not only the poll: a poll can fail to render, and a dropdown must still be readable.
+    const menu =
+      shown.length > 1 && !long
+        ? `\n${shown.map((option, index) => `- *${index + 1}.* ${option}`).join("\n")}${multi ? "\nPick all that apply, like 1, 3." : ""}`
+        : "";
     const ask = long
       ? `*${application.title || "This job"}* asks: ${label}\nType your answer (for a country, the name or a code like +234 works) and I'll find it in the form's list.`
-      : screeningQuestion(application.title, label);
+      : `${screeningQuestion(application.title, label)}${menu}`;
     return {
       jid: application.userJid,
       text: this.withTries(application.userJid, ask, now),
