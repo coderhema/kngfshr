@@ -146,13 +146,12 @@ function page(title: string, body: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · kngfshr</title>
 <style>
-:root{color-scheme:light dark}
-body{margin:0;padding:32px 20px;font:16px/1.5 system-ui,sans-serif;background:#fffdf7;color:#1d2433}
+:root{color-scheme:light}
+body{margin:0;padding:32px 20px;font:16px/1.5 system-ui,sans-serif;background:#fff;color:#1d2433}
 main{max-width:560px;margin:0 auto}
 h1{font-size:1.6rem;margin:0 0 4px;display:flex;align-items:center;gap:12px}
 .avatar{width:48px;height:48px;border-radius:50%;object-fit:cover}
 .need{background:#fff6e0;border:1px solid #f0dca8;border-radius:12px;padding:10px 14px}
-@media (prefers-color-scheme:dark){.need{background:#2a2416;border-color:#4a3d1f}}
 .lead{color:#5b6472;margin:0 0 20px}
 .command{display:inline-block;font-family:ui-monospace,monospace;background:#f1efe7;border-radius:8px;padding:2px 8px}
 section{background:#fff;border:1px solid #e7e3d8;border-radius:14px;padding:8px 16px}
@@ -162,7 +161,6 @@ section{background:#fff;border:1px solid #e7e3d8;border-radius:14px;padding:8px 
 .row b{font-weight:600;text-align:right;overflow-wrap:anywhere}
 .hint{color:#5b6472;font-size:.9rem;margin-top:20px}
 a{color:#0a6c67}
-@media (prefers-color-scheme:dark){body{background:#14161a;color:#eef0f3}section{background:#1c1f25;border-color:#2a2e36}.row{border-color:#2a2e36}.lead,.row span,.hint{color:#a3aab5}.command{background:#2a2e36}a{color:#5fd0c6}}
 </style></head><body><main><h1>kngfshr</h1>${body}</main></body></html>`;
 }
 
