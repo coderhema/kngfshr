@@ -3031,8 +3031,9 @@ ${result.text}` : lead);
 
   private async loadConfirmationImage(_provider: "browser", runId: string, screenshot: string): Promise<Uint8Array | null> {
     try {
-      if (isBrowserRun(runId)) {
-        const bytes = await this.deps.browser?.confirmationImage?.(browserRunId(runId));
+      // The filler keys its runs by its own task id, which may not carry the stored "st:" prefix.
+      if (runId) {
+        const bytes = await this.deps.browser?.confirmationImage?.(isBrowserRun(runId) ? browserRunId(runId) : runId);
         if (bytes && isImage(bytes)) return bytes;
       }
     } catch {

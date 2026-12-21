@@ -56,7 +56,10 @@ export function stepFailureText(step: string, detail: string): string {
     .filter((part) => part && part.toLowerCase() !== `${name.toLowerCase()} failed.`);
   const body = [...new Set(sentences)].join(" ");
   // Submit was clicked and the site said nothing: not a plain failure, and a blind retry could apply twice.
-  if (step === "submit_unclear") return `${body || "I clicked Submit but saw no confirmation."} If no confirmation email arrives, reply retry.`;
+  if (step === "submit_unclear") {
+    const cleaned = body.replace(/\s*If no confirmation email arrives,?[^.\n]*\.?/gi, "").trim();
+    return `${cleaned || "I clicked Submit but saw no confirmation."} If no confirmation email arrives, reply retry.`;
+  }
   return body ? `${name} failed. ${body} Reply retry to try that step again.` : `${name} failed. Reply retry to try that step again.`;
 }
 
