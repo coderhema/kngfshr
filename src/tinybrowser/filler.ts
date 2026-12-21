@@ -261,14 +261,28 @@ export class TinyBrowserFiller implements ApplyFiller {
     const profile = withExtras(profileFromTask(held.task), held.extras);
     const stay = held.opened;
     held.opened = true;
-    const filled = await fillConfirmedApplication(held.page, {
-      startUrl: held.startUrl,
-      profile,
-      cvPath: held.cvPath,
-      captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
-      submit: false,
-      stay,
-    });
+    let filled: Awaited<ReturnType<typeof fillConfirmedApplication>>;
+    try {
+      filled = await fillConfirmedApplication(held.page, {
+        startUrl: held.startUrl,
+        profile,
+        cvPath: held.cvPath,
+        captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
+        submit: false,
+        stay,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 140) : "error";
+      const closed = /has been closed|target closed|crash/i.test(detail);
+      this.options.log.warn(`tinybrowser fill failed: ${detail}`);
+      this.runs.set(sessionId, {
+        status: "FAILED",
+        errorMessage: stepFailureText("fill_fields", closed ? "The browser page closed, so nothing was filled." : "The browser session failed."),
+        image: null,
+      });
+      await this.dropHeld(sessionId);
+      return "failed";
+    }
     // An email application has no form to hold: the note already says where to write.
     if (filled.step === "email_apply") {
       this.runs.set(sessionId, { status: "FAILED", errorMessage: filled.notes, image: filled.image });
