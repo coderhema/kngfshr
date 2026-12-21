@@ -131,8 +131,11 @@ async function main(): Promise<void> {
   // One-time !login links for the account page. The host consumes one and sets a signed cookie.
   const meTokens = new Map<string, { jid: string; expiresAt: number }>();
   const meBase = (config.cvPublicBase || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
-  const loginLink = (userJid: string): string | null => {
+  const avatars = new Map<string, string>();
+  const loginLink = async (userJid: string): Promise<string | null> => {
     if (!meBase) return null;
+    const avatar = await (current as unknown as { profilePictureUrl?: (jid: string, type?: "image") => Promise<string | undefined> } | null)?.profilePictureUrl?.(userJid, "image").catch(() => undefined);
+    if (avatar) avatars.set(userJid, avatar);
     const token = randomBytes(24).toString("base64url");
     meTokens.set(token, { jid: userJid, expiresAt: Date.now() + 10 * 60_000 });
     return `${meBase}/me?token=${token}`;
@@ -158,6 +161,7 @@ async function main(): Promise<void> {
       skills: profile.skills,
       cvFileName: profile.cvFileName,
       applications: store.listApplications(jid, 1000).length,
+      avatarUrl: avatars.get(jid) ?? "",
     };
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));

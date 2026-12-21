@@ -223,7 +223,7 @@ export interface BotDeps {
   log: Logger;
   acceptInvite: (code: string) => Promise<void>;
   /** One-time link to the student account page, or null when the public origin is unknown. */
-  loginLink?: (userJid: string) => string | null;
+  loginLink?: (userJid: string) => Promise<string | null>;
   downloadDocument: (messageId: string) => Promise<Uint8Array>;
   /** Browser sessions fill and read pages. */
   browser?: BrowserApplyClient | null;
@@ -536,7 +536,7 @@ export class KngfshrBot {
       case "help":
         return this.menu(message);
       case "login": {
-        const link = this.deps.loginLink?.(message.senderJid) ?? "";
+        const link = (await this.deps.loginLink?.(message.senderJid)) ?? "";
         return this.say(message.chatJid, link ? `Open this to see your account. It works once and expires in 10 minutes:\n${link}` : "Account links are not available right now.");
       }
       case "jobs":
