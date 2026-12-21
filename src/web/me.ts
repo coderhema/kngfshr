@@ -135,8 +135,8 @@ function writePage(response: ServerResponse, account: MeAccount): void {
     response,
     200,
     page(
-      `<span class="avatar-slot">${avatar}</span>${escape(account.name) || "Your account"}`,
-      `<p class="lead">${escape(account.phone)}</p>${need}<section>${list}</section>
+      escape(account.name) || "Your account",
+      `<div class="who">${avatar}<div><div class="name">${escape(account.name) || "Your account"}</div><div class="lead">${escape(account.phone)}</div></div></div>${need}<section>${list}</section>
        <p class="hint">Change details by messaging the bot, for example <span class="command">!profile city: Lagos</span>. <a href="/me?logout=1">Sign out</a></p>`,
     ),
   );
@@ -149,7 +149,10 @@ function page(title: string, body: string): string {
 :root{color-scheme:light}
 body{margin:0;padding:32px 20px;font:16px/1.5 system-ui,sans-serif;background:#fff;color:#1d2433}
 main{max-width:560px;margin:0 auto}
-h1{font-size:1.6rem;margin:0 0 4px;display:flex;align-items:center;gap:12px}
+h1{font-size:1.6rem;margin:0 0 12px;display:flex;align-items:center;gap:10px}
+.logo{width:32px;height:32px;border-radius:8px}
+.who{display:flex;align-items:center;gap:12px;margin-bottom:16px}
+.name{font-size:1.15rem;font-weight:600}
 .avatar{width:48px;height:48px;border-radius:50%;object-fit:cover}
 .need{background:#fff6e0;border:1px solid #f0dca8;border-radius:12px;padding:10px 14px}
 .lead{color:#5b6472;margin:0 0 20px}
@@ -161,7 +164,7 @@ section{background:#fff;border:1px solid #e7e3d8;border-radius:14px;padding:8px 
 .row b{font-weight:600;text-align:right;overflow-wrap:anywhere}
 .hint{color:#5b6472;font-size:.9rem;margin-top:20px}
 a{color:#0a6c67}
-</style></head><body><main><h1>kngfshr</h1>${body}</main></body></html>`;
+</style></head><body><main><h1><img class="logo" src="/fischer-mark.webp" alt="">kngfshr</h1>${body}</main></body></html>`;
 }
 
 function writeHtml(response: ServerResponse, status: number, body: string): void {
