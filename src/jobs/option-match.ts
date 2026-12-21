@@ -59,7 +59,7 @@ export function isOtherOption(option: string): boolean {
  * that start with the answer, then options that contain it as a whole word.
  */
 export function matchOptions(answer: string, options: readonly string[]): string[] {
-  const raw = answer.trim().replace(/[.!]+$/, "");
+  const raw = answer.trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, "").replace(/[.!]+$/, "");
   if (!raw) return [];
   const real = options.filter((option) => option.trim() && !isOtherOption(option));
   const folded = fold(raw);

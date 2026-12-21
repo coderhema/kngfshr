@@ -2912,7 +2912,7 @@ ${result.text}` : lead);
           : "";
         const text =
           tries === 1
-            ? `The form didn't accept "${value.slice(0, 80)}" for *${label}*. ${short ? "Pick one of its options:" : "Type it another way (for example the exact option name)."}${menu}`
+            ? `The form didn't accept "${value.slice(0, 80)}" for *${label.replace(/\*+$/, "")}*. ${short ? "Pick one of its options:" : "Type it another way (for example the exact option name)."}${menu}`
             : `The form still won't take that for *${label}*. Type the exact option as it appears on the form, or reply cancel to stop. Nothing was submitted.`;
         return this.say(message.chatJid, this.withTries(message.senderJid, text, now), short ? questionPrompt(label, next.options, { multi: next.multi === true }) : undefined);
       }
