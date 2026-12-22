@@ -402,6 +402,8 @@ const SITE_REJECTED =
   /\b(?:cannot submit your application[^.\n]*|could not submit your application[^.\n]*|unable to submit your application[^.\n]*|there (?:was|were) (?:an )?(?:error|problems?)[^.\n]{0,60}(?:submit|application)[^.\n]*|please (?:correct|fix|review) the (?:errors?|highlighted fields?|fields? below)[^.\n]*|an error occurred, please try again[^.\n]*|something went wrong[^.\n]*)/i;
 const FIELD_ERROR = /^(?:[^\n]{0,60}\b(?:is required|required field|this field is required|please enter a valid [^\n]{0,40}|invalid (?:e-?mail|phone(?: number)?|value|format)|must be a valid [^\n]{0,40}|e-?mails? (?:do not|don't) match))\s*$/im;
 const WEAK_SUCCESS = /\b(?:thank you|thanks|success(?:fully)?|submitted|received|we'?ll be in touch|confirmation)\b/i;
+/** Specific enough to trust without a URL change: Lever and others confirm in place. */
+const STRONG_SUCCESS = /\b(?:thank(?:s| you)[^.]{0,40}(?:apply|application)|application (?:has been |was )?(?:received|submitted)|we(?:.ve| have)? received your application)\b/i;
 
 /** What the page shows after a Submit click. Pure, so each site's wording can be tested. */
 export function afterSubmitState(text: string, url: string, fields: readonly PageField[], beforeUrl = ""): AfterSubmit {
@@ -426,6 +428,10 @@ export function afterSubmitState(text: string, url: string, fields: readonly Pag
   if (rejected) {
     const said = rejected.replace(/\s+/g, " ").trim().slice(0, 160);
     return { kind: "rejected", notes: `The site didn't accept the form. It said: "${said}". Nothing was submitted.` };
+  }
+  // The form is gone and the page says it was received, even when the URL stayed: the site took it.
+  if (!formFields(fields) && STRONG_SUCCESS.test(text) && !captchaMention(text)) {
+    return { kind: "confirmed", line: confirmationLine(text) };
   }
   // The form is gone and the page moved on with a thank-you-ish word: the site took it.
   const moved = beforeUrl !== "" && pathOf(beforeUrl) !== pathOf(url);
