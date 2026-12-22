@@ -33,26 +33,35 @@ export class ChatBrowserModel implements BrowserAgentModel {
   constructor(private readonly complete: CompleteFn) {}
 
   async decide(input: { goal: string; history: readonly string[]; snapshot: string }): Promise<BrowserAction> {
-    const reply = await this.complete({
+    const messages: ChatWireMessage[] = [
+      { role: "system", content: SYSTEM },
+      {
+        role: "user",
+        content: [
+          `GOAL: ${input.goal}`,
+          "",
+          "PAGE:",
+          input.snapshot,
+          "",
+          "DID SO FAR:",
+          input.history.length > 0 ? input.history.join("\n") : "(nothing)",
+          "",
+          "One action as JSON.",
+        ].join("\n"),
+      },
+    ];
+    const first = await this.complete({ messages });
+    const action = parseAction(first.content);
+    // A model that reasons past its token budget answers with no JSON at all. Ask once more, briefly.
+    if (action.kind !== "give_up" || /\{[\s\S]*\}/.test(first.content)) return action;
+    const second = await this.complete({
       messages: [
-        { role: "system", content: SYSTEM },
-        {
-          role: "user",
-          content: [
-            `GOAL: ${input.goal}`,
-            "",
-            "PAGE:",
-            input.snapshot,
-            "",
-            "DID SO FAR:",
-            input.history.length > 0 ? input.history.join("\n") : "(nothing)",
-            "",
-            "One action as JSON.",
-          ].join("\n"),
-        },
+        ...messages,
+        { role: "assistant", content: first.content.trim() || "(empty reply)" },
+        { role: "user", content: "Return only one JSON object with a kind, like {\"kind\":\"fill\",\"ref\":\"1\",\"value\":\"Ada\"}." },
       ],
     });
-    return parseAction(reply.content);
+    return parseAction(second.content);
   }
 }
 
