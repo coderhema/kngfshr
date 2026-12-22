@@ -151,7 +151,9 @@ export class TinyBrowserFiller implements ApplyFiller {
         },
         ...(filled.submitted || keep ? {} : { errorMessage: stepFailureText(filled.step || "submit", filled.notes) }),
       };
-      this.runs.set(taskId, { status: snapshot.status, result: snapshot.result, errorMessage: snapshot.errorMessage, image: filled.image });
+      // The post-submit page can vanish before fill.ts takes its shot; try once more while it is open.
+      const image = filled.image ?? (await held.page.screenshot().catch(() => null));
+      this.runs.set(taskId, { status: snapshot.status, result: snapshot.result, errorMessage: snapshot.errorMessage, image });
       this.options.log.info(`Held submit: ${filled.submitted ? "confirmed" : `stopped at ${filled.step || "submit"}`} on ${hostOf(held.page.url())}.`);
       return snapshot;
     } catch {

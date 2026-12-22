@@ -921,7 +921,7 @@ function captchaMention(text: string): boolean {
 }
 
 /** Greenhouse and others navigate to a thank-you page a few seconds after submit; wait for it (bounded). */
-async function settleAfterSubmit(page: BrowserPage, budgetMs = 8_000): Promise<string> {
+async function settleAfterSubmit(page: BrowserPage, budgetMs = 15_000): Promise<string> {
   let text = await page.text();
   for (let waited = 0; waited < budgetMs && !confirmed(text, page.url()); waited += 1_000) {
     await page.wait(1_000);
