@@ -453,19 +453,11 @@ async function readFields(page: Page): Promise<PageField[]> {
   const raw = await page.locator("input, textarea, select, [role=combobox], [role=checkbox], [role=radio], [role=switch], [role=textbox], [role=spinbutton], [contenteditable=true]").evaluateAll((elements) =>
     elements.map((element, index) => {
       const node = element as HTMLInputElement;
-      // A newsletter/subscribe form must not eat the profile email or its submit button.
+      // A newsletter/subscribe form must never eat the profile email or its submit button.
       const form = node.closest("form");
       if (form) {
         const hay = `${form.innerText} ${form.id} ${form.getAttribute("action") ?? ""}`.toLowerCase();
-        if (/subscribe|newsletter|mailing list|get updates|sign up for/.test(hay)) {
-          const otherAppField = elements.some((other) => {
-            const owner = other.closest("form");
-            if (!owner || owner === form) return false;
-            const otherHay = `${owner.innerText} ${owner.id} ${owner.getAttribute("action") ?? ""}`.toLowerCase();
-            return !/subscribe|newsletter|mailing list|get updates|sign up for/.test(otherHay);
-          });
-          if (otherAppField) return null;
-        }
+        if (/subscribe|newsletter|mailing list|get updates|sign up for/.test(hay)) return null;
       }
       const id = node.id || `kngfshr-${index}`;
       if (!node.id) node.id = id;
@@ -558,6 +550,10 @@ export function controlFromRaw(raw: RawPageControl): PageControl {
   const starred = /\*/.test(label) || /\*/.test(group) || raw.labelParts.some((part) => part.trim() === "*");
   if (raw.prefilled) {
     return { id: raw.id, type: "hidden", label, group, name: raw.name, required: false, tag: "input", options: [] };
+  }
+  // A checkbox with no label and no group text cannot be asked about in WhatsApp; it is noise.
+  if (raw.type === "checkbox" && !label && !group) {
+    return { id: raw.id, type: "hidden", label, group, name: raw.name, required: false, tag: raw.tag, options: [] };
   }
   return {
     id: raw.id,
