@@ -8,6 +8,8 @@ import { stepFailureText } from "../jobs/apply.js";
 import { fillConfirmedApplication, profileFromTask, submitFilledPage, type FieldAsk, type FillProfile, type BrowserPage } from "../browser/fill.js";
 import type { Logger, RunSnapshot } from "../types.js";
 import { TinyBrowserDaemon } from "./daemon.js";
+import { BrowserAgent, type BrowserAgentModel } from "../agent/browser-agent.js";
+import { PageDriver } from "../agent/page-driver.js";
 
 const NAV_TIMEOUT_MS = 30_000;
 
@@ -20,6 +22,9 @@ interface RunState {
 
 interface HeldFill {
   page: BrowserPage;
+  /** The same page, for the model-driven agent. */
+  raw: Page;
+  agentTried?: boolean;
   task: string;
   startUrl: string;
   extras: Record<string, string>;
@@ -53,6 +58,8 @@ export class TinyBrowserFiller implements ApplyFiller {
       sessionLimit?: number;
       daemon?: TinyBrowserDaemon;
       connect?: (url: string) => Promise<Browser>;
+      /** Built lazily so the chat client can be created after the filler. */
+      agentModel?: () => BrowserAgentModel | null;
       openPage?: (page: Page, file: UploadFile | null) => BrowserPage;
     },
   ) {
@@ -226,6 +233,7 @@ export class TinyBrowserFiller implements ApplyFiller {
       const adapted = this.options.openPage ? this.options.openPage(page, file) : adaptPlaywrightPage({ contexts: () => [{ pages: () => [page] }], close: async () => undefined }, file, this.options.log);
       const held: HeldFill = {
         page: adapted,
+        raw: page,
         task: input.task,
         startUrl: input.startUrl,
         extras: {},
@@ -338,6 +346,21 @@ export class TinyBrowserFiller implements ApplyFiller {
         image: filled.image,
       });
       return "filled";
+    }
+    // The deterministic filler stopped. Let the model try the same page once before giving up.
+    if (this.options.agentModel && !held.agentTried) {
+      held.agentTried = true;
+      const model = this.options.agentModel();
+      if (model) {
+        const outcome = await new BrowserAgent({
+          driver: new PageDriver(held.raw),
+          model,
+          maxSteps: 6,
+          log: this.options.log,
+        }).run(`Fill the application form at ${held.startUrl} as far as possible. Never submit.`);
+        this.options.log.info(`browser agent ${outcome.outcome} after ${outcome.steps} steps.`);
+        if (outcome.outcome === "done") return this.pauseFill(sessionId, held);
+      }
     }
     this.runs.set(sessionId, {
       status: "FAILED",
