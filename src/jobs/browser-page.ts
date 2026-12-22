@@ -450,7 +450,7 @@ function escapeAttr(value: string): string {
 
 async function readFields(page: Page): Promise<PageField[]> {
   // Keep this callback free of named helpers: tsx/esbuild wraps them in __name, which the page does not have.
-  const raw = await page.locator("input, textarea, select").evaluateAll((elements) =>
+  const raw = await page.locator("input, textarea, select, [role=combobox], [role=checkbox], [role=radio], [role=switch], [role=textbox], [role=spinbutton], [contenteditable=true]").evaluateAll((elements) =>
     elements.map((element, index) => {
       const node = element as HTMLInputElement;
       // A newsletter/subscribe form must not eat the profile email or its submit button.
@@ -474,7 +474,17 @@ async function readFields(page: Page): Promise<PageField[]> {
       return {
         id,
         tag: node.tagName.toLowerCase(),
-        type: (node.getAttribute("type") || node.tagName).toLowerCase(),
+        type: (
+          node.getAttribute("type") ||
+          (() => {
+            const role = (node.getAttribute("role") || "").toLowerCase();
+            if (role === "switch") return "checkbox";
+            if (role === "combobox" || role === "textbox") return "text";
+            if (role === "spinbutton") return "number";
+            return role;
+          })() ||
+          node.tagName
+        ).toLowerCase(),
         name: node.getAttribute("name") ?? "",
         accept: node.getAttribute("accept") ?? "",
         labelParts: [
