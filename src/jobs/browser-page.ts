@@ -453,6 +453,20 @@ async function readFields(page: Page): Promise<PageField[]> {
   const raw = await page.locator("input, textarea, select").evaluateAll((elements) =>
     elements.map((element, index) => {
       const node = element as HTMLInputElement;
+      // A newsletter/subscribe form must not eat the profile email or its submit button.
+      const form = node.closest("form");
+      if (form) {
+        const hay = `${form.innerText} ${form.id} ${form.getAttribute("action") ?? ""}`.toLowerCase();
+        if (/subscribe|newsletter|mailing list|get updates|sign up for/.test(hay)) {
+          const otherAppField = elements.some((other) => {
+            const owner = other.closest("form");
+            if (!owner || owner === form) return false;
+            const otherHay = `${owner.innerText} ${owner.id} ${owner.getAttribute("action") ?? ""}`.toLowerCase();
+            return !/subscribe|newsletter|mailing list|get updates|sign up for/.test(otherHay);
+          });
+          if (otherAppField) return null;
+        }
+      }
       const id = node.id || `kngfshr-${index}`;
       if (!node.id) node.id = id;
       const fieldset = node.closest("fieldset");
@@ -491,7 +505,7 @@ async function readFields(page: Page): Promise<PageField[]> {
       };
     }),
   );
-  return assemblePageFields(raw.map((item) => controlFromRaw(item)));
+  return assemblePageFields(raw.filter((item) => item !== null).map((item) => controlFromRaw(item)));
 }
 
 /** What readFields pulls out of the page, before any cleanup. */
