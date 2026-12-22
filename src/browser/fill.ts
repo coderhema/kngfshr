@@ -56,6 +56,8 @@ export interface BrowserPage {
   findButton?(pattern: RegExp): Promise<"enabled" | "disabled" | null>;
   /** src of an iframe holding a known applicant form, or "". */
   embeddedFormUrl?(): Promise<string>;
+  /** Open collapsed accordions that look like role lists. Returns how many were opened. */
+  openAccordions?(): Promise<number>;
   screenshot(): Promise<Uint8Array>;
   wait(ms: number): Promise<void>;
 }
@@ -251,6 +253,14 @@ async function fillOnce(page: BrowserPage, input: FillInput): Promise<FillResult
         await page.wait(300);
         fields = await page.fields();
       }
+  if (!formFields(fields) && page.openAccordions) {
+    // Role lists often hide the Apply button inside a collapsed accordion.
+    for (let pass = 0; pass < 6 && !formFields(fields); pass += 1) {
+      await page.openAccordions().catch(() => 0);
+      await page.wait(1_500);
+      fields = await page.fields();
+    }
+  }
     }
   }
   fields = await page.fields();

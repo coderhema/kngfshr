@@ -88,6 +88,7 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
     click: (pattern) => clickNamed(page, pattern, log),
     findButton: (pattern) => findNamed(page, pattern),
     embeddedFormUrl: () => embeddedFormUrl(page),
+    openAccordions: () => openAccordions(page),
     async screenshot() {
       return new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
     },
@@ -294,7 +295,7 @@ const CLICK_SCAN_BUDGET_MS = 20_000;
 const PROBE_TIMEOUT_MS = 1_500;
 
 async function clickLabeledIn(page: Page, root: Page | Frame, pattern: RegExp, deadline = Date.now() + CLICK_SCAN_BUDGET_MS): Promise<boolean> {
-  const buttons = root.locator("button, [role=button], input[type=submit], input[type=button], a, [data-automation-id], [data-qa*=apply], [class*=apply-button], [id*=apply-button]");
+  const buttons = root.locator("button, [role=button], input[type=submit], input[type=button], a, summary, [aria-expanded], [data-automation-id], [data-qa*=apply], [class*=apply-button], [id*=apply-button]");
   const count = await within(buttons.count(), PROBE_TIMEOUT_MS, 0);
   for (let index = 0; index < Math.min(count, CLICK_SCAN_LIMIT); index += 1) {
     if (Date.now() > deadline) return false;
@@ -343,7 +344,7 @@ async function shadowHostText(item: Locator): Promise<string> {
 
 /** The first visible control named by pattern, and whether it can be clicked. Nothing is clicked. */
 async function findNamed(page: Page, pattern: RegExp): Promise<"enabled" | "disabled" | null> {
-  const buttons = page.locator("button, [role=button], input[type=submit]");
+  const buttons = page.locator("button, [role=button], input[type=submit], summary");
   const count = await buttons.count().catch(() => 0);
   for (let index = 0; index < Math.min(count, CLICK_SCAN_LIMIT); index += 1) {
     const item = buttons.nth(index);
@@ -800,4 +801,25 @@ export function optionRank(option: string, value: string): number {
 
 function cssId(id: string): string {
   return `[id="${id.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"]`;
+}
+
+/** Open up to four collapsed accordions that look like role or team lists. Returns how many were clicked. */
+export async function openAccordions(page: Page, limit = 4): Promise<number> {
+  return page
+    .evaluate((max) => {
+      const anchor = document.querySelector("#positions");
+      if (anchor) anchor.scrollIntoView({ block: "start" });
+      window.scrollBy(0, 500);
+      const nodes = Array.from(document.querySelectorAll("[aria-expanded='false']"));
+      let opened = 0;
+      for (const node of nodes) {
+        if (opened >= max) break;
+        const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!/intern|engineer|software|developer|role|position|job|team|career|design|data/i.test(text)) continue;
+        (node as HTMLElement).click();
+        opened += 1;
+      }
+      return opened;
+    }, limit)
+    .catch(() => 0);
 }
