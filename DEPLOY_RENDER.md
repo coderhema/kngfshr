@@ -6,7 +6,7 @@ WhatsApp allows one linked session. The blueprint sets `numInstances: 1` and att
 
 ## What the service runs
 
-`render.yaml` builds with `npm ci && npm run build` and starts with `npm start` on Node 22. Render sets `PORT`. The process binds `0.0.0.0` on that port and serves:
+`render.yaml` builds the repo `Dockerfile` (Node 22 plus Chromium) and starts `node dist/index.js`. Render sets `PORT`. The process binds `0.0.0.0` on that port and serves:
 
 - `GET /` is the public landing page. It loads Inter and JetBrains Mono from Google Fonts and Phosphor duotone icons from jsDelivr. It sets no cookies and runs no analytics. `/fischer.webp` is Fischer. `/fischer-mark.webp` is the header logo. `/stickers/` serves the pack used as character marks. `/favicon.ico` and `/favicon.png` are Fischer's head, `/apple-touch-icon.png` and the manifest icons are the same crop, `/favicon.svg` is a fallback, and `/og.png` is the WhatsApp preview image. The page reads `GET /stats.json` for totals only.
 - `GET /stats.json` returns users, messages, direct messages, group messages, and community messages. It has no names, phone numbers, JIDs, or hashes, and caches for about 60 seconds. It does not replace `/dashboard`.
@@ -45,7 +45,7 @@ If the Origin connection is unavailable (the beta rejects the workspace, or you 
 1. Push a mirror to GitHub, GitLab, or Bitbucket and create the Blueprint from that remote. This is the path with automatic deploys.
 2. Build the `Dockerfile` in this repo and deploy the image. Render can pull a public image, or a private image from Docker Hub, GitHub Container Registry, GitLab Container Registry, Google Artifact Registry, or Amazon ECR. Image services do not redeploy on git push. Trigger a deploy from the dashboard, or call a deploy hook, when you publish a new image.
 
-The Dockerfile installs Chromium and sets `TINYBROWSER_ENGINE=chromium` and `CHROMIUM_BIN=/usr/bin/chromium`, then runs `node dist/index.js` from `node:22-bookworm-slim`. The native Node blueprint (`render.yaml`) does not use the Dockerfile and has no Chromium package; it uses the bundled tinybrowser engine unless `TINYBROWSER_CDP_URL` points at an external browser. An image service still needs the same env vars, the same disk at `/var/data`, one instance, and health check `/healthz`. Set `DATA_DIR=/var/data` and `AUTH_MODE=pairing` in the dashboard. Render still injects `PORT` and `RENDER_EXTERNAL_URL`.
+The Dockerfile installs Chromium and sets `TINYBROWSER_ENGINE=chromium` and `CHROMIUM_BIN=/usr/bin/chromium`, then runs `node dist/index.js` from `node:22-bookworm-slim`. The web service blueprint uses that Dockerfile, so the deployed service has Chromium available. An image service still needs the same env vars, the same disk at `/var/data`, one instance, and health check `/healthz`. Set `DATA_DIR=/var/data` and `AUTH_MODE=pairing` in the dashboard. Render still injects `PORT` and `RENDER_EXTERNAL_URL`.
 
 ```bash
 docker build -t kngfshr .
@@ -64,7 +64,7 @@ In Render: New → Web Service → Existing Image, then enter that image URL. At
    - `JEV_API_KEY` (the `apikey_...` value, no `Bearer ` prefix)
    - `PAIRING_PHONE` (digits with country code, no `+` and no trunk `0`, for example `2348023008587`). If this is left blank, the service still binds `PORT` and `/healthz` returns 200. The log warns that WhatsApp login is off until the number is set.
    - `PAIR_TOKEN` (a long random string you choose; this is the password for `/pair`)
-3. Apply the blueprint. The first deploy builds on Node 22, mounts `/var/data`, and waits until `/healthz` returns 200.
+3. Apply the blueprint. The first deploy builds the Docker image, mounts `/var/data`, and waits until `/healthz` returns 200.
 4. Open the service logs. With an empty auth folder the log prints a pairing code. The same code is at `https://YOUR-SERVICE.onrender.com/pair?token=YOUR_PAIR_TOKEN`. The page refreshes every few seconds. On the phone: WhatsApp → Linked devices → Link a device → Link with phone number instead. Type the eight characters. The hyphen is only a separator.
 5. After the phone links, the page says there is no code, and the log says WhatsApp connected. Later restarts reuse `/var/data/auth`.
 6. If WhatsApp logs the number out, the process does not exit. It backs up `/var/data/auth`, clears that folder, and logs `Needs pairing: open /pair`. Open `/pair?token=YOUR_PAIR_TOKEN` for the new code. The page refreshes every few seconds, and an expired code is replaced.

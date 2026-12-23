@@ -5,12 +5,12 @@
 services:
   - type: web
     name: kngfshr
-    runtime: node
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
     plan: starter
     numInstances: 1
     healthCheckPath: /healthz
-    buildCommand: npm ci && node scripts/patch-baileys.mjs --strict && npm run build && node scripts/fetch-tessdata.mjs
-    startCommand: npm start
     disk:
       name: kngfshr-data
       mountPath: /var/data
