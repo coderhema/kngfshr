@@ -2,9 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { PageDriver } from "./page-driver.js";
 
-function driverFor(item: Record<string, unknown>): PageDriver {
+function driverFor(item: Record<string, unknown>, count = 10): PageDriver {
+  const ready = { isEnabled: async () => true, ...item };
+  const controls = {
+    filter: () => controls,
+    count: async () => count,
+    nth: () => ready,
+  };
   const page = {
-    locator: () => ({ nth: () => item }),
+    locator: () => controls,
   };
   return new PageDriver(page as never);
 }
@@ -19,6 +25,16 @@ describe("PageDriver read-back", () => {
       inputValue: async () => value,
     });
     expect(await driver.act({ kind: "fill", ref: "3", value: "ada@example.com" })).toBe("filled [3] (verified)");
+  });
+
+  it("rejects a ref past the visible controls without waiting for a click timeout", async () => {
+    const driver = driverFor({ click: async () => undefined }, 2);
+    await expect(driver.act({ kind: "click", ref: "3" })).rejects.toThrow(/control \[3\] is not on the page \(2 visible controls\)/);
+  });
+
+  it("rejects a disabled control before acting", async () => {
+    const driver = driverFor({ isEnabled: async () => false, click: async () => undefined });
+    await expect(driver.act({ kind: "click", ref: "1" })).rejects.toThrow(/control \[1\] is disabled/);
   });
 
   it("fails a fill when the page shows a different value", async () => {

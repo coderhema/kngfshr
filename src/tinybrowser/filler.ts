@@ -357,7 +357,7 @@ export class TinyBrowserFiller implements ApplyFiller {
         const outcome = await new BrowserAgent({
           driver: new PageDriver(held.raw),
           model,
-          maxSteps: 6,
+          maxSteps: 10,
           log: this.options.log,
         }).run(agentGoal(profile, held.startUrl));
         this.options.log.info(`browser agent ${outcome.outcome} after ${outcome.steps} steps.`);

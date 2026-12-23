@@ -60,18 +60,20 @@ export class BrowserAgent {
       if (action.kind === "done" || action.kind === "give_up") {
         return { outcome: action.kind === "done" ? "done" : "gave_up", steps: step, notes: action.why ?? "" };
       }
+      const target = "ref" in action ? ` [${action.ref}]` : "";
       try {
         const result = await this.options.driver.act(action);
+        this.options.log?.info(`browser agent ${action.kind}${target} -> ${result.replace(/\s+/g, " ").slice(0, 200)}`);
         history.push(`${action.kind} ${"ref" in action ? action.ref : ""} ${"value" in action ? action.value : ""} -> ${result.replace(/\s+/g, " ").slice(0, 200)}`);
       } catch (error) {
         history.push(`${action.kind} ${"ref" in action ? action.ref : ""} failed -> ${messageOf(error)}`);
-        this.options.log?.warn(`browser agent action failed: ${messageOf(error)}`);
+        this.options.log?.warn(`browser agent ${action.kind}${target} failed: ${messageOf(error, 300)}`);
       }
     }
     return { outcome: "budget", steps: max, notes: `Stopped after ${max} steps without finishing.` };
   }
 }
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 140) : "error";
+function messageOf(error: unknown, limit = 140): string {
+  return error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, limit) : "error";
 }

@@ -41,7 +41,13 @@ export class PageDriver implements BrowserAgentDriver {
     }
     const index = Number(action.ref);
     if (!Number.isInteger(index) || index < 1) throw new Error(`bad control ref: ${action.ref}`);
-    const item = this.page.locator(CONTROL).nth(index - 1);
+    const controls = this.visibleControls();
+    const count = await controls.count();
+    if (index > count) throw new Error(`control [${index}] is not on the page (${count} visible controls)`);
+    const item = controls.nth(index - 1);
+    if (typeof item.isEnabled === "function" && !(await item.isEnabled())) {
+      throw new Error(`control [${index}] is disabled`);
+    }
     switch (action.kind) {
       case "click":
         await item.click({ timeout: ACTION_TIMEOUT_MS });
@@ -112,10 +118,14 @@ export class PageDriver implements BrowserAgentDriver {
   }
 
   /** One line per control, in the same order act() indexes them. */
+  /** The controls the model can see and act on, in the same order as observe(). */
+  private visibleControls() {
+    return this.page.locator(CONTROL).filter({ visible: true });
+  }
+
   private async controls(): Promise<string[]> {
     const limit = this.options.maxControls ?? 60;
-    const raw = await this.page
-      .locator(CONTROL)
+    const raw = await this.visibleControls()
       .evaluateAll((elements, max) => {
         return elements.slice(0, max).map((element) => {
           const node = element as HTMLInputElement;
