@@ -432,7 +432,7 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
   return {
     nvidiaApiKey: envValue(env, "NVIDIA_API_KEY"),
     nvidiaModel: tokenEnv(env, "NVIDIA_MODEL", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
-    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "qwen/qwen4-35b-a3b"),
+    llmModel: env.LLM_MODEL !== undefined && env.LLM_MODEL.trim() === "off" ? "" : tokenEnv(env, "LLM_MODEL", "thinkingmachines/inkling-2-small"),
     nimFallbackModels: (env.LLM_FALLBACK_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b").split(",").map((m) => m.trim()).filter((m) => m && m !== "off"),
     llmBaseUrl: llmBaseUrl(env),
     llmApiKey: envValue(env, "LLM_API_KEY"),
