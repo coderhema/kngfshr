@@ -32,7 +32,7 @@ describe("readFields cleanup runs in Node", () => {
     const source = readFileSync(new URL("../jobs/browser-page.ts", import.meta.url), "utf8");
     const compiled = transformSync(source, { loader: "ts", keepNames: true, format: "esm" }).code;
     const start = compiled.indexOf("async function readFields(");
-    const end = compiled.indexOf("return assemblePageFields(raw.map", start);
+    const end = compiled.indexOf("return assemblePageFields(", start);
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     expect(compiled.slice(start, end)).not.toContain("__name(");
