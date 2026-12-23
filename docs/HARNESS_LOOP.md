@@ -12,7 +12,7 @@ Held-out: Google software engineer, Deloitte consultant, JPMorgan data science i
 
 ## What a proposal may change
 
-OpenRouter (`OPENROUTER_API_KEY`, `HARNESS_MODEL` or `OPENROUTER_CHAT_MODEL`, otherwise `openai/gpt-4o-mini`) returns one JSON object. Zod checks it. A patch may only write:
+NVIDIA NIM (`NVIDIA_API_KEY`, `HARNESS_MODEL` or `NVIDIA_MODEL`, otherwise `nvidia/nemotron-3.5-super-vl-120b-a12b`) returns one JSON object. Zod checks it. A patch may only write:
 
 - `data/board-rows.json` — employer board rows
 - `data/employer-names.json` — extra employer names
@@ -35,7 +35,7 @@ Accepted runs record branch `harness/nightly-YYYYMMDD` and a before/after markdo
 
 ## Offline check
 
-`npm run harness:nightly -- --dry-run` uses `src/harness/fixtures/dry-run` and does not call OpenRouter or git.
+`npm run harness:nightly -- --dry-run` uses `src/harness/fixtures/dry-run` and does not call NVIDIA NIM or git.
 
 ## Render
 

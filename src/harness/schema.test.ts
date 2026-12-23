@@ -32,7 +32,7 @@ describe("proposal schema", () => {
     expect(reviewProposal({ thresholds: { relevanceCutoff: 1 } }).ok).toBe(false);
     expect(reviewProposal({ thresholds: { recencyDays: 90 } }).ok).toBe(false);
     expect(reviewProposal({ thresholds: { fanoutLimit: 10 }, notes: "loosen location" }).ok).toBe(false);
-    const secret = reviewProposal({ sources: ["sk-or-secret-value.example"] });
+    const secret = reviewProposal({ sources: ["nvapi-secret-value.example"] });
     expect(secret.ok).toBe(false);
     if (!secret.ok) expect(secret.reason).toContain("secret");
   });
@@ -68,24 +68,24 @@ describe("query sets", () => {
   });
 });
 
-describe("OpenRouter proposal", () => {
+describe("NVIDIA NIM proposal", () => {
   it("sends the configured model and does not return the API key", async () => {
     let seen = "";
     const raw = await proposePatch({
       failureReport: "Bloomberg jobs: kept=0",
-      model: "openai/gpt-4o-mini",
-      apiKey: "sk-or-test-secret",
+      model: "nvidia/nemotron-3.5-super-vl-120b-a12b",
+      apiKey: "nvapi-test-secret",
       fetchImpl: async (_url, init) => {
         seen = `${String(_url)} ${typeof init?.body === "string" ? init.body : ""}`;
-        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer sk-or-test-secret");
+        expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer nvapi-test-secret");
         return Response.json({
           choices: [{ message: { content: "{\"thresholds\":{\"fanoutLimit\":20}}" } }],
         });
       },
     });
-    expect(seen).toContain("https://openrouter.ai/api/v1/chat/completions");
-    expect(seen).toContain("openai/gpt-4o-mini");
-    expect(JSON.stringify(raw)).not.toContain("sk-or-test-secret");
+    expect(seen).toContain("https://integrate.api.nvidia.com/v1/chat/completions");
+    expect(seen).toContain("nvidia/nemotron-3.5-super-vl-120b-a12b");
+    expect(JSON.stringify(raw)).not.toContain("nvapi-test-secret");
     expect(reviewProposal(raw).ok).toBe(true);
   });
 });

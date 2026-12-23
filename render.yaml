@@ -76,7 +76,7 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: OPENROUTER_CHAT_MODEL
-        value: openai/gpt-4o-mini
-      - key: OPENROUTER_API_KEY
+      - key: NVIDIA_MODEL
+        value: nvidia/nemotron-3.5-super-vl-120b-a12b
+      - key: NVIDIA_API_KEY
         sync: false

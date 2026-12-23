@@ -57,7 +57,7 @@ export const proposalSchema = z
 
 export type Proposal = z.infer<typeof proposalSchema>;
 
-const SECRET = /sk-or-|sk_live|api[_-]?key\s*[:=]|BEGIN (?:RSA |OPENSSH )?PRIVATE/i;
+const SECRET = /nvapi-|sk-or-|sk_live|api[_-]?key\s*[:=]|BEGIN (?:RSA |OPENSSH )?PRIVATE/i;
 
 export function reviewProposal(input: unknown): { ok: true; proposal: Proposal } | { ok: false; reason: string } {
   const parsed = proposalSchema.safeParse(input);

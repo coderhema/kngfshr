@@ -1,9 +1,9 @@
 /**
- * Nightly search harness. Compares an OpenRouter patch on tuning and held-out queries.
+ * Nightly search harness. Compares an NVIDIA NIM patch on tuning and held-out queries.
  *
  *   npm run harness:nightly -- --dry-run
  *
- * Dry-run uses fixtures and does not call OpenRouter, git, or an application submit.
+ * Dry-run uses fixtures and does not call NVIDIA NIM, git, or an application submit.
  * A rejected patch is written to artifacts/eval/rejected-YYYYMMDD.md.
  */
 import { spawnSync } from "node:child_process";
@@ -58,7 +58,7 @@ async function live(stamp: string): Promise<void> {
     raw = await proposePatch({
       failureReport: report,
       model: proposalModel(),
-      apiKey: process.env.OPENROUTER_API_KEY ?? "",
+      apiKey: process.env.NVIDIA_API_KEY ?? "",
     });
   } catch (error) {
     finishRejected(error instanceof Error ? error.message : "proposal failed");
