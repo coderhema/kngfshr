@@ -275,7 +275,10 @@ async function main(): Promise<void> {
     // When the deterministic fill stops, the chat model gets one bounded try on the same page.
     agentModel: () =>
       chatClient
-        ? new ChatBrowserModel((input) => chatClient.complete({ ...input, tools: [] }).then((reply) => ({ content: reply.content })))
+        ? new ChatBrowserModel(
+            (input) => chatClient.complete({ ...input, tools: [] }).then((reply) => ({ content: reply.content })),
+            { thinking: config.chat.agentThinking },
+          )
         : null,
   });
   const browser = new ApplyBrowsers(filler, null);
@@ -653,7 +656,7 @@ function cvMime(kind: "pdf" | "docx" | "image"): string {
 }
 
 function openChatClient(config: AppConfig, warn: (message: string) => void): HttpChatClient | null {
-  if (!config.chat.nvidiaApiKey && !config.chat.openRouterApiKey && !config.chat.cerebrasApiKey) return null;
+  if (!config.chat.nvidiaApiKey && !config.chat.openRouterApiKey) return null;
   return new HttpChatClient({
     nvidiaApiKey: config.chat.nvidiaApiKey,
     nvidiaModel: config.chat.nvidiaModel,
@@ -662,10 +665,7 @@ function openChatClient(config: AppConfig, warn: (message: string) => void): Htt
     llmBaseUrl: config.chat.llmBaseUrl,
     llmApiKey: config.chat.llmApiKey,
     enableThinking: config.chat.nvidiaEnableThinking,
-    cerebrasApiKey: config.chat.cerebrasApiKey,
     openRouterApiKey: config.chat.openRouterApiKey,
-    model: config.chat.model,
-    fallbackModel: config.chat.fallbackModel,
     openRouterModel: config.chat.openRouterModel,
     onFailure: warn,
   });

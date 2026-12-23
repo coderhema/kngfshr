@@ -6,7 +6,7 @@
  * Numbers are positional, so a snapshot is only used for the decision that follows it.
  */
 
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 
 import type { BrowserAction, BrowserAgentDriver } from "./browser-agent.js";
 
@@ -48,12 +48,66 @@ export class PageDriver implements BrowserAgentDriver {
         return `clicked [${index}]`;
       case "fill":
         await item.fill(action.value, { timeout: ACTION_TIMEOUT_MS });
-        return `filled [${index}]`;
+        await this.verifyFilled(item, index, action.value);
+        return `filled [${index}] (verified)`;
       case "select":
         await item.selectOption(action.value, { timeout: ACTION_TIMEOUT_MS });
-        return `selected [${index}]`;
+        await this.verifySelected(item, index, action.value);
+        return `selected [${index}] (verified)`;
+      case "check":
+        await item.check({ timeout: ACTION_TIMEOUT_MS });
+        await this.verifyChecked(item, index, true);
+        return `checked [${index}] (verified)`;
+      case "uncheck":
+        await item.uncheck({ timeout: ACTION_TIMEOUT_MS });
+        await this.verifyChecked(item, index, false);
+        return `unchecked [${index}] (verified)`;
       default:
         throw new Error("unknown action");
+    }
+  }
+
+  /** Read the value back from the page: a masked, dropped, or rewritten value must not pass as filled. */
+  private async verifyFilled(item: Locator, index: number, expected: string): Promise<void> {
+    const actual = await item
+      .inputValue({ timeout: ACTION_TIMEOUT_MS })
+      .catch(() => item.evaluate((element) => (element as HTMLElement).innerText ?? ""));
+    if (!sameText(actual, expected)) {
+      throw new Error(`read-back mismatch for [${index}]: page shows "${clip(actual)}", expected "${clip(expected)}"`);
+    }
+  }
+
+  private async verifySelected(item: Locator, index: number, expected: string): Promise<void> {
+    const selected = await item.evaluate((element) => {
+      const select = element as HTMLSelectElement;
+      const option = select.options?.[select.selectedIndex];
+      return {
+        value: select.value ?? "",
+        label: (option?.textContent ?? "").replace(/\s+/g, " ").trim(),
+      };
+    });
+    const wanted = expected.replace(/\s+/g, " ").trim().toLowerCase();
+    if (selected.value.trim().toLowerCase() !== wanted && selected.label.toLowerCase() !== wanted) {
+      const shown = selected.label || selected.value;
+      throw new Error(`read-back mismatch for [${index}]: page shows "${clip(shown)}", expected "${clip(expected)}"`);
+    }
+  }
+
+  private async verifyChecked(item: Locator, index: number, expected: boolean): Promise<void> {
+    const actual = await item.evaluate((element) => {
+      const node = element as HTMLInputElement;
+      const tag = node.tagName?.toLowerCase();
+      if (tag === "input" && (node.type === "checkbox" || node.type === "radio")) return node.checked;
+      const aria = node.getAttribute("aria-checked");
+      return aria === "true" ? true : aria === "false" ? false : null;
+    });
+    if (actual === null) {
+      throw new Error(`read-back failed for [${index}]: control does not expose a checked state`);
+    }
+    if (actual !== expected) {
+      throw new Error(
+        `read-back mismatch for [${index}]: control is ${actual ? "checked" : "unchecked"}, expected ${expected ? "checked" : "unchecked"}`,
+      );
     }
   }
 
@@ -74,16 +128,42 @@ export class PageDriver implements BrowserAgentDriver {
             node.getAttribute("placeholder") ||
             node.innerText ||
             node.getAttribute("value") ||
+            node.getAttribute("name") ||
             ""
           )
             .replace(/\s+/g, " ")
             .trim()
             .slice(0, 80);
-          const value = tag === "select" ? "" : (node.value || "").slice(0, 40);
-          return `${kind} ${label}${value ? ` (value: ${value})` : ""}`.trim();
+          const flags: string[] = [];
+          if (node.required || node.getAttribute("aria-required") === "true") flags.push("required");
+          if (node.disabled || node.getAttribute("aria-disabled") === "true") flags.push("disabled");
+          if (node.getAttribute("aria-checked") === "true" || ((node.type === "checkbox" || node.type === "radio") && node.checked)) {
+            flags.push("checked");
+          }
+          let choices = "";
+          let selected = "";
+          if (tag === "select") {
+            const options = Array.from((node as unknown as HTMLSelectElement).options);
+            selected = (options.find((option) => option.selected)?.textContent ?? "").replace(/\s+/g, " ").trim();
+            const labels = options
+              .map((option) => option.textContent?.replace(/\s+/g, " ").trim() ?? "")
+              .filter(Boolean)
+              .slice(0, 20);
+            if (labels.length > 0) choices = ` [choices: ${labels.join(", ").slice(0, 160)}]`;
+          }
+          const value = (tag === "select" ? selected : node.value || "").slice(0, 40);
+          return `${kind} ${label}${value ? ` (value: ${value})` : ""}${flags.length > 0 ? ` [${flags.join(", ")}]` : ""}${choices}`.trim();
         });
       }, limit)
       .catch(() => [] as string[]);
     return raw;
   }
+}
+
+function sameText(actual: string, expected: string): boolean {
+  return actual === expected || actual.replace(/\r\n/g, "\n") === expected.replace(/\r\n/g, "\n");
+}
+
+function clip(value: string): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, 60);
 }

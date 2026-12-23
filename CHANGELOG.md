@@ -34,4 +34,4 @@ Every result has a direct link to that opening. I prefer the company's own caree
 
 ## 2026-10-23
 
-A search asks the company's own board and the public job boards together, then keeps one link per opening. The company's link wins. A named company drops every other employer. With no place named, I start in your country when your phone or profile has one, and I widen to remote and worldwide when that list is short. A slow board does not hold the list. Chat uses qwen-3.8-27b on Cerebras, and gpt-oss-120b only if that call fails.
+A search asks the company's own board and the public job boards together, then keeps one link per opening. The company's link wins. A named company drops every other employer. With no place named, I start in your country when your phone or profile has one, and I widen to remote and worldwide when that list is short. A slow board does not hold the list. Chat falls back across the configured NVIDIA and OpenRouter models.

@@ -25,10 +25,7 @@ describe("HttpChatClient", () => {
     let now = 1_000;
     const client = new HttpChatClient({
       nvidiaApiKey: "nvapi-test",
-      cerebrasApiKey: "",
       openRouterApiKey: "",
-      model: "qwen-3.8-27b",
-      fallbackModel: "gpt-oss-120b",
       openRouterModel: "",
       llmModel: LLM_MODEL,
       now: () => now,
@@ -54,10 +51,7 @@ describe("HttpChatClient", () => {
   it("sends LLM_MODEL to a custom LLM_BASE_URL with the OpenRouter key", async () => {
     const seen: Array<{ url: string; auth: string | null; model: unknown }> = [];
     const client = new HttpChatClient({
-      cerebrasApiKey: "",
       openRouterApiKey: "sk-or-test",
-      model: "m",
-      fallbackModel: "",
       openRouterModel: "openai/gpt-4o-mini",
       llmModel: LLM_MODEL,
       llmBaseUrl: "https://openrouter.ai/api/v1/",
@@ -71,15 +65,12 @@ describe("HttpChatClient", () => {
     expect(seen).toEqual([{ url: "https://openrouter.ai/api/v1/chat/completions", auth: "Bearer sk-or-test", model: LLM_MODEL }]);
   });
 
-  it("calls NVIDIA, then OpenRouter, then Cerebras", async () => {
+  it("calls NVIDIA, then OpenRouter", async () => {
     const seen: Array<{ url: string; authorization: string | null; body: Record<string, unknown> }> = [];
     const client = new HttpChatClient({
       nvidiaApiKey: "nvapi-test",
       nimFallbackModels: [],
-      cerebrasApiKey: "csk-test",
       openRouterApiKey: "sk-or-test",
-      model: "qwen-3.8-27b",
-      fallbackModel: "gpt-oss-120b",
       openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async (url, init) => {
         const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -88,7 +79,7 @@ describe("HttpChatClient", () => {
           authorization: new Headers(init?.headers).get("authorization"),
           body,
         });
-        if (seen.length < 5) return jsonResponse({ error: "busy" }, seen.length === 1 ? 500 : 503);
+        if (seen.length < 4) return jsonResponse({ error: "busy" }, seen.length === 1 ? 500 : 503);
         return jsonResponse({
           choices: [{ message: { role: "assistant", content: "Check Lagos first ✨" } }],
         });
@@ -104,7 +95,6 @@ describe("HttpChatClient", () => {
       "openai/gpt-4o-mini",
       OPENROUTER_FREE_MODELS[0],
       OPENROUTER_FREE_MODELS[1],
-      "qwen-3.8-27b",
     ]);
     expect(seen[0]?.url).toBe("https://integrate.api.nvidia.com/v1/chat/completions");
     expect(seen[0]?.authorization).toBe("Bearer nvapi-test");
@@ -115,10 +105,6 @@ describe("HttpChatClient", () => {
     expect(seen[0]?.body.reasoning_effort).toBeUndefined();
     expect(seen[1]?.url).toBe("https://openrouter.ai/api/v1/chat/completions");
     expect(seen[1]?.authorization).toBe("Bearer sk-or-test");
-    expect(seen[4]?.url).toBe("https://api.cerebras.ai/v1/chat/completions");
-    expect(seen[4]?.authorization).toBe("Bearer csk-test");
-    expect(seen[4]?.body.reasoning_effort).toBe("none");
-    expect(seen[4]?.body.max_tokens).toBe(4096);
     const tools = seen[0]?.body.tools as Array<{ function: { name: string } }>;
     expect(tools[0]?.function.name).toBe("search_jobs");
   });
@@ -127,17 +113,11 @@ describe("HttpChatClient", () => {
     const models: string[] = [];
     const client = new HttpChatClient({
       nvidiaApiKey: "nvapi-test",
-      cerebrasApiKey: "csk-test",
       openRouterApiKey: "sk-or-test",
-      model: "qwen-3.8-27b",
-      fallbackModel: "gpt-oss-120b",
       openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async (url, init) => {
         const body = JSON.parse(String(init?.body)) as { model?: string };
         models.push(body.model ?? "");
-        if (String(url).includes("cerebras") && body.model === "qwen-3.8-27b") {
-          return jsonResponse({ error: { message: "payment_required", code: "payment_required" } }, 402);
-        }
         if (String(url).includes("nvidia") || (String(url).includes("openrouter") && body.model === "openai/gpt-4o-mini")) {
           return jsonResponse({ error: { message: "payment_required" } }, 402);
         }
@@ -152,32 +132,28 @@ describe("HttpChatClient", () => {
     expect(models).toEqual([NVIDIA_MODEL, "openai/gpt-4o-mini", OPENROUTER_FREE_MODELS[0]]);
   });
 
-  it("omits a provider whose key is empty", async () => {
+  it("omits providers whose keys are empty", async () => {
     const urls: string[] = [];
     const client = new HttpChatClient({
       nvidiaApiKey: "",
-      cerebrasApiKey: "csk-test",
       openRouterApiKey: "",
-      model: "qwen-3.8-27b",
-      fallbackModel: "qwen-3.8-27b",
       openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async (url) => {
         urls.push(String(url));
-        return jsonResponse({ choices: [{ message: { content: "cerebras only" } }] });
+        return jsonResponse({ choices: [{ message: { content: "unexpected" } }] });
       },
     });
-    expect((await client.complete({ messages: [{ role: "user", content: "hi" }], tools: [] })).content).toBe("cerebras only");
-    expect(urls).toEqual(["https://api.cerebras.ai/v1/chat/completions"]);
+    await expect(client.complete({ messages: [{ role: "user", content: "hi" }], tools: [] })).rejects.toThrow(
+      "No chat provider is configured.",
+    );
+    expect(urls).toEqual([]);
   });
 
-  it("treats an empty Cerebras reply as a failure and tries the fallback model", async () => {
+  it("treats an empty OpenRouter reply as a failure and tries the next model", async () => {
     const failures: string[] = [];
     const models: string[] = [];
     const client = new HttpChatClient({
-      cerebrasApiKey: "csk-test",
-      openRouterApiKey: "",
-      model: "gpt-oss-120b",
-      fallbackModel: "qwen-3.8-27b",
+      openRouterApiKey: "sk-or-test",
       openRouterModel: "openai/gpt-4o-mini",
       onFailure: (message) => failures.push(message),
       fetchImpl: async (_url, init) => {
@@ -193,7 +169,7 @@ describe("HttpChatClient", () => {
     });
     const completion = await client.complete({ messages: [{ role: "user", content: "Hello" }], tools: [] });
     expect(completion.content).toBe("Hey, what are you looking for?");
-    expect(models).toEqual(["gpt-oss-120b", "qwen-3.8-27b"]);
+    expect(models).toEqual(["openai/gpt-4o-mini", OPENROUTER_FREE_MODELS[0]]);
     expect(failures[0]).toContain("HTTP 200");
     expect(failures[0]).toContain("empty content");
   });
@@ -201,10 +177,7 @@ describe("HttpChatClient", () => {
   it("uses message.content when a reasoning field is also present", async () => {
     const models: string[] = [];
     const client = new HttpChatClient({
-      cerebrasApiKey: "csk-test",
-      openRouterApiKey: "",
-      model: "gpt-oss-120b",
-      fallbackModel: "qwen-3.8-27b",
+      openRouterApiKey: "sk-or-test",
       openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as { model?: string };
@@ -216,21 +189,18 @@ describe("HttpChatClient", () => {
     });
     const completion = await client.complete({ messages: [{ role: "user", content: "Hello" }], tools: [] });
     expect(completion.content).toBe("Hey, what role are you after?");
-    expect(models).toEqual(["gpt-oss-120b"]);
+    expect(models).toEqual(["openai/gpt-4o-mini"]);
   });
 
   it("does not speak a reasoning-only reply and tries the next model", async () => {
     const failures: string[] = [];
     const client = new HttpChatClient({
-      cerebrasApiKey: "csk-test",
-      openRouterApiKey: "",
-      model: "gpt-oss-120b",
-      fallbackModel: "qwen-3.8-27b",
-      openRouterModel: "",
+      openRouterApiKey: "sk-or-test",
+      openRouterModel: "openai/gpt-4o-mini",
       onFailure: (message) => failures.push(message),
       fetchImpl: async (_url, init) => {
         const body = JSON.parse(String(init?.body)) as { model?: string };
-        if (body.model === "gpt-oss-120b") {
+        if (body.model === "openai/gpt-4o-mini") {
           return jsonResponse({
             choices: [{ message: { content: null, reasoning: "thinking about hello", reasoning_content: "thinking about hello" } }],
           });
@@ -242,17 +212,14 @@ describe("HttpChatClient", () => {
     expect(completion.content).toBe("Hey. Tell me the city.");
     expect(failures[0]).toContain("HTTP 200");
     expect(failures[0]).toContain("thinking about hello");
-    expect(failures[0]).not.toContain("csk-test");
+    expect(failures[0]).not.toContain("sk-or-test");
   });
 
   it("logs an NVIDIA HTTP error before OpenRouter and does not speak reasoning_content", async () => {
     const failures: string[] = [];
     const client = new HttpChatClient({
       nvidiaApiKey: "nvapi-test",
-      cerebrasApiKey: "csk-test",
       openRouterApiKey: "sk-or-test",
-      model: "gpt-oss-120b",
-      fallbackModel: "gpt-oss-120b",
       openRouterModel: "openai/gpt-4o-mini",
       onFailure: (message) => failures.push(message),
       fetchImpl: async (url) => {
@@ -278,11 +245,8 @@ describe("HttpChatClient", () => {
     const bodies: Record<string, unknown>[] = [];
     const thinking = new HttpChatClient({
       nvidiaApiKey: "nvapi-test",
-      cerebrasApiKey: "",
       openRouterApiKey: "",
       enableThinking: true,
-      model: "qwen-3.8-27b",
-      fallbackModel: "gpt-oss-120b",
       openRouterModel: "",
       fetchImpl: async (_url, init) => {
         bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
@@ -310,10 +274,7 @@ describe("HttpChatClient", () => {
 
   it("stops after the last provider fails", async () => {
     const client = new HttpChatClient({
-      cerebrasApiKey: "",
       openRouterApiKey: "sk-or-test",
-      model: "gpt-oss-120b",
-      fallbackModel: "qwen-3.8-27b",
       openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async () => jsonResponse({ error: "no" }, 401),
     });
@@ -323,11 +284,8 @@ describe("HttpChatClient", () => {
   it("sends a strict JSON schema without tools when the CV read asks for one", async () => {
     let body: Record<string, unknown> = {};
     const client = new HttpChatClient({
-      cerebrasApiKey: "csk-test",
-      openRouterApiKey: "",
-      model: "gpt-oss-120b",
-      fallbackModel: "qwen-3.8-27b",
-      openRouterModel: "",
+      openRouterApiKey: "sk-or-test",
+      openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async (_url, init) => {
         body = JSON.parse(String(init?.body)) as Record<string, unknown>;
         return jsonResponse({ choices: [{ message: { content: "{\"name\":\"\"}" } }] });
@@ -350,16 +308,12 @@ describe("HttpChatClient", () => {
       type: "json_schema",
       json_schema: { name: "cv_fields", strict: true, schema },
     });
-    expect(body.reasoning_effort).toBe("low");
   });
 
   it("drops think tags from the spoken reply", async () => {
     const client = new HttpChatClient({
-      cerebrasApiKey: "csk-test",
-      openRouterApiKey: "",
-      model: "qwen-3.8-27b",
-      fallbackModel: "gpt-oss-120b",
-      openRouterModel: "",
+      openRouterApiKey: "sk-or-test",
+      openRouterModel: "openai/gpt-4o-mini",
       fetchImpl: async () =>
         jsonResponse({
           choices: [
@@ -382,5 +336,25 @@ describe("HttpChatClient", () => {
     expect(completion.content).not.toContain("secret plan");
     expect(completion.toolCalls[0]?.arguments).toBe('{"role":"nurse"}');
     expect(completion.toolCalls[0]?.arguments).not.toContain("hidden");
+  });
+});
+
+
+describe("thinking requests", () => {
+  it("turns reasoning on for NIM when a call asks to think", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    const client = new HttpChatClient({
+      nvidiaApiKey: "nvapi-test",
+      openRouterApiKey: "",
+      openRouterModel: "",
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        bodies.push(body);
+        return jsonResponse({ choices: [{ message: { role: "assistant", content: "ok" } }] });
+      },
+    });
+    await client.complete({ messages: [{ role: "user", content: "fill" }], tools: [], thinking: true });
+    expect(bodies[0]?.chat_template_kwargs).toEqual({ enable_thinking: true });
+    expect(bodies[0]?.max_tokens).toBe(4096);
   });
 });

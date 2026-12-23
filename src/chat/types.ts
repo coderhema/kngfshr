@@ -42,5 +42,7 @@ export interface ChatClient {
     tools: readonly ChatToolDefinition[];
     /** Set only for a tool-free JSON read, such as CV fields. Job chat leaves this unset. */
     responseFormat?: { type: "json_schema"; json_schema: ChatJsonSchema };
+    /** Ask the provider to spend reasoning tokens before it answers. The browser agent uses this. */
+    thinking?: boolean;
   }): Promise<ChatCompletion>;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { silentLogger } from "../types.js";
-import { TinyBrowserFiller } from "./filler.js";
+import { TinyBrowserFiller, agentGoal } from "./filler.js";
 
 function heldPage(text = "Please sign in to continue", url = "https://jobs.example/login") {
   return {
@@ -26,6 +26,33 @@ function fillerFor(page: Record<string, unknown>, closed: string[] = []) {
     openPage: () => page as never,
   });
 }
+
+describe("agentGoal", () => {
+  it("carries the student's details so the model can fill fields without guessing", () => {
+    const goal = agentGoal(
+      {
+        name: "Ada Obi",
+        email: "ada@example.com",
+        phone: "",
+        school: "UNILAG",
+        field: "Computer Science",
+        level: "BSc",
+        graduationYear: "2027",
+        city: "Lagos",
+        links: "https://ada.example",
+        skills: "TypeScript",
+        extras: { "Visa sponsorship": "Yes" },
+      },
+      "https://jobs.example/apply",
+    );
+    expect(goal).toContain("https://jobs.example/apply");
+    expect(goal).toContain("- Full name: Ada Obi");
+    expect(goal).toContain("- Email: ada@example.com");
+    expect(goal).toContain("- Visa sponsorship: Yes");
+    expect(goal).not.toContain("Phone:");
+    expect(goal).toContain("Never submit");
+  });
+});
 
 describe("TinyBrowserFiller", () => {
   it("holds on a login wall, reports the run, and releases the page on cancel", async () => {

@@ -1,9 +1,9 @@
 /**
- * Nightly search harness. Compares a Cerebras patch on tuning and held-out queries.
+ * Nightly search harness. Compares an OpenRouter patch on tuning and held-out queries.
  *
  *   npm run harness:nightly -- --dry-run
  *
- * Dry-run uses fixtures and does not call Cerebras, git, or an application submit.
+ * Dry-run uses fixtures and does not call OpenRouter, git, or an application submit.
  * A rejected patch is written to artifacts/eval/rejected-YYYYMMDD.md.
  */
 import { spawnSync } from "node:child_process";
@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { applyProposal } from "../src/harness/apply-proposal.js";
 import { aggregate, gateDecision, type QueryMetrics } from "../src/harness/gate.js";
-import { cerebrasModel, proposePatch } from "../src/harness/propose.js";
+import { proposalModel, proposePatch } from "../src/harness/propose.js";
 import { comparisonMarkdown, failureReport } from "../src/harness/report.js";
 import { reviewProposal } from "../src/harness/schema.js";
 
@@ -57,8 +57,8 @@ async function live(stamp: string): Promise<void> {
   try {
     raw = await proposePatch({
       failureReport: report,
-      model: cerebrasModel(),
-      apiKey: process.env.CEREBRAS_API_KEY ?? "",
+      model: proposalModel(),
+      apiKey: process.env.OPENROUTER_API_KEY ?? "",
     });
   } catch (error) {
     finishRejected(error instanceof Error ? error.message : "proposal failed");

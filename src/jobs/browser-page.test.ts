@@ -292,6 +292,7 @@ function chromePath(): string {
     process.env.CHROME_PATH ?? "",
     "/home/ubuntu/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome",
     "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
   ];
   return candidates.find((path) => path.length > 0 && existsSync(path)) ?? "chrome";
 }

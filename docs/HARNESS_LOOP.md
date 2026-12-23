@@ -12,7 +12,7 @@ Held-out: Google software engineer, Deloitte consultant, JPMorgan data science i
 
 ## What a proposal may change
 
-Cerebras Qwen (`CEREBRAS_MODEL`, otherwise `qwen-3.8-27b`) returns one JSON object. Zod checks it. A patch may only write:
+OpenRouter (`OPENROUTER_API_KEY`, `HARNESS_MODEL` or `OPENROUTER_CHAT_MODEL`, otherwise `openai/gpt-4o-mini`) returns one JSON object. Zod checks it. A patch may only write:
 
 - `data/board-rows.json` — employer board rows
 - `data/employer-names.json` — extra employer names
@@ -35,7 +35,7 @@ Accepted runs record branch `harness/nightly-YYYYMMDD` and a before/after markdo
 
 ## Offline check
 
-`npm run harness:nightly -- --dry-run` uses `src/harness/fixtures/dry-run` and does not call Cerebras or git.
+`npm run harness:nightly -- --dry-run` uses `src/harness/fixtures/dry-run` and does not call OpenRouter or git.
 
 ## Render
 

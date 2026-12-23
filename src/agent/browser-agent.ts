@@ -12,6 +12,8 @@ export type BrowserAction =
   | { kind: "click"; ref: string; why?: string }
   | { kind: "fill"; ref: string; value: string; why?: string }
   | { kind: "select"; ref: string; value: string; why?: string }
+  | { kind: "check"; ref: string; why?: string }
+  | { kind: "uncheck"; ref: string; why?: string }
   | { kind: "press"; value: string; why?: string }
   | { kind: "done"; why?: string }
   | { kind: "give_up"; why?: string };

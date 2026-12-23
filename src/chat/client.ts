@@ -1,7 +1,5 @@
 import type { ChatClient, ChatCompletion, ChatToolCall, ChatToolDefinition, ChatWireMessage } from "./types.js";
 
-export const CEREBRAS_BASE_URL = "https://api.cerebras.ai/v1";
-const CEREBRAS_URL = `${CEREBRAS_BASE_URL}/chat/completions`;
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 /** OpenAI-compatible NVIDIA NIM. https://integrate.api.nvidia.com/v1 */
 export const NVIDIA_BASE_URL = "https://integrate.api.nvidia.com/v1";
@@ -29,24 +27,19 @@ export class ChatError extends Error {
 }
 
 interface ChatAttempt {
-  provider: "LLM" | "NVIDIA" | "OpenRouter" | "Cerebras";
+  provider: "LLM" | "NVIDIA" | "OpenRouter";
   url: string;
   /** NIM request shape (chat_template_kwargs, top_p). */
   nim?: boolean;
   timeoutMs?: number;
   apiKey: string;
   model: string;
-  /** gpt-oss-120b rejects "none". qwen-3.8-27b accepts it and skips reasoning. NVIDIA leaves this off. */
-  reasoningEffort: "low" | "none" | null;
 }
 
 export interface ChatClientOptions {
-  cerebrasApiKey: string;
   openRouterApiKey: string;
-  model: string;
-  fallbackModel: string;
   openRouterModel: string;
-  /** Empty skips NVIDIA. The chain is NVIDIA, then OpenRouter, then Cerebras. */
+  /** Empty skips NVIDIA. The chain is NVIDIA, then OpenRouter. */
   nvidiaApiKey?: string;
   nvidiaModel?: string;
   /** Extra NIM models tried after nvidiaModel, in order. */
@@ -71,7 +64,7 @@ export interface ChatClientOptions {
 
 /**
  * NVIDIA NIM is the chat API when NVIDIA_API_KEY is set. OpenRouter is next
- * (the configured model, then free qwen and gpt-oss ids), then Cerebras.
+ * (the configured model, then free qwen and gpt-oss ids).
  * Each provider is skipped when its key is empty. A 402 or 429 skips the rest
  * of that provider; a paid OpenRouter 402 still tries the :free models.
  * Tools are sent for job chat. `response_format` is sent only for a tool-free
@@ -88,6 +81,7 @@ export class HttpChatClient implements ChatClient {
     messages: ChatWireMessage[];
     tools: readonly ChatToolDefinition[];
     responseFormat?: { type: "json_schema"; json_schema: { name: string; strict: true; schema: Record<string, unknown> } };
+    thinking?: boolean;
   }): Promise<ChatCompletion> {
     const plan = this.plan();
     if (plan.length === 0) throw new ChatError("No chat provider is configured.");
@@ -127,14 +121,13 @@ export class HttpChatClient implements ChatClient {
         apiKey: nvidiaKey,
         model: this.options.nvidiaModel?.trim() || NVIDIA_MODEL,
         nim: true,
-        reasoningEffort: null,
       });
       const seen = new Set(attempts.map((a) => a.model));
       for (const model of this.options.nimFallbackModels ?? NIM_FALLBACK_MODELS) {
         const id = model.trim();
         if (!id || seen.has(id)) continue;
         seen.add(id);
-        attempts.push({ provider: "NVIDIA", url: NVIDIA_URL, apiKey: nvidiaKey, model: id, nim: true, timeoutMs: PRIMARY_TIMEOUT_MS, reasoningEffort: null });
+        attempts.push({ provider: "NVIDIA", url: NVIDIA_URL, apiKey: nvidiaKey, model: id, nim: true, timeoutMs: PRIMARY_TIMEOUT_MS });
       }
     }
     if (this.options.openRouterApiKey) {
@@ -150,25 +143,6 @@ export class HttpChatClient implements ChatClient {
           url: OPENROUTER_URL,
           apiKey: this.options.openRouterApiKey,
           model,
-          reasoningEffort: null,
-        });
-      }
-    }
-    if (this.options.cerebrasApiKey) {
-      attempts.push({
-        provider: "Cerebras",
-        url: CEREBRAS_URL,
-        apiKey: this.options.cerebrasApiKey,
-        model: this.options.model,
-        reasoningEffort: reasoningEffortFor(this.options.model),
-      });
-      if (this.options.fallbackModel && this.options.fallbackModel !== this.options.model) {
-        attempts.push({
-          provider: "Cerebras",
-          url: CEREBRAS_URL,
-          apiKey: this.options.cerebrasApiKey,
-          model: this.options.fallbackModel,
-          reasoningEffort: reasoningEffortFor(this.options.fallbackModel),
         });
       }
     }
@@ -190,7 +164,6 @@ export class HttpChatClient implements ChatClient {
       model,
       nim,
       timeoutMs: this.options.llmTimeoutMs ?? PRIMARY_TIMEOUT_MS,
-      reasoningEffort: null,
     };
   }
 
@@ -204,10 +177,12 @@ export class HttpChatClient implements ChatClient {
       messages: ChatWireMessage[];
       tools: readonly ChatToolDefinition[];
       responseFormat?: { type: "json_schema"; json_schema: { name: string; strict: true; schema: Record<string, unknown> } };
+      thinking?: boolean;
     },
   ): Promise<ChatCompletion> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const schema = input.responseFormat;
+    const thinking = input.thinking === true;
     const body: Record<string, unknown> = {
       model: attempt.model,
       messages: input.messages,
@@ -221,12 +196,11 @@ export class HttpChatClient implements ChatClient {
       body.tool_choice = "auto";
       body.parallel_tool_calls = false;
     }
-    if (attempt.reasoningEffort) body.reasoning_effort = attempt.reasoningEffort;
     if (attempt.nim) {
       body.temperature = 1;
       body.top_p = 0.95;
-      body.max_tokens = NVIDIA_MAX_TOKENS;
-      body.chat_template_kwargs = { enable_thinking: this.options.enableThinking === true };
+      body.max_tokens = thinking ? MAX_COMPLETION_TOKENS : NVIDIA_MAX_TOKENS;
+      body.chat_template_kwargs = { enable_thinking: thinking || this.options.enableThinking === true };
     }
     let response: Response;
     try {
@@ -265,11 +239,6 @@ export class HttpChatClient implements ChatClient {
   }
 }
 
-function reasoningEffortFor(model: string): "low" | "none" {
-  if (model.includes("qwen")) return "none";
-  return "low";
-}
-
 function bodySnippet(raw: string): string {
   return redactChatError(raw.replace(/\s+/g, " ").trim());
 }
@@ -291,7 +260,7 @@ function isQuotaMessage(message: string): boolean {
 export function redactChatError(message: string): string {
   return message
     .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/\b(?:csk|sk-or|gsk|apikey)_[A-Za-z0-9._-]+/gi, "[redacted]")
+    .replace(/\b(?:sk-or|gsk|apikey)_[A-Za-z0-9._-]+/gi, "[redacted]")
     .replace(/\bnvapi-[A-Za-z0-9._-]+/gi, "[redacted]")
     .slice(0, 360);
 }

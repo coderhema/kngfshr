@@ -24,10 +24,6 @@ services:
         value: "21600000"
       - key: AUTH_MODE
         value: pairing
-      - key: CHAT_MODEL
-        value: gpt-oss-120b
-      - key: CHAT_FALLBACK_MODEL
-        value: qwen-3.8-27b
       - key: INTERACTIVE_MESSAGES
         value: "false"
       - key: EXA_API_KEY
@@ -36,10 +32,7 @@ services:
         sync: false
       - key: MORNING_PICKS_MAX_QUERIES
         sync: false
-        sync: false
-        sync: false
       - key: LLAMA_CLOUD_API_KEY
-        sync: false
         sync: false
       - key: DEEPGRAM_API_KEY
         sync: false
@@ -52,8 +45,6 @@ services:
       - key: OWNER_JID
         sync: false
       - key: ANNOUNCE_ON_DEPLOY
-        sync: false
-      - key: CEREBRAS_API_KEY
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
@@ -85,8 +76,7 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: CEREBRAS_MODEL
-        value: qwen-3.8-27b
-      - key: CEREBRAS_API_KEY
-        sync: false
+      - key: OPENROUTER_CHAT_MODEL
+        value: openai/gpt-4o-mini
+      - key: OPENROUTER_API_KEY
         sync: false

@@ -45,7 +45,7 @@ If the Origin connection is unavailable (the beta rejects the workspace, or you 
 1. Push a mirror to GitHub, GitLab, or Bitbucket and create the Blueprint from that remote. This is the path with automatic deploys.
 2. Build the `Dockerfile` in this repo and deploy the image. Render can pull a public image, or a private image from Docker Hub, GitHub Container Registry, GitLab Container Registry, Google Artifact Registry, or Amazon ECR. Image services do not redeploy on git push. Trigger a deploy from the dashboard, or call a deploy hook, when you publish a new image.
 
-The Dockerfile runs `node dist/index.js` from `node:22-bookworm-slim`. An image service still needs the same env vars, the same disk at `/var/data`, one instance, and health check `/healthz`. Set `DATA_DIR=/var/data` and `AUTH_MODE=pairing` in the dashboard. Render still injects `PORT` and `RENDER_EXTERNAL_URL`.
+The Dockerfile installs Chromium and sets `TINYBROWSER_ENGINE=chromium` and `CHROMIUM_BIN=/usr/bin/chromium`, then runs `node dist/index.js` from `node:22-bookworm-slim`. The native Node blueprint (`render.yaml`) does not use the Dockerfile and has no Chromium package; it uses the bundled tinybrowser engine unless `TINYBROWSER_CDP_URL` points at an external browser. An image service still needs the same env vars, the same disk at `/var/data`, one instance, and health check `/healthz`. Set `DATA_DIR=/var/data` and `AUTH_MODE=pairing` in the dashboard. Render still injects `PORT` and `RENDER_EXTERNAL_URL`.
 
 ```bash
 docker build -t kngfshr .
@@ -59,9 +59,9 @@ In Render: New → Web Service → Existing Image, then enter that image URL. At
 
 1. In Render: New → Blueprint. Select the repo and the `main` branch.
 2. Render reads `render.yaml` and asks for every `sync: false` value. Enter them there. They are not stored in the repo, and later blueprint syncs will not overwrite them.
-   - `CEREBRAS_API_KEY` (leave blank if chat should stay off)
+   - `NVIDIA_API_KEY` (optional; primary chat provider)
+   - `OPENROUTER_API_KEY` (optional; chat fallback and decision model)
    - `JEV_API_KEY` (the `apikey_...` value, no `Bearer ` prefix)
-   - `OPENROUTER_API_KEY` (optional fallback)
    - `PAIRING_PHONE` (digits with country code, no `+` and no trunk `0`, for example `2348023008587`). If this is left blank, the service still binds `PORT` and `/healthz` returns 200. The log warns that WhatsApp login is off until the number is set.
    - `PAIR_TOKEN` (a long random string you choose; this is the password for `/pair`)
 3. Apply the blueprint. The first deploy builds on Node 22, mounts `/var/data`, and waits until `/healthz` returns 200.

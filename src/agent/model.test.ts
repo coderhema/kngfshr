@@ -10,6 +10,8 @@ describe("parseAction", () => {
     expect(parseAction("no json here").kind).toBe("give_up");
     expect(parseAction('{"kind":"fill","ref":"4"}').kind).toBe("give_up");
     expect(parseAction('{"kind":"teleport","ref":"1"}').kind).toBe("give_up");
+    expect(parseAction('{"kind":"check","ref":"6"}')).toEqual({ kind: "check", ref: "6" });
+    expect(parseAction('{"kind":"uncheck","ref":"7"}')).toEqual({ kind: "uncheck", ref: "7" });
   });
 });
 
@@ -25,5 +27,18 @@ describe("ChatBrowserModel", () => {
     expect(seen[0]).toContain("Fill the Country field");
     expect(seen[0]).toContain("click 2 -> ok");
     expect(seen[0]).toContain("[5] select Country");
+  });
+
+  it("asks for thinking when the agent enables it", async () => {
+    const thinking: Array<boolean | undefined> = [];
+    const model = new ChatBrowserModel(
+      async ({ messages, thinking: on }) => {
+        thinking.push(on);
+        return { content: messages.length > 2 ? "{}" : '{"kind":"done"}' };
+      },
+      { thinking: true },
+    );
+    await model.decide({ goal: "Fill", history: [], snapshot: "URL: x" });
+    expect(thinking).toEqual([true]);
   });
 });

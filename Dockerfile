@@ -17,6 +17,8 @@ COPY . .
 RUN node scripts/patch-baileys.mjs --strict
 RUN node scripts/fetch-tessdata.mjs && npm run build && npm prune --omit=dev
 ENV TESSDATA_DIR=/app/tessdata
+ENV TINYBROWSER_ENGINE=chromium
+ENV CHROMIUM_BIN=/usr/bin/chromium
 
 ENV NODE_ENV=production
 EXPOSE 10000

@@ -359,7 +359,7 @@ export class TinyBrowserFiller implements ApplyFiller {
           model,
           maxSteps: 6,
           log: this.options.log,
-        }).run(`Fill the application form at ${held.startUrl} as far as possible. Never submit.`);
+        }).run(agentGoal(profile, held.startUrl));
         this.options.log.info(`browser agent ${outcome.outcome} after ${outcome.steps} steps.`);
         if (outcome.outcome === "done") return this.pauseFill(sessionId, held);
       }
@@ -442,6 +442,31 @@ async function clickPublicApply(page: Page): Promise<void> {
     await item.click();
     return;
   }
+}
+
+/** The goal for the model-driven fallback: where the form is and the facts it may use. */
+export function agentGoal(profile: FillProfile, startUrl: string): string {
+  const entries: Array<[string, string]> = [
+    ["Full name", profile.name],
+    ["Email", profile.email],
+    ["Phone", profile.phone],
+    ["School", profile.school],
+    ["Course", profile.field],
+    ["Level", profile.level],
+    ["Graduation year", profile.graduationYear],
+    ["Location", profile.city],
+    ["Links", profile.links],
+    ["Skills", profile.skills],
+    ...Object.entries(profile.extras),
+  ];
+  const details = entries
+    .map(([label, value]) => [label.trim(), value.trim()] as const)
+    .filter(([label, value]) => label.length > 0 && value.length > 0)
+    .map(([label, value]) => `- ${label}: ${value.slice(0, 300)}`);
+  return [
+    `Fill the application form at ${startUrl} as far as possible. Never submit.`,
+    ...(details.length > 0 ? ["Student details (use only these; do not invent):", ...details] : []),
+  ].join("\n");
 }
 
 function withExtras(profile: FillProfile, extras: Record<string, string>): FillProfile {

@@ -77,10 +77,7 @@ describe("readConfig", () => {
     );
     expect(() => readConfig({ JEV_BASE_URL: "not-a-url" })).toThrow(ConfigError);
     expect(readConfig({}).chat).toMatchObject({
-      model: "qwen-3.8-27b",
-      fallbackModel: "gpt-oss-120b",
       openRouterModel: "openai/gpt-4o-mini",
-      cerebrasApiKey: "",
       nvidiaApiKey: "",
       nvidiaModel: "nvidia/nemotron-3.5-super-vl-120b-a12b",
       nvidiaEnableThinking: false,
@@ -92,14 +89,11 @@ describe("readConfig", () => {
       "nvidia/nemotron-3.5-super-vl-120b-a12b",
     );
     expect(readConfig({ OPENROUTER_CHAT_MODEL: "qwen/qwen3-8b:free" }).chat.openRouterModel).toBe("qwen/qwen3-8b:free");
-    expect(readConfig({ CEREBRAS_MODEL: "qwen-3.8-27b", CHAT_MODEL: "gpt-oss-120b" }).chat.model).toBe("qwen-3.8-27b");
-    expect(readConfig({ CHAT_MODEL: "gpt-oss-120b" }).chat.model).toBe("gpt-oss-120b");
-    const withKey = chatStartupLine(readConfig({ CEREBRAS_API_KEY: "csk-secret-value" }));
+    const withKey = chatStartupLine(readConfig({ OPENROUTER_API_KEY: "sk-or-secret-value" }));
     expect(withKey).toContain("NVIDIA API key is missing");
     expect(withKey).toContain("Chat is on");
-    expect(withKey).toContain("https://api.cerebras.ai/v1/chat/completions");
-    expect(withKey).toContain("model qwen-3.8-27b, then gpt-oss-120b");
-    expect(withKey).not.toContain("csk-secret-value");
+    expect(withKey).toContain("OpenRouter openai/gpt-4o-mini");
+    expect(withKey).not.toContain("sk-or-secret-value");
     const nvidia = chatStartupLine(readConfig({ NVIDIA_API_KEY: "nvapi-secret-value" }));
     expect(nvidia).toContain("NVIDIA API key is set");
     expect(nvidia).toContain("https://integrate.api.nvidia.com/v1/chat/completions");

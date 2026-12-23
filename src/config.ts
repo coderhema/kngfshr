@@ -120,10 +120,9 @@ export interface ChatSettings {
   llmApiKey: string;
   /** True only when NVIDIA_ENABLE_THINKING is explicitly on. */
   nvidiaEnableThinking: boolean;
-  cerebrasApiKey: string;
+  /** Give the browser agent reasoning when the provider can think. On unless AGENT_THINKING turns it off. */
+  agentThinking: boolean;
   openRouterApiKey: string;
-  model: string;
-  fallbackModel: string;
   openRouterModel: string;
   personaPath: string;
 }
@@ -298,9 +297,6 @@ export function chatStartupLine(config: AppConfig): string {
     steps.push(`POST https://integrate.api.nvidia.com/v1/chat/completions model ${config.chat.nvidiaModel}`);
   }
   if (config.chat.openRouterApiKey) steps.push(`OpenRouter ${config.chat.openRouterModel}`);
-  if (config.chat.cerebrasApiKey) {
-    steps.push(`POST https://api.cerebras.ai/v1/chat/completions model ${config.chat.model}, then ${config.chat.fallbackModel}`);
-  }
   if (steps.length === 0) {
     return `${key}. Chat is off. Exact commands still work, and a clear request can run without a chat model.`;
   }
@@ -441,10 +437,8 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
     llmBaseUrl: llmBaseUrl(env),
     llmApiKey: envValue(env, "LLM_API_KEY"),
     nvidiaEnableThinking: thinkingEnabled(env, "NVIDIA_ENABLE_THINKING"),
-    cerebrasApiKey: envValue(env, "CEREBRAS_API_KEY"),
+    agentThinking: agentThinkingEnabled(env),
     openRouterApiKey: envValue(env, "OPENROUTER_API_KEY"),
-    model: primaryChatModel(env),
-    fallbackModel: tokenEnv(env, "CHAT_FALLBACK_MODEL", "gpt-oss-120b"),
     openRouterModel: tokenEnv(env, "OPENROUTER_CHAT_MODEL", "openai/gpt-4o-mini"),
     personaPath,
   };
@@ -454,6 +448,12 @@ function chatSettings(env: NodeJS.ProcessEnv): ChatSettings {
 function thinkingEnabled(env: NodeJS.ProcessEnv, key: string): boolean {
   const raw = envValue(env, key).toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
+/** The browser agent thinks by default; an explicit off value keeps it terse and fast. */
+function agentThinkingEnabled(env: NodeJS.ProcessEnv): boolean {
+  const raw = envValue(env, "AGENT_THINKING").toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
 function decisionSettings(env: NodeJS.ProcessEnv): DecisionSettings {
@@ -539,12 +539,6 @@ function foundryEndpointEnv(value: string): string {
 
 function stripSlash(value: string): string {
   return value.replace(/\/$/, "");
-}
-
-/** CEREBRAS_MODEL wins when it is set. Otherwise CHAT_MODEL. Both stay on Cerebras. */
-function primaryChatModel(env: NodeJS.ProcessEnv): string {
-  if (envValue(env, "CEREBRAS_MODEL")) return tokenEnv(env, "CEREBRAS_MODEL", "qwen-3.8-27b");
-  return tokenEnv(env, "CHAT_MODEL", "qwen-3.8-27b");
 }
 
 function tokenEnv(env: NodeJS.ProcessEnv, key: string, fallback: string): string {

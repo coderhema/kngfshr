@@ -105,7 +105,7 @@ describe("chat fallback", () => {
         log: captured.log,
         jev: {
           async decide() {
-            throw new Error("boom csk_testkey and nvapi-secret");
+            throw new Error("boom sk-or_testkey and nvapi-secret");
           },
           async extract() {
             return null;
@@ -118,7 +118,7 @@ describe("chat fallback", () => {
     expect(captured.errors[0]).toContain("Error:");
     expect(captured.errors[0]).toContain("boom");
     expect(captured.errors[0]).toContain("[redacted]");
-    expect(captured.errors[0]).not.toContain("csk_testkey");
+    expect(captured.errors[0]).not.toContain("sk-or_testkey");
     expect(captured.errors[0]).not.toContain("nvapi-secret");
   });
 

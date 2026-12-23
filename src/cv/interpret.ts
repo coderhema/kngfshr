@@ -29,7 +29,7 @@ const CV_SCHEMA: Record<string, unknown> = {
   required: ["name", "email", "phone", "location", "school", "course", "level", "gradYear", "skills", "experience", "links"],
 };
 
-/** Cerebras first, with a strict schema. Regex fills any email, phone, or link the model left blank. */
+/** The chat model first, with a strict schema. Regex fills any email, phone, or link the model left blank. */
 export async function interpretCvText(text: string, chat: ChatClient | null): Promise<CvFields> {
   const cleaned = cleanCvText(text);
   const local = extractCvFields(cleaned);
