@@ -45,8 +45,11 @@ export class TinyBrowserFiller implements ApplyFiller {
   private readonly pages = new Map<string, Page>();
   private readonly aborted = new Set<string>();
   private readonly daemon: TinyBrowserDaemon;
+  private readonly readDaemon: TinyBrowserDaemon | null;
   private browser: Browser | null = null;
   private connecting: Promise<Browser> | null = null;
+  private readBrowser: Browser | null = null;
+  private readConnecting: Promise<Browser> | null = null;
   private seq = 0;
   private lastFailure = "";
 
@@ -57,6 +60,8 @@ export class TinyBrowserFiller implements ApplyFiller {
       /** Concurrent filled pages. */
       sessionLimit?: number;
       daemon?: TinyBrowserDaemon;
+      /** Lightweight engine for readPage/captureApplyUrl. Reads fall back to daemon when unset. */
+      readDaemon?: TinyBrowserDaemon | null;
       connect?: (url: string) => Promise<Browser>;
       /** Built lazily so the chat client can be created after the filler. */
       agentModel?: () => BrowserAgentModel | null;
@@ -64,6 +69,7 @@ export class TinyBrowserFiller implements ApplyFiller {
     },
   ) {
     this.daemon = options.daemon ?? new TinyBrowserDaemon({ log: options.log });
+    this.readDaemon = options.readDaemon ?? null;
   }
 
   /** Tests wait until the background fill has released its page. */
@@ -78,6 +84,13 @@ export class TinyBrowserFiller implements ApplyFiller {
     } catch (error) {
       this.lastFailure = `tinybrowser warm-up failed (${error instanceof Error ? error.message.slice(0, 80) : "error"})`;
       this.options.log.warn(this.lastFailure);
+    }
+    if (this.readDaemon) {
+      try {
+        await this.readConnection();
+      } catch (error) {
+        this.options.log.warn(`blood-browser warm-up failed (${error instanceof Error ? error.message.slice(0, 80) : "error"})`);
+      }
     }
   }
 
@@ -183,7 +196,7 @@ export class TinyBrowserFiller implements ApplyFiller {
   }
 
   async readPage(url: string): Promise<string | null> {
-    const opened = await this.openPage();
+    const opened = await this.openPage(true);
     if (!opened) return null;
     try {
       await opened.page.goto(url, { waitUntil: "domcontentloaded", timeout: 25_000 });
@@ -198,7 +211,7 @@ export class TinyBrowserFiller implements ApplyFiller {
 
   /** Open a public job page and click Apply. The employer URL is the new tab or the page the click navigates to. */
   async captureApplyUrl(url: string): Promise<string | null> {
-    const opened = await this.openPage();
+    const opened = await this.openPage(true);
     if (!opened) return null;
     try {
       const { page } = opened;
@@ -280,6 +293,7 @@ export class TinyBrowserFiller implements ApplyFiller {
         captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
         submit: false,
         stay,
+        roleTitle: jobTitleFromTask(held.task),
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message.replace(/\s+/g, " ").slice(0, 140) : "error";
@@ -392,7 +406,24 @@ export class TinyBrowserFiller implements ApplyFiller {
     return this.connecting;
   }
 
-  private async openPage(): Promise<{ sessionId: string; page: Page } | null> {
+  private async readConnection(): Promise<Browser> {
+    if (this.readBrowser?.isConnected()) return this.readBrowser;
+    if (!this.readConnecting) {
+      this.readConnecting = (async () => {
+        if (!this.readDaemon) throw new Error("no read browser configured");
+        const url = await this.readDaemon.ensure();
+        const browser = await (this.options.connect ?? ((target: string) => chromium.connectOverCDP(target)))(url);
+        this.readBrowser = browser;
+        return browser;
+      })().finally(() => {
+        this.readConnecting = null;
+      });
+    }
+    return this.readConnecting;
+  }
+
+  /** @param wantRead open a page in the optional read engine instead of the fill engine. */
+  private async openPage(wantRead = false): Promise<{ sessionId: string; page: Page } | null> {
     this.lastFailure = "";
     if (this.pages.size >= (this.options.sessionLimit ?? 2)) {
       this.lastFailure = "tinybrowser pages are all in use";
@@ -400,16 +431,24 @@ export class TinyBrowserFiller implements ApplyFiller {
     }
     // A dropped CDP connection is the usual failure: drop it and connect once more.
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const useRead = wantRead && this.readDaemon !== null;
       try {
-        const browser = await this.connection();
+        const browser = await (useRead ? this.readConnection() : this.connection());
         const context = browser.contexts()[0];
-        if (!context) throw new Error("tinybrowser has no context");
+        if (!context) throw new Error(useRead ? "blood-browser has no context" : "tinybrowser has no context");
         const page = await context.newPage();
         this.seq += 1;
-        const sessionId = `tinybrowser:${this.seq}`;
+        const sessionId = `${useRead ? "read" : "tinybrowser"}:${this.seq}`;
         this.pages.set(sessionId, page);
         return { sessionId, page };
       } catch (error) {
+        if (useRead) {
+          // The read engine is optional: drop it and fall back to the fill engine once.
+          this.readBrowser = null;
+          this.options.log.info("blood-browser page failed; falling back to the fill browser.");
+          wantRead = false;
+          continue;
+        }
         this.browser = null;
         if (attempt === 0) {
           this.options.log.info("tinybrowser connection failed; reconnecting once.");
@@ -442,6 +481,11 @@ async function clickPublicApply(page: Page): Promise<void> {
     await item.click();
     return;
   }
+}
+
+/** The job title line from an application goal. Empty when the goal has none. */
+export function jobTitleFromTask(task: string): string {
+  return task.match(/^Job title:[ \t]*(.+)$/m)?.[1]?.trim() ?? "";
 }
 
 /** The goal for the model-driven fallback: where the form is and the facts it may use. */

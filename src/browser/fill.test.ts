@@ -106,6 +106,57 @@ describe("browser form fill", () => {
     expect(extra.clicked).toEqual([]);
   });
 
+  it("expands role lists and opens the matching role's own apply form", async () => {
+    let fields: PageField[] = [];
+    let accordions = 0;
+    const roles: string[] = [];
+    const page: BrowserPage = {
+      async goto() {},
+      url: () => "https://jobs.example/internships",
+      async text() {
+        return "Available Internship Roles";
+      },
+      async fields() {
+        return fields;
+      },
+      async fill() {},
+      async select() {},
+      async upload() {},
+      async check() {},
+      async click() {
+        return false;
+      },
+      async openAccordions() {
+        accordions += 1;
+        return 1;
+      },
+      async openRole(title) {
+        roles.push(title);
+        fields = [
+          { id: "email", kind: "email", label: "Email", required: true },
+          { id: "name", kind: "text", label: "Full name", required: true },
+        ];
+        return true;
+      },
+      async screenshot() {
+        return Uint8Array.from([0xff, 0xd8, 0xff]);
+      },
+      async wait() {},
+    };
+    const result = await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.example/internships",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+      roleTitle: "Software Engineering Intern",
+    });
+    expect(accordions).toBeGreaterThan(0);
+    expect(roles).toEqual(["Software Engineering Intern"]);
+    expect(result.readyToSubmit).toBe(true);
+  });
+
   it("continues after the browser clears a captcha", async () => {
     const page = scripted({
       fields: [],

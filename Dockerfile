@@ -1,9 +1,14 @@
 FROM node:22-bookworm-slim
 
 # The apply browser (Chromium) and its TLS trust need these; the slim image has neither.
+# curl fetches the Blood Browser binary below.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates chromium \
+  && apt-get install -y --no-install-recommends ca-certificates chromium curl \
   && rm -rf /var/lib/apt/lists/*
+
+# Blood Browser handles the cheap reads (see BLOOD_BROWSER_*); Chromium keeps the form fills.
+RUN curl -fsSL https://raw.githubusercontent.com/context-dot-dev/blood-browser/main/install.sh \
+  | PREFIX=/usr/local sh -s install
 
 WORKDIR /app
 
@@ -16,6 +21,7 @@ RUN node scripts/fetch-tessdata.mjs && npm run build && npm prune --omit=dev
 ENV TESSDATA_DIR=/app/tessdata
 ENV TINYBROWSER_ENGINE=chromium
 ENV CHROMIUM_BIN=/usr/bin/chromium
+ENV BLOOD_BROWSER_BIN=/usr/local/bin/blood-browser
 
 ENV NODE_ENV=production
 EXPOSE 10000

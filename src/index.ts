@@ -22,6 +22,7 @@ import QRCode from "qrcode";
 import { assertNever } from "./assert-never.js";
 import { KngfshrBot } from "./bot.js";
 import { TinyBrowserFiller } from "./tinybrowser/filler.js";
+import { TinyBrowserDaemon } from "./tinybrowser/daemon.js";
 import { ChatBrowserModel } from "./agent/model.js";
 import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { HttpChatClient } from "./chat/client.js";
@@ -270,6 +271,9 @@ async function main(): Promise<void> {
   outreachGate.repo = outreachRepo;
   
   // Form fill runs in the local tinybrowser daemon. A login wall gets the guided handoff.
+  // Cheap reads (page content, Apply-click capture) use Blood Browser when it is configured;
+  // otherwise they fall back to the fill browser. See .env.example (BLOOD_BROWSER_*).
+  const bloodBrowserOn = ["BLOOD_BROWSER_BIN", "BLOOD_BROWSER_CDP_URL"].some((key) => (process.env[key] ?? "").trim() !== "");
   const filler = new TinyBrowserFiller({
     log,
     // When the deterministic fill stops, the chat model gets one bounded try on the same page.
@@ -280,6 +284,7 @@ async function main(): Promise<void> {
             { thinking: config.chat.agentThinking },
           )
         : null,
+    readDaemon: bloodBrowserOn ? new TinyBrowserDaemon({ log, engine: "blood-browser" }) : null,
   });
   const browser = new ApplyBrowsers(filler, null);
   // Warm the daemon and CDP connection now, so the first application does not pay the startup cost.

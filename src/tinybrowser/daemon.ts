@@ -16,6 +16,8 @@ export interface TinyBrowserDaemonOptions {
   env?: NodeJS.ProcessEnv;
   /** Profile name, so a test run does not share the default browser profile. */
   profile?: string;
+  /** Engine to start or attach. Defaults to TINYBROWSER_ENGINE, then tinybrowser. */
+  engine?: "tinybrowser" | "chromium" | "blood-browser";
 }
 
 /**
@@ -29,13 +31,16 @@ export class TinyBrowserDaemon {
   constructor(private readonly options: TinyBrowserDaemonOptions) {}
 
   async ensure(): Promise<string> {
-    const configured = (this.options.url ?? this.options.env?.TINYBROWSER_CDP_URL ?? process.env.TINYBROWSER_CDP_URL ?? "").trim();
+    const env = this.options.env ?? process.env;
+    const engine = (this.options.engine ?? (env.TINYBROWSER_ENGINE ?? "").trim()).trim();
+    // Each engine reuses its own already-running CDP endpoint, so a fill browser and a read
+    // browser can be pointed at two different daemons.
+    const cdpVar = engine === "blood-browser" ? "BLOOD_BROWSER_CDP_URL" : "TINYBROWSER_CDP_URL";
+    const configured = (this.options.url ?? env[cdpVar] ?? process.env[cdpVar] ?? "").trim();
     if (configured) return configured;
     if (this.url) return this.url;
-    const env = this.options.env ?? process.env;
-    const engine = (env.TINYBROWSER_ENGINE ?? "").trim();
     if (!this.starting) {
-      this.starting = (engine === "chromium" ? this.startChromium() : this.start()).finally(() => {
+      this.starting = (engine === "chromium" ? this.startChromium() : engine === "blood-browser" ? this.startBloodBrowser() : this.start()).finally(() => {
         this.starting = null;
       });
     }
@@ -73,6 +78,32 @@ export class TinyBrowserDaemon {
     }
     this.url = url;
     this.options.log.info(`chromium is listening on ${url}.`);
+    return url;
+  }
+
+  /**
+   * Blood Browser is a lightweight Chromium-free engine, used for cheap reads (page content,
+   * Apply-click capture) that do not need Chromium's full form-filling fidelity. It is optional:
+   * when it cannot start, the caller falls back to the fill browser.
+   */
+  private async startBloodBrowser(): Promise<string> {
+    const env = this.options.env ?? process.env;
+    const port = Number((env.BLOOD_BROWSER_PORT ?? "9333").trim()) || 9333;
+    const url = `http://127.0.0.1:${port}`;
+    const already = await fetch(`${url}/json/version`).then((response) => response.ok).catch(() => false);
+    if (!already) {
+      const command = (env.BLOOD_BROWSER_BIN ?? "blood-browser").trim();
+      const child = spawn(command, ["serve", "--cdp", `--port=${port}`], { detached: true, stdio: "ignore" });
+      child.unref();
+      let up = false;
+      for (let attempt = 0; attempt < 50 && !up; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        up = await fetch(`${url}/json/version`).then((response) => response.ok).catch(() => false);
+      }
+      if (!up) throw new Error("blood-browser did not start");
+    }
+    this.url = url;
+    this.options.log.info(`blood-browser is listening on ${url}.`);
     return url;
   }
 

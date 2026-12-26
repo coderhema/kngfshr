@@ -58,6 +58,8 @@ export interface BrowserPage {
   embeddedFormUrl?(): Promise<string>;
   /** Open collapsed accordions that look like role lists. Returns how many were opened. */
   openAccordions?(): Promise<number>;
+  /** Expand a role in a listing and click that role's Apply control. */
+  openRole?(title: string): Promise<boolean>;
   screenshot(): Promise<Uint8Array>;
   wait(ms: number): Promise<void>;
 }
@@ -90,6 +92,8 @@ export interface FillInput {
   onCaptcha?: () => Promise<"clear" | "blocked">;
   /** Rewrites a job page to its application form (SmartRecruiters). Defaults to the public API lookup. */
   resolveUrl?: (url: string) => Promise<string>;
+  /** Job title from the application goal, used to pick a role from a listing. */
+  roleTitle?: string;
 }
 
 export interface FillResult {
@@ -253,6 +257,8 @@ async function fillOnce(page: BrowserPage, input: FillInput): Promise<FillResult
         await page.wait(300);
         fields = await page.fields();
       }
+    }
+  }
   if (!formFields(fields) && page.openAccordions) {
     // Role lists often hide the Apply button inside a collapsed accordion.
     for (let pass = 0; pass < 6 && !formFields(fields); pass += 1) {
@@ -260,7 +266,14 @@ async function fillOnce(page: BrowserPage, input: FillInput): Promise<FillResult
       await page.wait(1_500);
       fields = await page.fields();
     }
-  }
+    // A role is often plain text; opening it reveals its own Apply Now button.
+    const role = input.roleTitle?.trim() ?? "";
+    if (!formFields(fields) && role && page.openRole) {
+      const opened = await page.openRole(role).catch(() => false);
+      if (opened) {
+        await page.wait(800);
+        fields = await page.fields();
+      }
     }
   }
   fields = await page.fields();

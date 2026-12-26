@@ -89,6 +89,7 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
     findButton: (pattern) => findNamed(page, pattern),
     embeddedFormUrl: () => embeddedFormUrl(page),
     openAccordions: () => openAccordions(page),
+    openRole: (title) => openRole(page, title),
     async screenshot() {
       return new Uint8Array(await page.screenshot({ type: "jpeg", quality: 60 }));
     },
@@ -801,6 +802,86 @@ export function optionRank(option: string, value: string): number {
 
 function cssId(id: string): string {
   return `[id="${id.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"]`;
+}
+
+/** Expand the role matching the job title, then click that role's own Apply control. */
+export async function openRole(page: Page, title: string): Promise<boolean> {
+  const target = roleKey(title);
+  if (!target) return false;
+  const found = await page
+    .evaluate((wanted) => {
+      let best: HTMLElement | null = null;
+      let bestScore = -1;
+      for (const node of Array.from(document.querySelectorAll("span, a, button, div, li, p, h3, h4"))) {
+        const element = node as HTMLElement;
+        const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+        if (!text || text.length > 80) continue;
+        const rect = element.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const style = getComputedStyle(element);
+        if (style.visibility === "hidden" || style.display === "none") continue;
+        const key = text
+          .toLowerCase()
+          .replace(/[^a-z0-9+#. ]/g, " ")
+          .replace(/\binternships?\b/g, "intern")
+          .replace(/\bengineering\b/g, "engineer")
+          .replace(/\s+/g, " ")
+          .trim();
+        if (!key) continue;
+        const wantedTokens = wanted.split(" ").filter((token) => token && token !== "intern");
+        let score = -1;
+        if (key === wanted) score = 1_000;
+        else if (key.includes(wanted) || wanted.includes(key)) score = 500 + Math.min(key.length, wanted.length);
+        else if (wantedTokens.length > 0 && wantedTokens.every((token) => key.split(" ").includes(token))) {
+          const overlap = key.split(" ").filter((token) => wanted.split(" ").includes(token)).length;
+          score = 200 + overlap * 10;
+        }
+        if (score < 0) continue;
+        score -= Math.min(text.length, 60) * 0.1;
+        if (score > bestScore) {
+          bestScore = score;
+          best = element;
+        }
+      }
+      if (!best) return false;
+      const header = (best.closest("[aria-expanded]") as HTMLElement | null) ?? best;
+      if (header.getAttribute("aria-expanded") === "false") header.click();
+      header.setAttribute("data-kngfshr-role", "1");
+      return true;
+    }, target)
+    .catch(() => false);
+  if (!found) return false;
+  await page.waitForTimeout(500);
+  return page
+    .evaluate(() => {
+      const header = document.querySelector("[data-kngfshr-role='1']");
+      if (!header) return false;
+      header.removeAttribute("data-kngfshr-role");
+      for (let scope = header as HTMLElement | null; scope; scope = scope.parentElement) {
+        const buttons = Array.from(scope.querySelectorAll("button, [role=button], a"));
+        const button = buttons.find((item) => {
+          const text = ((item as HTMLElement).innerText || item.textContent || "").replace(/\s+/g, " ").trim();
+          const rect = (item as HTMLElement).getBoundingClientRect();
+          return /^apply(?: now)?$/i.test(text) && rect.width > 0 && rect.height > 0;
+        });
+        if (button) {
+          (button as HTMLElement).click();
+          return true;
+        }
+      }
+      return false;
+    })
+    .catch(() => false);
+}
+
+function roleKey(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9+#. ]/g, " ")
+    .replace(/\binternships?\b/g, "intern")
+    .replace(/\bengineering\b/g, "engineer")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** Open up to four collapsed accordions that look like role or team lists. Returns how many were clicked. */

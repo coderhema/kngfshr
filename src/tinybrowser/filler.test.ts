@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { silentLogger } from "../types.js";
-import { TinyBrowserFiller, agentGoal } from "./filler.js";
+import { TinyBrowserFiller, agentGoal, jobTitleFromTask } from "./filler.js";
 
 function heldPage(text = "Please sign in to continue", url = "https://jobs.example/login") {
   return {
@@ -54,6 +54,13 @@ describe("agentGoal", () => {
   });
 });
 
+describe("jobTitleFromTask", () => {
+  it("reads the role from an application goal", () => {
+    expect(jobTitleFromTask("Apply to this job.\nJob title: Software Engineer Intern\nPage: https://jobs.example/1")).toBe("Software Engineer Intern");
+    expect(jobTitleFromTask("Apply")).toBe("");
+  });
+});
+
 describe("TinyBrowserFiller", () => {
   it("holds on a login wall, reports the run, and releases the page on cancel", async () => {
     const closed: string[] = [];
@@ -96,6 +103,38 @@ describe("TinyBrowserFiller", () => {
     await filler.warm();
     await filler.warm();
     expect(connects).toBe(1);
+  });
+
+  it("routes reads through the read daemon when one is configured", async () => {
+    const seen: string[] = [];
+    const page = { goto: async () => undefined, content: async () => "<html>blood</html>", close: async () => undefined };
+    const filler = new TinyBrowserFiller({
+      log: silentLogger,
+      daemon: { ensure: async () => "http://127.0.0.1:9222" } as never,
+      readDaemon: { ensure: async () => "http://127.0.0.1:9333" } as never,
+      connect: async (url: string) => {
+        seen.push(url);
+        return { isConnected: () => true, contexts: () => [{ newPage: async () => page }] } as never;
+      },
+    });
+    expect(await filler.readPage("https://jobs.example/1")).toBe("<html>blood</html>");
+    expect(seen).toEqual(["http://127.0.0.1:9333"]);
+  });
+
+  it("falls back to the fill browser when the read daemon does not start", async () => {
+    const seen: string[] = [];
+    const page = { goto: async () => undefined, content: async () => "<html>fill</html>", close: async () => undefined };
+    const filler = new TinyBrowserFiller({
+      log: silentLogger,
+      daemon: { ensure: async () => "http://127.0.0.1:9222" } as never,
+      readDaemon: { ensure: async () => Promise.reject(new Error("blood-browser did not start")) } as never,
+      connect: async (url: string) => {
+        seen.push(url);
+        return { isConnected: () => true, contexts: () => [{ newPage: async () => page }] } as never;
+      },
+    });
+    expect(await filler.readPage("https://jobs.example/1")).toBe("<html>fill</html>");
+    expect(seen).toEqual(["http://127.0.0.1:9222"]);
   });
 
   it("reports a failure when the daemon cannot be reached", async () => {
