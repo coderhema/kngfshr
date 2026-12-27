@@ -116,8 +116,11 @@ export function normalizeFields(value: unknown): NeededField[] {
     const required = record?.required;
     if (required === false || required === "false") continue;
     const key = FIELD_ALIASES[rawKey.trim().toLowerCase().replace(/[\s-]+/g, "_")] ?? "other";
+    // A country/nationality/location list is matched from the student's typed answer (name or dial
+    // code); keep every option so an entry deep in alphabetical order (e.g. "Nigeria") matches.
+    const keepFull = /\b(country|nationality|citizenship|residence|location)\b/i.test(label);
     const options = Array.isArray(record?.options)
-      ? record.options.map((option) => textOf(option).trim()).filter(Boolean).slice(0, 20)
+      ? record.options.map((option) => textOf(option).trim()).filter(Boolean).slice(0, keepFull ? 5_000 : 20)
       : [];
     const kind = `${textOf(record?.type)} ${textOf(record?.kind)}`.toLowerCase();
     const multi = options.length > 0 && (record?.multi === true || /\b(?:checkbox|multi)/.test(kind));

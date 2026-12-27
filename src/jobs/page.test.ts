@@ -220,6 +220,30 @@ describe("readJobPageFast", () => {
     expect(greenhouse?.fields.map((field) => field.key)).toEqual(["email", "cv"]);
   });
 
+  it("keeps the full country list so a typed country matches deep in the list", async () => {
+    const countries = Array.from({ length: 45 }, (_, i) => {
+      const names = ["Afghanistan", "Albania", "Algeria", "Andorra", "Angola", "Antigua and Barbuda", "Argentina", "Armenia", "Australia", "Austria", "Azerbaijan", "Bahamas", "Bahrain", "Bangladesh", "Barbados", "Belarus", "Belgium", "Belize", "Benin", "Bolivia", "Bosnia and Herzegovina", "Botswana", "Brazil", "Bulgaria", "Cambodia", "Cameroon", "Canada", "Cape Verde", "Chad", "Chile", "Colombia", "Costa Rica", "Croatia", "Cuba", "Cyprus", "Czechia", "Denmark", "Dominican Republic", "Ecuador", "Egypt", "El Salvador", "Estonia", "Ethiopia", "Fiji", "Finland"];
+      return names[i % names.length];
+    });
+    countries.push("Nigeria");
+    const read = await readJobPageFast("https://boards.greenhouse.io/acme/jobs/9", async () =>
+      jsonResponse({
+        title: "Data intern",
+        company_name: "Acme",
+        questions: [
+          {
+            label: "What is your current country of residence?",
+            required: true,
+            fields: [{ values: countries.map((label) => ({ label })) }],
+          },
+        ],
+      }),
+    );
+    const countryField = read?.fields.find((field) => /\bcountry\b/i.test(field.label));
+    expect(countryField?.options).toContain("Nigeria");
+    expect((countryField?.options ?? []).length).toBeGreaterThan(20);
+  });
+
   it("reads the HTML when the ATS API misses", async () => {
     const calls: string[] = [];
     const read = await readJobPageFast("https://boards.greenhouse.io/acme/jobs/9", async (url) => {

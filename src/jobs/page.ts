@@ -437,6 +437,10 @@ function greenhouseOptions(record: Record<string, unknown>): string[] {
       if (label) labels.push(label);
     }
   }
+  // A country/nationality/location list is matched by the student's typed answer (name or dial code),
+  // so keep every option rather than truncating one whose entry sits deep in alphabetical order.
+  const label = stringField(record, "label");
+  if (/\b(country|nationality|citizenship|residence|location)\b/i.test(label)) return labels;
   return labels.slice(0, 20);
 }
 
