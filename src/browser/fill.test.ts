@@ -106,6 +106,51 @@ describe("browser form fill", () => {
     expect(extra.clicked).toEqual([]);
   });
 
+  it("reports an invisible reCAPTCHA that silently drops the submit, instead of 'no confirmation'", async () => {
+    let submitted = false;
+    const page: BrowserPage = {
+      async goto() {},
+      url: () => "https://job-boards.greenhouse.io/gitlab/jobs/1",
+      async text() {
+        return "Associate Backend Engineer Remote, United Kingdom Apply";
+      },
+      async fields() {
+        return submitted
+          ? []
+          : [
+              { id: "first_name", kind: "text", label: "First Name*", required: true },
+              { id: "email", kind: "email", label: "Email*", required: true },
+            ];
+      },
+      async fill(id, value) {
+        return true;
+      },
+      async hasInvisibleCaptcha() {
+        return true;
+      },
+      async select() {},
+      async upload() {},
+      async check() {},
+      async click(pattern) {
+        if (/submit/i.test(pattern.source)) { submitted = true; return true; }
+        return false;
+      },
+      async screenshot() {
+        return Uint8Array.from([0xff, 0xd8, 0xff]);
+      },
+      async wait() {},
+    };
+    const result = await fillConfirmedApplication(page as never, {
+      startUrl: "https://job-boards.greenhouse.io/gitlab/jobs/1",
+      profile: PROFILE,
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: true,
+    });
+    expect(result.submitted).toBe(false);
+    expect(result.notes).toContain("reCAPTCHA");
+  });
+
   it("expands role lists and opens the matching role's own apply form", async () => {
     let fields: PageField[] = [];
     let accordions = 0;

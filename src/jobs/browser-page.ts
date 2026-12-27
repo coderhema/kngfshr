@@ -70,6 +70,19 @@ export function adaptPlaywrightPage(browser: CdpBrowser, file: UploadFile | null
       if (role !== "combobox" && popup !== "listbox" && popup !== "true") return null;
       return readComboOptions(page, locator);
     },
+    async hasInvisibleCaptcha() {
+      // reCAPTCHA v3 leaves no visible challenge: only a hidden response textarea, the badge, and
+      // window.grecaptcha. Its presence is why a Submit can silently do nothing.
+      return page
+        .evaluate(() => {
+          if (typeof (window as unknown as { grecaptcha?: unknown }).grecaptcha !== "undefined") return true;
+          const hidden = document.querySelector("textarea[name='g-recaptcha-response'], input[name='g-recaptcha-response'], [id*='g-recaptcha-response']");
+          if (hidden) return true;
+          const badge = document.querySelector(".grecaptcha-badge, .g-recaptcha-badge, [class*='grecaptcha']");
+          return badge !== null;
+        })
+        .catch(() => false);
+    },
     async select(id, value) {
       const locator = await findControl(page, id, controls.get(id));
       if (!locator) throw new Error(`Missing field ${id}`);

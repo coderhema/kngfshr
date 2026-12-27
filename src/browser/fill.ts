@@ -48,6 +48,8 @@ export interface BrowserPage {
   select(id: string, value: string): Promise<void>;
   /** Options of a custom dropdown (react-select). Null when the control is not one. */
   comboOptions?(id: string): Promise<string[] | null>;
+  /** True when the page carries an invisible reCAPTCHA v3 (hidden response field or badge). */
+  hasInvisibleCaptcha?(): Promise<boolean>;
   upload(id: string, filePath: string): Promise<void>;
   check(id: string): Promise<void>;
   /** Click the first control whose visible name matches and is not a login or signup. */
@@ -385,6 +387,17 @@ async function clickSubmitAndRead(page: BrowserPage, input: FillInput, filled: F
       case "rejected":
         return halted(page, "submit", state.notes, null, filled);
       case "unclear": {
+        // An invisible reCAPTCHA v3 makes Greenhouse (and others) silently drop the submit: no POST,
+        // no navigation, no error. Report it as a captcha and hand off instead of "no confirmation".
+        if (await page.hasInvisibleCaptcha?.()) {
+          return halted(
+            page,
+            "captcha",
+            "After Submit nothing happened because the form runs an invisible reCAPTCHA that blocked it. Nothing was submitted: open the form yourself at the link to finish.",
+            "captcha",
+            filled,
+          );
+        }
         // The submit did not take: the form is still here. Re-read and re-fill every required
         // control, because a field the first pass thought it filled (a react-select country, a lazy
         // list) can still be empty. A still-empty required field comes back as a question + screenshot.
