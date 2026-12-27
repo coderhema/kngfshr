@@ -385,21 +385,22 @@ async function clickSubmitAndRead(page: BrowserPage, input: FillInput, filled: F
       case "rejected":
         return halted(page, "submit", state.notes, null, filled);
       case "unclear": {
-        // A second page of questions after Submit (SmartRecruiters screening, Workable): fill it and submit again.
-        const fresh = fields.filter((field) => !known.has(field.id) && field.kind !== "hidden" && field.kind !== "password");
-        if (fresh.length === 0 || !fresh.some((field) => field.required)) {
-          return halted(page, "submit_unclear", state.notes, null, filled);
-        }
-        known = new Set(fields.map((field) => field.id));
-        const written = await writeFields(page, fresh, input.profile);
+        // The submit did not take: the form is still here. Re-read and re-fill every required
+        // control, because a field the first pass thought it filled (a react-select country, a lazy
+        // list) can still be empty. A still-empty required field comes back as a question + screenshot.
+        const required = fields.filter((field) => field.required && field.kind !== "hidden" && field.kind !== "password");
+        const written = await writeFields(page, required, input.profile);
         filled.push(...written.filled);
         if (written.asks.length > 0) {
           const first = written.asks[0];
           return {
-            ...(await halted(page, "screening", first ? `After Submit the site asked one more question: ${first.label}.` : "After Submit the site asked more questions.", null, filled)),
+            ...(await halted(page, "screening", first ? `After Submit the site still needs: ${first.label}.` : "After Submit the site still needs more.", null, filled)),
             asks: written.asks,
           };
         }
+        const fresh = required.filter((field) => !known.has(field.id));
+        if (fresh.length === 0) return halted(page, "submit_unclear", state.notes, null, filled);
+        known = new Set(fields.map((field) => field.id));
         continue;
       }
       default:
@@ -423,7 +424,10 @@ const EMAIL_CODE =
   /\b(?:sent (?:you )?an? (?:authentication|verification|security|one[- ]time|6[- ]digit) code|(?:authentication|verification) code (?:to|on) your e-?mail|enter the (?:\d[- ]digit )?code (?:we|that we) (?:sent|e-?mailed)|check your e-?mail for (?:a|the) (?:code|verification)|verify your e-?mail(?: address)? to (?:submit|continue|complete))\b/i;
 const SITE_REJECTED =
   /\b(?:cannot submit your application[^.\n]*|could not submit your application[^.\n]*|unable to submit your application[^.\n]*|there (?:was|were) (?:an )?(?:error|problems?)[^.\n]{0,60}(?:submit|application)[^.\n]*|please (?:correct|fix|review) the (?:errors?|highlighted fields?|fields? below)[^.\n]*|an error occurred, please try again[^.\n]*|something went wrong[^.\n]*)/i;
-const FIELD_ERROR = /^(?:[^\n]{0,60}\b(?:is required|required field|this field is required|please enter a valid [^\n]{0,40}|invalid (?:e-?mail|phone(?: number)?|value|format)|must be a valid [^\n]{0,40}|e-?mails? (?:do not|don't) match))\s*$/im;
+// A real validation error means a specific field failed. A line that is exactly the form's own
+// legend — "* indicates a required field" — or a bare "X is required" with no field name is not one.
+const FIELD_ERROR = /^(?=[^\n]*\b(?:is required|required field|this field is required|indicates a required field|please enter a valid [^\n]{0,40}|invalid (?:e-?mail|phone(?: number)?|value|format)|must be a valid [^\n]{0,40}|e-?mails? (?:do not|don't) match))\s*[^\n]*$/im;
+const FIELD_LEGEND = /^\s*\*?\s*indicates a required field\s*$/im;
 const WEAK_SUCCESS = /\b(?:thank you|thanks|success(?:fully)?|submitted|received|we'?ll be in touch|confirmation)\b/i;
 /** Specific enough to trust without a URL change: Lever and others confirm in place. */
 const STRONG_SUCCESS = /\b(?:thank(?:s| you)[^.]{0,40}(?:apply|application)|application (?:has been |was )?(?:received|submitted)|we(?:.ve| have)? received your application)\b/i;
@@ -447,7 +451,7 @@ export function afterSubmitState(text: string, url: string, fields: readonly Pag
   if (EMAIL_CODE.test(text)) {
     return { kind: "email_code", notes: "After Submit the site emailed you a verification code and wants it before it accepts the application." };
   }
-  const rejected = text.match(SITE_REJECTED)?.[0] ?? text.match(FIELD_ERROR)?.[0] ?? "";
+  const rejected = text.match(SITE_REJECTED)?.[0] ?? (FIELD_LEGEND.test(text) ? "" : text.match(FIELD_ERROR)?.[0] ?? "");
   if (rejected) {
     const said = rejected.replace(/\s+/g, " ").trim().slice(0, 160);
     return { kind: "rejected", notes: `The site didn't accept the form. It said: "${said}". Nothing was submitted.` };

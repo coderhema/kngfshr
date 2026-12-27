@@ -974,6 +974,9 @@ describe("after Submit", () => {
     expect(rejected.kind).toBe("rejected");
     expect("notes" in rejected && rejected.notes).toMatch(/Cannot submit your application due to validation issues.*Nothing was submitted/);
     expect(afterSubmitState("Email\nThis field is required", "https://jobs.example/apply", [], "https://jobs.example/apply").kind).toBe("rejected");
+    // The form's own legend is not a validation error.
+    expect(afterSubmitState("* indicates a required field", "https://job-boards.greenhouse.io/apply", [], "https://job-boards.greenhouse.io/apply").kind).not.toBe("rejected");
+    expect(afterSubmitState("Your details\n* indicates a required field", "https://jobs.example/apply", [{ id: "email", kind: "email", label: "Email", required: true }], "https://jobs.example/apply").kind).toBe("unclear");
     const wall = afterSubmitState(
       "Create an account to continue. Password",
       "https://jobs.example/register",
