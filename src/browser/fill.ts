@@ -677,14 +677,21 @@ async function writeField(
         if (!picked && wanted && combo.length >= LONG_OPTION_LIST) {
           const chosen = await page.fill(field.id, wanted);
           if (chosen === false) {
-            if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
+            if (field.required) asks.push(askFor(field));
             return;
           }
           filled.push({ label: field.label || field.id, value: wanted });
           return;
         }
         if (!picked) {
-          if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
+          // The loaded slice is short and the answer still does not fit: ask the student, but for a
+          // long list do NOT hand back the truncated slice as if it were every option. A free-text
+          // ask lets the student type the value and the fill type-searches the real dropdown.
+          const ask =
+            combo.length >= LONG_OPTION_LIST
+              ? { label: field.label || field.id, options: [], kind: "text" as const }
+              : { label: field.label || field.id, options: combo, kind: "select" as const };
+          if (field.required) asks.push(ask);
           return;
         }
         const chosen = await page.fill(field.id, picked);
