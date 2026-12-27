@@ -315,6 +315,93 @@ describe("browser form fill", () => {
     expect(page.clicked).not.toContain("Submit");
   });
 
+  it("answers a country dropdown from the student's typed country", async () => {
+    const combos = ["United States +1", "Nigeria +234", "Niger +227", "United Kingdom +44"];
+    const filled: Array<[string, string]> = [];
+    const page: BrowserPage & { filled: Array<[string, string]> } = {
+      filled,
+      async goto() {},
+      url: () => "https://jobs.example/nurse",
+      async text() {
+        return "Application";
+      },
+      async fields() {
+        return [{ id: "country", kind: "text", label: "Country*", required: true }];
+      },
+      async fill(id, value) {
+        filled.push([id, value]);
+        return true;
+      },
+      async comboOptions(id) {
+        return id === "country" ? combos : null;
+      },
+      async select() {},
+      async upload() {},
+      async check() {},
+      async click() {
+        return false;
+      },
+      async screenshot() {
+        return Uint8Array.from([0xff, 0xd8, 0xff]);
+      },
+      async wait() {},
+    };
+    const result = await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.example/nurse",
+      profile: { ...PROFILE, extras: { "What is your current country of residence?": "Nigeria" } },
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(filled).toEqual([["country", "Nigeria +234"]]);
+    expect(result.asks.map((ask) => ask.label)).not.toContain("Country*");
+  });
+
+  it("hands a typed country to the search dropdown when the list is longer than it loaded", async () => {
+    // A virtual country list: the loader caps the reported options, so the student's country is
+    // not in the slice. fill() must still receive the raw value to type-search the real list.
+    const longList = Array.from({ length: 60 }, (_, i) => `Country ${i + 1}`);
+    const filled: Array<[string, string]> = [];
+    const page: BrowserPage & { filled: Array<[string, string]> } = {
+      filled,
+      async goto() {},
+      url: () => "https://jobs.example/nurse",
+      async text() {
+        return "Application";
+      },
+      async fields() {
+        return [{ id: "country", kind: "text", label: "Country*", required: true }];
+      },
+      async fill(id, value) {
+        filled.push([id, value]);
+        return true;
+      },
+      async comboOptions(id) {
+        return id === "country" ? longList : null;
+      },
+      async select() {},
+      async upload() {},
+      async check() {},
+      async click() {
+        return false;
+      },
+      async screenshot() {
+        return Uint8Array.from([0xff, 0xd8, 0xff]);
+      },
+      async wait() {},
+    };
+    await fillConfirmedApplication(page, {
+      startUrl: "https://jobs.example/nurse",
+      profile: { ...PROFILE, extras: { "What is your current country of residence?": "Nigeria" } },
+      cvPath: "",
+      captchaWaitMs: 0,
+      submit: false,
+      stay: true,
+    });
+    expect(filled).toEqual([["country", "Nigeria"]]);
+  });
+
   it("asks for a number instead of typing Yes, and keeps filling after one field throws", async () => {
     const page = scripted({
       fields: [

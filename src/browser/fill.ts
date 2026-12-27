@@ -670,7 +670,19 @@ async function writeField(
       const combo = field.kind === "text" && page.comboOptions ? await page.comboOptions(field.id) : null;
       if (combo && combo.length > 0) {
         // A dropdown takes one of its own options, never free text and never an invented choice.
-        const picked = pickListed(field.label, choiceValue(field, profile, combo), combo);
+        const wanted = choiceValue(field, profile, combo);
+        const picked = pickListed(field.label, wanted, combo);
+        // A long list is lazy-loaded (a virtual country dropdown shows its first ~60 of hundreds), so
+        // the student's country may not be in the loaded slice. The fill itself type-searches the real list.
+        if (!picked && wanted && combo.length >= LONG_OPTION_LIST) {
+          const chosen = await page.fill(field.id, wanted);
+          if (chosen === false) {
+            if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
+            return;
+          }
+          filled.push({ label: field.label || field.id, value: wanted });
+          return;
+        }
         if (!picked) {
           if (field.required) asks.push({ label: field.label || field.id, options: combo, kind: "select" });
           return;
@@ -730,6 +742,12 @@ function valueFor(field: PageField, profile: FillProfile): string {
     .filter(([key, value]) => key.length > 1 && value.trim() && text.includes(key.toLowerCase()))
     .sort((left, right) => right[0].length - left[0].length)[0];
   const saved = extra?.[1]?.trim() ?? "";
+  // A country/dropdown control has its own answer: the student's typed country, wherever it was
+  // asked (e.g. "current country of residence"), wins over the generic extras match above.
+  if (/\b(country|nationality|citizenship)\b/.test(text) && field.kind !== "number" && field.kind !== "date" && field.kind !== "email") {
+    const country = countryFromExtras(profile.extras);
+    if (country) return country;
+  }
   if (field.kind === "url" || isProfileUrlLabel(text)) {
     const site = text.match(/\b(linkedin|github|twitter|facebook|behance|dribbble)\b/)?.[1];
     if (site) return siteUrl(saved, site) || siteUrl(profile.links, site);
@@ -749,6 +767,18 @@ function valueFor(field: PageField, profile: FillProfile): string {
   if (/^(city|location)\b/.test(text) || /\blocation \(city\)/.test(text)) return profile.city;
   if (/\bskills?\b/.test(text) && !/\b(rate|proficiency|level of skill|coding)\b/.test(text)) return profile.skills;
   if (/^(education|degree|level|qualification)\b/.test(text)) return degreeChoice(profile.level);
+  return "";
+}
+
+/** The country the student typed, from any saved answer whose label is about a country or residence. */
+function countryFromExtras(extras: Record<string, string>): string {
+  for (const [label, value] of Object.entries(extras)) {
+    const text = label.toLowerCase();
+    if (!/\b(country|nationality|citizenship|residence|location)\b/.test(text)) continue;
+    const answer = value.trim();
+    if (!answer || /^(yes|no|other)$/i.test(answer)) continue;
+    return answer;
+  }
   return "";
 }
 
