@@ -65,8 +65,15 @@ export class TinyBrowserDaemon {
         "--disable-dev-shm-usage",
         `--remote-debugging-port=${port}`,
         "--remote-debugging-address=127.0.0.1",
-        "about:blank",
       ];
+      // A residential proxy gets past reCAPTCHA v3, which silently drops datacenter-IP submits.
+      const proxy = (env.TINYBROWSER_PROXY ?? "").trim();
+      if (proxy) {
+        args.push(`--proxy-server=${proxy}`);
+        // Residential proxies often MITM TLS; let the page negotiate without pinning.
+        if ((env.TINYBROWSER_INSECURE ?? "").trim() === "1") args.push("--ignore-certificate-errors");
+      }
+      args.push("about:blank");
       const child = spawn(command, args, { detached: true, stdio: "ignore" });
       child.unref();
       let up = false;
