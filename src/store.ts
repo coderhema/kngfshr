@@ -1780,6 +1780,48 @@ export class Store {
       .map(toApplication);
   }
 
+  /** Listing ranks of a search that already have a terminal application (submitted or failed). */
+  appliedListingRanks(searchId: string): Set<number> {
+    const rows = this.db
+      .prepare(
+        `SELECT l.rank AS rank FROM applications a JOIN listings l ON l.id = a.listing_id
+         WHERE l.search_id = ? AND a.status IN ('submitted','failed')`,
+      )
+      .all(searchId) as Array<{ rank: number }>;
+    return new Set(rows.map((row) => integer(row, "rank")));
+  }
+
+  /** The application currently in flight (awaiting confirm, running, or held) for a listing rank, if any. */
+  activeListingApplication(searchId: string, rank: number): ApplicationRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT a.id FROM applications a JOIN listings l ON l.id = a.listing_id
+         WHERE l.search_id = ? AND l.rank = ? AND a.status IN ('awaiting_confirm','running') ORDER BY a.created_at DESC LIMIT 1`,
+      )
+      .get(searchId, rank) as { id: string } | undefined;
+    return row ? this.getApplication(row.id) : null;
+  }
+
+  /** After finishing a spreadsheet application, the next unapplied listing (title + how many remain). */
+  spreadsheetNext(applicationId: string): { title: string; remaining: number } | null {
+    const row = this.db
+      .prepare(
+        `SELECT l.search_id AS search_id, s.role AS role
+         FROM applications a JOIN listings l ON l.id = a.listing_id JOIN searches s ON s.id = l.search_id
+         WHERE a.id = ?`,
+      )
+      .get(applicationId) as { search_id: string; role: string } | undefined;
+    if (!row || row.role !== "Spreadsheet") return null;
+    const listings = this.db
+      .prepare("SELECT title, rank FROM listings WHERE search_id = ? ORDER BY rank ASC")
+      .all(row.search_id) as Array<{ title: string; rank: number }>;
+    const applied = this.appliedListingRanks(row.search_id);
+    const pending = listings.filter((listing) => !applied.has(listing.rank));
+    const next = pending[0];
+    if (!next) return null;
+    return { title: next.title, remaining: pending.length };
+  }
+
   findByPrefix(userJid: string, prefix: string): ApplicationRecord[] {
     if (!/^[a-f0-9-]{1,36}$/i.test(prefix)) return [];
     return this.db

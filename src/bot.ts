@@ -28,6 +28,7 @@ import {
   type CvFields,
 } from "./cv/extract.js";
 import { buildProfileFromCv } from "./cv/profile.js";
+import { readSheet, sheetKind, sheetKindFromMagic, sheetKindFromName, rowsWithLinks, type SheetRow } from "./jobs/sheet-apply.js";
 import type { BrowserApplyClient } from "./jobs/apply-browsers.js";
 import type { AppConfig } from "./config.js";
 import { GroupQueue } from "./group-queue.js";
@@ -983,6 +984,7 @@ export class KngfshrBot {
       case "cv":
         return this.cvHelp(message);
       case "apply":
+        if (readApplyAll(text)) return this.applyAll(message);
         if (!route.applyRank) {
           return this.say(message.chatJid, `Which result? Example: ${this.prefix}apply 1. Nothing is submitted until you reply confirm.`);
         }
@@ -1864,6 +1866,31 @@ ${result.text}` : lead);
     return this.beginApplication(message, listing.url, listing.id, { title: listing.title, company: listing.siteName });
   }
 
+  /** "Apply to all": work through the spreadsheet's listings one at a time, in rank order. */
+  private async applyAll(message: InboundMessage): Promise<Reply[]> {
+    const search = this.deps.store.latestSearch(message.senderJid, this.now());
+    if (!search || search.listings.length === 0) {
+      return this.say(message.chatJid, "I don't have a spreadsheet list yet. Send the .xlsx or .csv file and I'll build one.");
+    }
+    const applied = this.deps.store.appliedListingRanks(search.id);
+    const next = search.listings.find((listing) => !applied.has(listing.rank));
+    if (!next) {
+      const left = search.listings.filter((listing) => !applied.has(listing.rank)).length;
+      return this.say(
+        message.chatJid,
+        left === 0
+          ? `All ${search.listings.length} jobs from that spreadsheet are done. Send another sheet to keep going.`
+          : "I couldn't find the next job to start. Send the spreadsheet again.",
+      );
+    }
+    // One at a time: if something is already in flight, don't open a second session.
+    const active = this.deps.store.activeListingApplication(search.id, next.rank);
+    if (active) {
+      return this.say(message.chatJid, `An application for ${next.title || "that job"} is already in progress. Finish or cancel it first.`);
+    }
+    return this.beginApplication(message, next.url, next.id, { title: next.title, company: next.siteName });
+  }
+
   private async applyFromSearch(message: InboundMessage, searchId: string, rank: number): Promise<Reply[]> {
     const search = this.deps.store.searchById(searchId, this.now());
     if (!search || search.listings.length === 0) {
@@ -2357,6 +2384,9 @@ ${result.text}` : lead);
     const document = message.document;
     if (!document) return [];
     if (message.isGroup) return this.privateRoute(message, CV_GROUP);
+    // A spreadsheet is a list of jobs to apply to, not a CV.
+    const sheet = sheetKind(document.fileName, document.mimetype) ?? sheetKindFromName(document.fileName);
+    if (sheet) return this.receiveSheet(message, document, sheet);
     const named = cvKind(document.fileName, document.mimetype);
     if (!named && !mimeIsOpaque(document.mimetype)) return this.say(message.chatJid, CV_WRONG_TYPE);
     let bytes: Uint8Array;
@@ -2403,6 +2433,61 @@ ${result.text}` : lead);
     const saved = this.deps.store.getProfile(message.senderJid);
     if (!saved) return this.say(message.chatJid, "I couldn't store that CV. Try again in a moment.");
     return this.cvStoredReply(message, saved, read.fields, readable, replaced);
+  }
+
+  private async receiveSheet(message: InboundMessage, document: NonNullable<InboundMessage["document"]>, kind: "xlsx" | "csv"): Promise<Reply[]> {
+    let bytes: Uint8Array;
+    try {
+      bytes = await this.deps.downloadDocument(message.id);
+    } catch {
+      this.deps.log.warn(`Sheet download failed for ${redactJid(message.senderJid)}`);
+      return this.say(message.chatJid, "I couldn't download that spreadsheet. Try again.");
+    }
+    if (bytes.byteLength === 0 || bytes.byteLength > this.deps.config.maxCvBytes) {
+      return this.say(message.chatJid, "That file is empty or larger than 8 MB. Send a smaller spreadsheet.");
+    }
+    const read = await this.withTyping(message.chatJid, () => readSheet(bytes, kind));
+    if (read.error) {
+      return this.say(message.chatJid, "I couldn't read that spreadsheet. Save it as .xlsx or .csv and try again.");
+    }
+    const rows = rowsWithLinks(read.rows);
+    if (rows.length === 0) {
+      return this.say(
+        message.chatJid,
+        "I read the spreadsheet but found no apply links. Make sure one column holds the apply URL (or is a link whose text says \"Apply for me\"), one column is the job title, and one is the company.",
+      );
+    }
+    this.saveSheetSearch(message.senderJid, rows);
+    this.deps.log.info(`sheet from ${redactJid(message.senderJid)} rows=${rows.length}`);
+    const list = rows
+      .slice(0, 30)
+      .map((row, index) => {
+        const title = row.title.trim() || row.company.trim() || "a job";
+        const company = row.company.trim();
+        return `• *${index + 1}.* ${title}${company && company !== title ? ` — ${company}` : ""}`;
+      })
+      .join("\n");
+    const tail = rows.length > 30 ? `\n\n…and ${rows.length - 30} more.` : "";
+    return this.say(
+      message.chatJid,
+      `I found ${rows.length} apply links in that spreadsheet.${rows.length > 30 ? " Here are the first 30:" : ""}\n\n${list}${tail}\n\nReply with a number to apply to one, or *apply to all* to queue them one at a time.`,
+    );
+  }
+
+  private saveSheetSearch(userJid: string, rows: SheetRow[]): void {
+    this.deps.store.saveSearch({
+      userJid,
+      role: "Spreadsheet",
+      location: "",
+      query: "spreadsheet links",
+      createdAt: this.now(),
+      listings: rows.map((row) => ({
+        title: row.title.trim() || row.company.trim() || "Job",
+        siteName: row.company.trim(),
+        url: row.link,
+        snippet: "",
+      })),
+    });
   }
 
   private async readStoredCv(bytes: Uint8Array, kind: CvKind): Promise<{ text: string; fields: CvFields }> {
@@ -3555,9 +3640,13 @@ ${result.text}` : lead);
   ): Reply {
     this.deps.store.markApplication(application.id, outcome.status, outcome.summary, now);
     const sticker = outcome.status === "submitted" ? this.maybeSticker(application.userJid, "submitted") : null;
+    const next = this.deps.store.spreadsheetNext(application.id);
+    const text = next
+      ? `${formatRunOutcome(application, outcome)}\n\n${next.remaining} more from your spreadsheet stay. Reply *apply to all* to start the next one (${next.title}).`
+      : formatRunOutcome(application, outcome);
     return {
       jid: application.userJid,
-      text: formatRunOutcome(application, outcome),
+      text,
       ...(sticker ? { stickerPath: sticker } : {}),
       ...(outcome.status === "submitted" && application.sourceMessageId
         ? {
@@ -4422,6 +4511,10 @@ function delay(ms: number): Promise<void> {
 
 function firstHttpUrl(text: string): string {
   return text.match(/https?:\/\/[^\s)]+/i)?.[0] ?? "";
+}
+
+function readApplyAll(text: string): boolean {
+  return /\bapply\s+to\s+all\b|\bapply\s+all\b|\ball\s+of\s+them\b|\bapply\s+to\s+everything\b/i.test(text.trim());
 }
 
 function jobsFromUtterance(text: string): JobsCommand {

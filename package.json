@@ -24,6 +24,7 @@
   "license": "ISC",
   "dependencies": {
     "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "exceljs": "^4.4.0",
     "fflate": "^0.8.3",
     "link-preview-js": "^3.2.0",
     "mammoth": "^1.13.0",
