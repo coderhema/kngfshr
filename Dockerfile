@@ -2,8 +2,9 @@ FROM node:22-bookworm-slim
 
 # The apply browser (Chromium) and its TLS trust need these; the slim image has neither.
 # curl fetches the Blood Browser binary below.
+# xvfb/x11vnc/novnc/websockify let a student watch and finish a form the bot filled.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates chromium curl \
+  && apt-get install -y --no-install-recommends ca-certificates chromium curl xvfb x11vnc novnc websockify \
   && rm -rf /var/lib/apt/lists/*
 
 # Blood Browser handles the cheap reads (see BLOOD_BROWSER_*); Chromium keeps the form fills.

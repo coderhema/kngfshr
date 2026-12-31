@@ -23,6 +23,8 @@ import { assertNever } from "./assert-never.js";
 import { KngfshrBot } from "./bot.js";
 import { TinyBrowserFiller } from "./tinybrowser/filler.js";
 import { TinyBrowserDaemon } from "./tinybrowser/daemon.js";
+import { LiveDesktop } from "./browser/live-desktop.js";
+import { LiveView } from "./browser/live-view.js";
 import { ChatBrowserModel } from "./agent/model.js";
 import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { HttpChatClient } from "./chat/client.js";
@@ -133,6 +135,9 @@ async function main(): Promise<void> {
   // One-time !login links for the account page. The host consumes one and sets a signed cookie.
   const meTokens = new Map<string, { jid: string; expiresAt: number }>();
   const meBase = (config.cvPublicBase || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
+  const liveEnabled = (process.env.TINYBROWSER_LIVE ?? "").trim() === "1";
+  const liveDesktop = liveEnabled ? new LiveDesktop({ log }) : null;
+  const liveView = liveDesktop ? new LiveView({ log, desktop: liveDesktop, publicBaseUrl: meBase }) : null;
   const avatars = new Map<string, string>();
   const loginLink = async (userJid: string): Promise<string | null> => {
     if (!meBase) return null;
@@ -201,6 +206,7 @@ async function main(): Promise<void> {
       contextDevDiag: () => diagnosePeopleSearch({ apiKey: config.contextDevApiKey }),
       peopleDiag: () => diagnoseExaPeopleSearch({ exa: exaClient }),
       storage: () => storage,
+      live: liveView ?? undefined,
       dashboard: () => ({
         ...(held.store ? held.store.trafficSnapshot(Date.now()) : blankTraffic()),
         searches: recentSearches(),
@@ -276,6 +282,8 @@ async function main(): Promise<void> {
   const bloodBrowserOn = ["BLOOD_BROWSER_BIN", "BLOOD_BROWSER_CDP_URL"].some((key) => (process.env[key] ?? "").trim() !== "");
   const filler = new TinyBrowserFiller({
     log,
+    // Same browser serves the student's live page so a captcha/sign-in is solved on the exact tab.
+    daemon: liveDesktop ? new TinyBrowserDaemon({ log, live: liveDesktop }) : undefined,
     // When the deterministic fill stops, the chat model gets one bounded try on the same page.
     agentModel: () =>
       chatClient
@@ -285,8 +293,9 @@ async function main(): Promise<void> {
           )
         : null,
     readDaemon: bloodBrowserOn ? new TinyBrowserDaemon({ log, engine: "blood-browser" }) : null,
+    live: liveView && meBase ? { view: liveView, publicBaseUrl: meBase } : null,
   });
-  const browser = new ApplyBrowsers(filler, null);
+  const browser = new ApplyBrowsers(filler, filler);
   // Warm the daemon and CDP connection now, so the first application does not pay the startup cost.
   void filler.warm();
   const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);

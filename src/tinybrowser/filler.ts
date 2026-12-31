@@ -10,6 +10,7 @@ import type { Logger, RunSnapshot } from "../types.js";
 import { TinyBrowserDaemon } from "./daemon.js";
 import { BrowserAgent, type BrowserAgentModel } from "../agent/browser-agent.js";
 import { PageDriver } from "../agent/page-driver.js";
+import type { LiveView } from "../browser/live-view.js";
 
 const NAV_TIMEOUT_MS = 30_000;
 
@@ -46,6 +47,7 @@ export class TinyBrowserFiller implements ApplyFiller {
   private readonly aborted = new Set<string>();
   private readonly daemon: TinyBrowserDaemon;
   private readonly readDaemon: TinyBrowserDaemon | null;
+  private readonly liveTokens = new Map<string, string>();
   private browser: Browser | null = null;
   private connecting: Promise<Browser> | null = null;
   private readBrowser: Browser | null = null;
@@ -67,6 +69,8 @@ export class TinyBrowserFiller implements ApplyFiller {
       /** Built lazily so the chat client can be created after the filler. */
       agentModel?: () => BrowserAgentModel | null;
       openPage?: (page: Page, file: UploadFile | null) => BrowserPage;
+      /** noVNC live view for the student to finish a captcha / sign in. */
+      live?: { view: LiveView; publicBaseUrl: string } | null;
     },
   ) {
     this.daemon = options.daemon ?? new TinyBrowserDaemon({ log: options.log });
@@ -480,6 +484,133 @@ export class TinyBrowserFiller implements ApplyFiller {
     this.pages.delete(sessionId);
     if (!page) return;
     await page.close().catch(() => undefined);
+  }
+
+  /** Open the page a student will finish (sign-in or captcha) in the same browser the bot drives. */
+  async openSignIn(input: { startUrl: string }): Promise<{ sessionId: string; liveUrl: string } | null> {
+    const opened = await this.openPage();
+    if (!opened) return null;
+    try {
+      await opened.page.goto(input.startUrl, { waitUntil: "domcontentloaded", timeout: NAV_TIMEOUT_MS });
+      await opened.page.bringToFront().catch(() => undefined);
+      const liveUrl = this.liveUrlFor(opened.sessionId);
+      if (!liveUrl) {
+        await this.releasePage(opened.sessionId);
+        return null;
+      }
+      return { sessionId: opened.sessionId, liveUrl };
+    } catch (error) {
+      await this.releasePage(opened.sessionId);
+      this.options.log.warn(`live sign-in open failed: ${error instanceof Error ? error.message.slice(0, 100) : "error"}`);
+      return null;
+    }
+  }
+
+  async signInState(sessionId: string): Promise<"waiting" | "ready" | "closed"> {
+    const page = this.pages.get(sessionId);
+    if (!page || page.isClosed()) return "closed";
+    const url = page.url();
+    if (!url || url === "about:blank") return "waiting";
+    const text = await page.locator("body").innerText({ timeout: 5_000 }).catch(() => "");
+    const passwordFields = await page.locator("input[type=password]").count().catch(() => 0);
+    if (/sign[\s-]?in|log[\s-]?in|password/i.test(text) && passwordFields > 0) {
+      return "waiting";
+    }
+    return "ready";
+  }
+
+  async fillHeld(input: { sessionId: string; task: string; cv?: CvFile | null }): Promise<"filled" | "question" | "blocked" | "captcha" | "closed" | "failed"> {
+    const page = this.pages.get(input.sessionId);
+    if (!page) return "closed";
+    const file = input.cv && input.cv.bytes.byteLength > 0 ? uploadFile(input.cv) : null;
+    const adapted = this.options.openPage ? this.options.openPage(page, file) : adaptPlaywrightPage({ contexts: () => [{ pages: () => [page] }], close: async () => undefined }, file, this.options.log);
+    try {
+      const filled = await fillConfirmedApplication(adapted, {
+        startUrl: page.url(),
+        profile: profileFromTask(input.task),
+        cvPath: file?.name ?? "",
+        captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
+        submit: false,
+        stay: true,
+      });
+      if (filled.wall === "captcha") return "captcha";
+      if (filled.wall) return "blocked";
+      if (filled.asks.length > 0) return "question";
+      return "filled";
+    } catch {
+      return "failed";
+    }
+  }
+
+  /** Fill the page first, then hand the same live session to the student for the captcha. */
+  async openFilledHandoff(input: {
+    startUrl: string;
+    task: string;
+    cv?: CvFile | null;
+  }): Promise<{ kind: "captcha" | "ready"; sessionId: string; liveUrl: string; fields: Array<{ label: string; value: string }>; image: Uint8Array | null } | null> {
+    const opened = await this.openPage();
+    if (!opened) return null;
+    try {
+      const file = input.cv && input.cv.bytes.byteLength > 0 ? uploadFile(input.cv) : null;
+      const adapted = this.options.openPage ? this.options.openPage(opened.page, file) : adaptPlaywrightPage({ contexts: () => [{ pages: () => [opened.page] }], close: async () => undefined }, file, this.options.log);
+      const filled = await fillConfirmedApplication(adapted, {
+        startUrl: input.startUrl,
+        profile: profileFromTask(input.task),
+        cvPath: file?.name ?? "",
+        captchaWaitMs: this.options.captchaWaitMs ?? 8_000,
+        submit: false,
+        stay: false,
+        roleTitle: jobTitleFromTask(input.task),
+      });
+      await opened.page.bringToFront().catch(() => undefined);
+      const liveUrl = this.liveUrlFor(opened.sessionId);
+      if (!liveUrl) {
+        await this.releasePage(opened.sessionId);
+        return null;
+      }
+      return {
+        kind: filled.wall === "captcha" ? "captcha" : "ready",
+        sessionId: opened.sessionId,
+        liveUrl,
+        fields: filled.filled,
+        image: filled.image,
+      };
+    } catch (error) {
+      await this.releasePage(opened.sessionId);
+      this.options.log.warn(`live handoff fill failed: ${error instanceof Error ? error.message.slice(0, 100) : "error"}`);
+      return null;
+    }
+  }
+
+  async submitHeld(sessionId: string): Promise<RunSnapshot | null> {
+    const page = this.pages.get(sessionId);
+    if (!page) return null;
+    const adapted = this.options.openPage ? this.options.openPage(page, null) : adaptPlaywrightPage({ contexts: () => [{ pages: () => [page] }], close: async () => undefined }, null, this.options.log);
+    const filled = await submitFilledPage(adapted, { captchaWaitMs: this.options.captchaWaitMs ?? 8_000 });
+    const snapshot: RunSnapshot = {
+      runId: sessionId,
+      status: filled.submitted ? "COMPLETED" : "FAILED",
+      result: { submitted: filled.submitted, confirmation: filled.confirmation, notes: filled.notes, step: filled.step },
+      ...(filled.submitted ? {} : { errorMessage: filled.notes }),
+    };
+    await this.releasePage(sessionId);
+    return snapshot;
+  }
+
+  async closeSignIn(sessionId: string): Promise<void> {
+    await this.releasePage(sessionId);
+  }
+
+  liveUrl(sessionId: string): string {
+    const token = this.liveTokens.get(sessionId);
+    return token ? (this.options.live?.view.urlFor(token) ?? "") : "";
+  }
+
+  private liveUrlFor(sessionId: string): string {
+    if (!this.options.live) return "";
+    const { token, url } = this.options.live.view.open();
+    this.liveTokens.set(sessionId, token);
+    return url;
   }
 }
 

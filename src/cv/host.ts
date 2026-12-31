@@ -70,10 +70,16 @@ export function startCvHost(options: {
   attempts?: number;
   sleep?: (ms: number) => Promise<void>;
   google?: GoogleOauthHooks;
+  /** Live browser view (noVNC), token-gated. */
+  live?: {
+    serve(request: IncomingMessage, response: ServerResponse, pathname: string): boolean;
+    upgrade(request: IncomingMessage, socket: import("stream").Duplex, head: Buffer): boolean;
+  };
 }): Promise<{ server: Server; port: number }> {
   const pair = options.pair ?? new PairBoard();
   const server = createServer((request, response) => {
     const url = requestUrl(request.url);
+    if (url && options.live?.serve(request, response, url.pathname)) return;
     if (url && options.google && (url.pathname === "/oauth/google/start" || url.pathname === "/oauth/google/callback")) {
       void handleGoogleOauth(request, response, url, options.google).catch(() => {
         if (!response.headersSent) response.writeHead(500).end();
@@ -97,6 +103,11 @@ export function startCvHost(options: {
       outreach: options.outreach,
     });
   });
+  if (options.live) {
+    server.on("upgrade", (request, socket, head) => {
+      if (!options.live?.upgrade(request, socket, head)) socket.destroy();
+    });
+  }
   return bindCvHost(server, options);
 }
 

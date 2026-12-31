@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import type { Logger } from "../types.js";
+import type { LiveDesktop } from "../browser/live-desktop.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -18,6 +19,8 @@ export interface TinyBrowserDaemonOptions {
   profile?: string;
   /** Engine to start or attach. Defaults to TINYBROWSER_ENGINE, then tinybrowser. */
   engine?: "tinybrowser" | "chromium" | "blood-browser";
+  /** Headful desktop for the live view (Xvfb + x11vnc + websockify). */
+  live?: LiveDesktop | null;
 }
 
 /**
@@ -58,16 +61,25 @@ export class TinyBrowserDaemon {
     const already = await fetch(`${url}/json/version`).then((response) => response.ok).catch(() => false);
     if (!already) {
       const command = (env.CHROMIUM_BIN ?? "chromium").trim();
+      const live = this.options.live;
+      if (live) await live.ensure();
       const args = [
-        "--headless=new",
+        ...(live ? [] : ["--headless=new"]),
         "--no-sandbox",
         "--disable-gpu",
         "--disable-dev-shm-usage",
+        "--window-size=1280,900",
+        // A dedicated profile: never forward to another Chromium on this display.
+        `--user-data-dir=${(env.TINYBROWSER_PROFILE_DIR ?? "/tmp/kngfshr-chromium").trim() || "/tmp/kngfshr-chromium"}`,
         `--remote-debugging-port=${port}`,
         "--remote-debugging-address=127.0.0.1",
         "about:blank",
       ];
-      const child = spawn(command, args, { detached: true, stdio: "ignore" });
+      const child = spawn(command, args, {
+        detached: true,
+        stdio: "ignore",
+        env: live ? { ...env, DISPLAY: live.display } : env,
+      });
       child.unref();
       let up = false;
       for (let attempt = 0; attempt < 50 && !up; attempt += 1) {
