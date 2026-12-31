@@ -1130,8 +1130,10 @@ export class KngfshrBot {
     if (limited === "warn") return this.say(message.chatJid, APPLY_COOLDOWN);
     const applyUrl = await this.employerApplyUrl(url, hint.company);
     // Account and captcha walls are caught here, before any paid browser session opens.
+    // A learned captcha wall is skipped when a residential proxy is set: the proxy is the fix
+    // for the reCAPTCHA that recorded it, so the board deserves a fresh try.
     const wall = applyWallFor(applyUrl, this.learnedWalls());
-    if (wall) {
+    if (wall && (wall.kind === "account" || !(process.env.TINYBROWSER_PROXY ?? "").trim())) {
       this.deps.log.info(`Apply wall before fill: ${wall.site} (${wall.kind}).`);
       recordEvent({ type: "apply_failed", student: message.senderJid, source: atsOf(applyUrl), outcome: "wall", error: `Needs ${wall.kind} on ${wall.site}` });
       return this.deliverApply(message, applyWallText(wall, { title: hint.title, company: hint.company, url: applyUrl }));
