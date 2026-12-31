@@ -609,12 +609,13 @@ export class TinyBrowserFiller implements ApplyFiller {
   /** A live noVNC link to the exact page this session filled, for the confirm message. */
   livePageUrl(sessionId: string): string {
     if (!this.options.live) return "";
-    const page = this.pages.get(sessionId);
+    const bare = sessionId.replace(/^(?:st|hf|hq):/, "");
+    const page = this.pages.get(sessionId) ?? this.pages.get(bare);
     if (!page) return "";
-    let token = this.liveTokens.get(sessionId);
+    let token = this.liveTokens.get(bare);
     if (!token) {
       token = this.options.live.view.open().token;
-      this.liveTokens.set(sessionId, token);
+      this.liveTokens.set(bare, token);
     }
     page.bringToFront().catch(() => undefined);
     return this.options.live.view.urlFor(token);

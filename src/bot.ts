@@ -2737,7 +2737,7 @@ ${result.text}` : lead);
   }
 
   private async confirmShot(
-    application: { id: string; userJid: string; title: string },
+    application: { id: string; userJid: string; title: string; runId?: string | null },
     text: string,
     now: number,
     sessionId: string,
@@ -2761,7 +2761,10 @@ ${result.text}` : lead);
     const cvUrl = this.deps.store.getProfile(application.userJid)?.cvUrl ?? "";
     // One clear last line: the student replies good or cancel.
     const lead = text.replace(CONFIRM_LINE, "").replace(/Expires in 10 minutes\. Nothing is sent until you reply\./, "").trim();
-    const live = this.deps.browser?.livePageUrl?.(sessionId) ?? "";
+    const live =
+      this.deps.browser?.livePageUrl?.(sessionId) ||
+      this.deps.browser?.livePageUrl?.(application.runId ?? "") ||
+      "";
     const liveLine = live ? `\n\nFinish it (or any captcha) on the live page, then reply good: ${live}` : "";
     const body = hideCvLink(`${lead}${liveLine}\n\n${proof}\n\n${CONFIRM_LINE}`, cvUrl);
     return {

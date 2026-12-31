@@ -346,6 +346,7 @@ describe("KngfshrBot", () => {
       {
         browser: {
           holdsBeforeSubmit: () => true,
+          livePageUrl: () => "https://browser.example/live/browser-1",
           async startApplication() {
             return { taskId: "browser-1" };
           },
@@ -380,6 +381,7 @@ describe("KngfshrBot", () => {
     expect(web.started).toHaveLength(0);
     const paused = await bot.refreshApplications();
     expect(paused[0]?.text.toLowerCase()).toContain("nothing is submitted");
+    expect(paused[0]?.text).toContain("https://browser.example/live/browser-1");
     expect(paused[0]?.text).not.toMatch(/https?:\/\/\S*cv|Reply confirm/i);
     expect(paused[0]?.imagePath).toContain(proofDir);
     expect(paused[0]?.prompt?.sections[0]?.choices.map((choice) => choice.id)).toEqual(["confirm", "cancel"]);
@@ -399,6 +401,7 @@ describe("KngfshrBot", () => {
       {
         browser: {
           holdsBeforeSubmit: () => true,
+          livePageUrl: () => "https://browser.example/live/browser-1",
           async startApplication() {
             return { taskId: "browser-1" };
           },
@@ -437,6 +440,7 @@ describe("KngfshrBot", () => {
     const next = await bot.handle(message({ id: "q1", text: "Yes" }), BOT);
     expect(answers).toEqual(["Work authorization:Yes"]);
     expect(next[0]?.text.toLowerCase()).toContain("good");
+    expect(next[0]?.text).toContain("https://browser.example/live/browser-1");
     expect(store.latestByStatus(USER, "running")?.runId).toBe("hf:browser-1");
   });
 
