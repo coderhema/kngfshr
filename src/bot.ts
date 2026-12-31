@@ -2653,10 +2653,7 @@ ${result.text}` : lead);
     }
     // Same clean lead as the fill-first flow: no CV link, no "Reply confirm" (the yes/no prompt follows).
     const site = application.siteName ? ` at ${application.siteName}` : "";
-    const live = this.deps.browser?.livePageUrl?.(sessionId) ?? "";
-    const text = `I've filled ${application.title}${site}. Nothing is submitted yet.${
-      live ? `\n\nFinish it (or any captcha) on the live page, then reply good: ${live}` : ""
-    }`;
+    const text = `I've filled ${application.title}${site}. Nothing is submitted yet.`;
     return this.confirmShot(application, text, now, sessionId);
   }
 
@@ -2764,7 +2761,9 @@ ${result.text}` : lead);
     const cvUrl = this.deps.store.getProfile(application.userJid)?.cvUrl ?? "";
     // One clear last line: the student replies good or cancel.
     const lead = text.replace(CONFIRM_LINE, "").replace(/Expires in 10 minutes\. Nothing is sent until you reply\./, "").trim();
-    const body = hideCvLink(`${lead}\n\n${proof}\n\n${CONFIRM_LINE}`, cvUrl);
+    const live = this.deps.browser?.livePageUrl?.(sessionId) ?? "";
+    const liveLine = live ? `\n\nFinish it (or any captcha) on the live page, then reply good: ${live}` : "";
+    const body = hideCvLink(`${lead}${liveLine}\n\n${proof}\n\n${CONFIRM_LINE}`, cvUrl);
     return {
       jid: application.userJid,
       text: this.withTries(application.userJid, body, now),
