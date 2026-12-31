@@ -25,6 +25,7 @@ import { TinyBrowserFiller } from "./tinybrowser/filler.js";
 import { TinyBrowserDaemon } from "./tinybrowser/daemon.js";
 import { LiveDesktop } from "./browser/live-desktop.js";
 import { LiveView } from "./browser/live-view.js";
+import { AgentBrowserLive } from "./tinybrowser/agent-browser.js";
 import { ChatBrowserModel } from "./agent/model.js";
 import { ApplyBrowsers } from "./jobs/apply-browsers.js";
 import { HttpChatClient } from "./chat/client.js";
@@ -280,6 +281,11 @@ async function main(): Promise<void> {
   // Cheap reads (page content, Apply-click capture) use Blood Browser when it is configured;
   // otherwise they fall back to the fill browser. See .env.example (BLOOD_BROWSER_*).
   const bloodBrowserOn = ["BLOOD_BROWSER_BIN", "BLOOD_BROWSER_CDP_URL"].some((key) => (process.env[key] ?? "").trim() !== "");
+  const agentBrowserOn = (process.env.AGENT_BROWSER ?? "").trim() === "1";
+  const agentLive =
+    agentBrowserOn && liveDesktop && liveView && meBase
+      ? new AgentBrowserLive({ log, desktop: liveDesktop, live: liveView, publicBaseUrl: meBase })
+      : null;
   const filler = new TinyBrowserFiller({
     log,
     // Same browser serves the student's live page so a captcha/sign-in is solved on the exact tab.
@@ -295,7 +301,7 @@ async function main(): Promise<void> {
     readDaemon: bloodBrowserOn ? new TinyBrowserDaemon({ log, engine: "blood-browser" }) : null,
     live: liveView && meBase ? { view: liveView, publicBaseUrl: meBase } : null,
   });
-  const browser = new ApplyBrowsers(filler, filler);
+  const browser = new ApplyBrowsers(filler, agentLive ?? filler);
   // Warm the daemon and CDP connection now, so the first application does not pay the startup cost.
   void filler.warm();
   const stickers = loadStickerPack([join(config.dataDir, "stickers"), join(process.cwd(), "stickers")]);

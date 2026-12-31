@@ -23,6 +23,7 @@ ENV TESSDATA_DIR=/app/tessdata
 ENV TINYBROWSER_ENGINE=chromium
 ENV CHROMIUM_BIN=/usr/bin/chromium
 ENV BLOOD_BROWSER_BIN=/usr/local/bin/blood-browser
+ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium
 
 ENV NODE_ENV=production
 EXPOSE 10000
