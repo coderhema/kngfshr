@@ -19,6 +19,15 @@ export function browserRunId(stored: string): string {
   return stored.slice(BROWSER_RUN_PREFIX.length);
 }
 
+/** Raw session id from any stored run marker (st:, hf:, hq:), else the given fallback. */
+export function sessionIdFor(stored: string | null | undefined, fallback: string): string {
+  const value = stored ?? "";
+  if (value.startsWith(BROWSER_RUN_PREFIX) || value.startsWith(HELD_FILL_PREFIX) || value.startsWith(HELD_QUESTION_PREFIX)) {
+    return value.slice(3);
+  }
+  return fallback;
+}
+
 export function storedBrowserRun(runId: string): string {
   return `${BROWSER_RUN_PREFIX}${runId}`;
 }

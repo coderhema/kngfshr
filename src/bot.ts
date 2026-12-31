@@ -51,6 +51,7 @@ import {
   isNeedAnswers,
   isSignInReady,
   isSignInWait,
+  sessionIdFor,
   signInSessionId,
   storedBrowserRun,
   storedHeldFill,
@@ -2639,7 +2640,7 @@ ${result.text}` : lead);
     provider: "browser",
   ): Promise<Reply> {
     const stored = application.runId ?? snapshot.runId;
-    const sessionId = provider === "browser" && isBrowserRun(stored) ? browserRunId(stored) : stored;
+    const sessionId = provider === "browser" ? sessionIdFor(stored, snapshot.runId) : stored;
     this.deps.store.markApplication(application.id, "running", "Waiting for confirm.", now, storedHeldFill(sessionId));
     this.holdRun(application);
     if (this.deps.store.applyTicket(application.id)?.fillFirst === "approved") {
@@ -2689,7 +2690,7 @@ ${result.text}` : lead);
     now: number,
   ): Reply {
     const stored = application.runId ?? snapshot.runId;
-    const sessionId = isBrowserRun(stored) ? browserRunId(stored) : heldSessionId(stored) || stored;
+    const sessionId = sessionIdFor(stored, snapshot.runId);
     this.deps.store.markApplication(application.id, "running", `ask:${outcome.label}`, now, storedHeldQuestion(sessionId));
     this.holdRun(application);
     return this.questionReply(application, outcome.label, outcome.options, now);
