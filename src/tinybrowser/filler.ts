@@ -1,4 +1,4 @@
-import { chromium, type Browser, type Page } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 
 import type { ApplyFiller, CvFile } from "../jobs/apply-browsers.js";
 import { adaptPlaywrightPage, uploadFile, type UploadFile } from "../jobs/browser-page.js";
@@ -50,6 +50,7 @@ export class TinyBrowserFiller implements ApplyFiller {
   private connecting: Promise<Browser> | null = null;
   private readBrowser: Browser | null = null;
   private readConnecting: Promise<Browser> | null = null;
+  private context: import("playwright-core").BrowserContext | null = null;
   private seq = 0;
   private lastFailure = "";
 
@@ -406,6 +407,17 @@ export class TinyBrowserFiller implements ApplyFiller {
     return this.connecting;
   }
 
+  /** Context the fill pages open into: the default, or a fresh proxied context when TINYBROWSER_PROXY is set. */
+  private async applyContext(browser: Browser): Promise<BrowserContext | null> {
+    const proxy = proxyFromEnv();
+    if (!proxy) return browser.contexts()[0] ?? null;
+    if (this.context && this.context.browser() !== browser) this.context = null;
+    if (!this.context) {
+      this.context = await browser.newContext({ proxy, ignoreHTTPSErrors: insecureFromEnv() });
+    }
+    return this.context;
+  }
+
   private async readConnection(): Promise<Browser> {
     if (this.readBrowser?.isConnected()) return this.readBrowser;
     if (!this.readConnecting) {
@@ -434,7 +446,7 @@ export class TinyBrowserFiller implements ApplyFiller {
       const useRead = wantRead && this.readDaemon !== null;
       try {
         const browser = await (useRead ? this.readConnection() : this.connection());
-        const context = browser.contexts()[0];
+        const context = await this.applyContext(browser);
         if (!context) throw new Error(useRead ? "blood-browser has no context" : "tinybrowser has no context");
         const page = await context.newPage();
         this.seq += 1;
@@ -481,6 +493,27 @@ async function clickPublicApply(page: Page): Promise<void> {
     await item.click();
     return;
   }
+}
+
+/** Playwright proxy options from TINYBROWSER_PROXY (http://user:pass@host:port). Null when unset. */
+function proxyFromEnv(): { server: string; username?: string; password?: string } | null {
+  const raw = (process.env.TINYBROWSER_PROXY ?? "").trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (!url.hostname || !url.port) return null;
+    return {
+      server: `${url.protocol}//${url.hostname}:${url.port}`,
+      ...(url.username ? { username: decodeURIComponent(url.username) } : {}),
+      ...(url.password ? { password: decodeURIComponent(url.password) } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function insecureFromEnv(): boolean {
+  return (process.env.TINYBROWSER_INSECURE ?? "").trim() === "1";
 }
 
 /** The job title line from an application goal. Empty when the goal has none. */
