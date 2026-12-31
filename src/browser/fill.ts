@@ -387,20 +387,9 @@ async function clickSubmitAndRead(page: BrowserPage, input: FillInput, filled: F
       case "rejected":
         return halted(page, "submit", state.notes, null, filled);
       case "unclear": {
-        // An invisible reCAPTCHA v3 makes Greenhouse (and others) silently drop the submit: no POST,
-        // no navigation, no error. Report it as a captcha and hand off instead of "no confirmation".
-        if (await page.hasInvisibleCaptcha?.()) {
-          return halted(
-            page,
-            "captcha",
-            "After Submit nothing happened because the form runs an invisible reCAPTCHA that blocked it. Nothing was submitted: open the form yourself at the link to finish.",
-            "captcha",
-            filled,
-          );
-        }
-        // The submit did not take: the form is still here. Re-read and re-fill every required
-        // control, because a field the first pass thought it filled (a react-select country, a lazy
-        // list) can still be empty. A still-empty required field comes back as a question + screenshot.
+        // The submit did not move the page and no confirmation appeared. Re-read and re-fill every
+        // required control, because a field the first pass thought it filled (a react-select country,
+        // a lazy list) can still be empty. A still-empty required field comes back as a question + screenshot.
         const required = fields.filter((field) => field.required && field.kind !== "hidden" && field.kind !== "password");
         const written = await writeFields(page, required, input.profile);
         filled.push(...written.filled);
@@ -1018,6 +1007,8 @@ export function confirmed(text: string, url = ""): boolean {
 const CONFIRMED_PHRASES = [
   "thank you for applying",
   "thanks for applying",
+  "thank you for (?:submitting|your submission)",
+  "thanks for (?:submitting|your submission)",
   "application (?:has been |was )?received",
   "successfully submitted",
   "submitted successfully",
@@ -1032,6 +1023,10 @@ const CONFIRMED_PHRASES = [
   "application submitted",
   "your application for [^\\n]{1,160}? (?:has been|was) (?:successfully )?(?:submitted|received|sent)",
   "you(?:'ve| have) successfully applied",
+  // Generic pages (demo forms, plain boards): a plain thanks with a submit word.
+  "thanks? for submitting",
+  "your (?:form|submission) (?:has been|was) submitted",
+  "form submitted successfully",
 ];
 const CONFIRMED_TEXT = new RegExp(`\\b(?:${CONFIRMED_PHRASES.join("|")})\\b`, "i");
 

@@ -106,7 +106,7 @@ describe("browser form fill", () => {
     expect(extra.clicked).toEqual([]);
   });
 
-  it("reports an invisible reCAPTCHA that silently drops the submit, instead of 'no confirmation'", async () => {
+  it("reports an unconfirmed submit honestly, not as an invisible reCAPTCHA", async () => {
     let submitted = false;
     const page: BrowserPage = {
       async goto() {},
@@ -123,9 +123,6 @@ describe("browser form fill", () => {
             ];
       },
       async fill(id, value) {
-        return true;
-      },
-      async hasInvisibleCaptcha() {
         return true;
       },
       async select() {},
@@ -148,7 +145,7 @@ describe("browser form fill", () => {
       submit: true,
     });
     expect(result.submitted).toBe(false);
-    expect(result.notes).toContain("reCAPTCHA");
+    expect(result.notes).not.toContain("reCAPTCHA");
   });
 
   it("expands role lists and opens the matching role's own apply form", async () => {
