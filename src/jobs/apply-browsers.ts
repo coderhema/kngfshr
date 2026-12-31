@@ -24,6 +24,8 @@ export interface ApplyFiller {
   readPage(url: string): Promise<string | null>;
   /** Click Apply on a public page and return the employer URL the click opens. */
   captureApplyUrl?(url: string): Promise<string | null>;
+  /** A live noVNC page on the exact session the bot filled, or "" when live view is off. */
+  livePageUrl?(sessionId: string): string;
   /** True when a fill stops before submit and keeps the session open. */
   holdsBeforeSubmit?(): boolean;
   /** Submit a form that was filled and held. */
@@ -79,6 +81,8 @@ export interface BrowserApplyClient {
   readPage?(url: string): Promise<string | null>;
   /** Click Apply on a public page and return the employer URL the click opens. */
   captureApplyUrl?(url: string): Promise<string | null>;
+  /** A live noVNC page on the exact session the bot filled, or "" when live view is off. */
+  livePageUrl?(sessionId: string): string;
   /** True when a fill stops before submit and keeps the session open. */
   holdsBeforeSubmit?(): boolean;
   /** Submit a form that was filled and held in the browser. */
@@ -149,6 +153,10 @@ export class ApplyBrowsers implements BrowserApplyClient {
 
   async captureApplyUrl(url: string): Promise<string | null> {
     return (await this.fill?.captureApplyUrl?.(url)) ?? null;
+  }
+
+  livePageUrl(sessionId: string): string {
+    return this.fill?.livePageUrl?.(sessionId) || this.signIn?.liveUrl?.(sessionId) || "";
   }
 
   holdsBeforeSubmit(): boolean {

@@ -28,6 +28,10 @@ export interface AgentBrowserOptions {
   publicBaseUrl: string;
   env?: NodeJS.ProcessEnv;
   binary?: string;
+  /** CDP port of the very browser the filler drives, so the live page is the same page. */
+  cdpPort?: number;
+  /** Starts the shared Chromium before agent-browser attaches to it. */
+  ensureBrowser?: () => Promise<void>;
 }
 
 /**
@@ -50,8 +54,6 @@ export class AgentBrowserLive implements SignInBrowser {
   constructor(private readonly options: AgentBrowserOptions) {
     this.env = {
       ...(options.env ?? process.env),
-      DISPLAY: options.desktop.display,
-      AGENT_BROWSER_HEADED: "1",
       AGENT_BROWSER_EXECUTABLE_PATH: (options.env?.AGENT_BROWSER_EXECUTABLE_PATH ?? process.env.AGENT_BROWSER_EXECUTABLE_PATH ?? "/usr/bin/chromium").trim(),
     };
     const local = join(process.cwd(), "node_modules", ".bin", "agent-browser");
@@ -61,7 +63,7 @@ export class AgentBrowserLive implements SignInBrowser {
   async openSignIn(input: { startUrl: string }): Promise<{ sessionId: string; liveUrl: string } | null> {
     const session = this.sessionName();
     try {
-      await this.options.desktop.ensure();
+      await this.attach(session);
       await this.run(session, ["open", input.startUrl], 45_000);
       const { token, url } = this.options.live.open();
       this.sessions.set(session, { token, session, fields: [], image: null, result: null });
@@ -79,7 +81,7 @@ export class AgentBrowserLive implements SignInBrowser {
   }): Promise<{ kind: "captcha" | "ready"; sessionId: string; liveUrl: string; fields: Array<{ label: string; value: string }>; image: Uint8Array | null } | null> {
     const session = this.sessionName();
     try {
-      await this.options.desktop.ensure();
+      await this.attach(session);
       await this.run(session, ["open", input.startUrl], 45_000);
       await this.run(session, ["wait", "1500"], 10_000).catch(() => undefined);
       const profile = profileFromTask(input.task);
@@ -188,7 +190,7 @@ export class AgentBrowserLive implements SignInBrowser {
   async readPage(url: string): Promise<string | null> {
     const session = this.sessionName();
     try {
-      await this.options.desktop.ensure();
+      await this.attach(session);
       await this.run(session, ["open", url], 45_000);
       const text = await this.run(session, ["get", "text", "body"], 15_000);
       return text;
@@ -202,7 +204,7 @@ export class AgentBrowserLive implements SignInBrowser {
   async captureApplyUrl(url: string): Promise<string | null> {
     const session = this.sessionName();
     try {
-      await this.options.desktop.ensure();
+      await this.attach(session);
       await this.run(session, ["open", url], 45_000);
       const snapshot = await this.snapshot(session);
       const apply = snapshot.find((field) => (field.role === "button" || field.role === "link") && /^apply(?: now)?$/i.test(field.label));
@@ -221,6 +223,13 @@ export class AgentBrowserLive implements SignInBrowser {
   private sessionName(): string {
     this.seq += 1;
     return `kngfshr-${Date.now().toString(36)}-${this.seq}`;
+  }
+
+  /** Attach this session to the very Chromium the filler drives, so the student sees the same tabs. */
+  private async attach(session: string): Promise<void> {
+    if (!this.options.cdpPort) throw new Error("agent-browser live view needs the shared Chromium port");
+    await this.options.ensureBrowser?.();
+    await this.run(session, ["connect", String(this.options.cdpPort)], 20_000);
   }
 
   private async run(session: string, args: string[], timeout = 30_000): Promise<string> {
@@ -253,10 +262,16 @@ export class AgentBrowserLive implements SignInBrowser {
       [/\bskills?\b/i, profile.skills],
       [/\b(linkedin|github|portfolio|website)\b/i, profile.links],
     ];
+    const country = Object.entries(profile.extras).find(
+      ([key, value]) => /\b(country|nationality|citizenship|residence)\b/i.test(key) && value.trim() && !/^(yes|no|other)$/i.test(value.trim()),
+    );
     for (const field of fields) {
       if (field.role !== "textbox" && field.role !== "combobox") continue;
+      const extra = Object.entries(profile.extras)
+        .filter(([key, value]) => key.length > 1 && value.trim() && field.label.toLowerCase().includes(key.toLowerCase()))
+        .sort((left, right) => right[0].length - left[0].length)[0];
       const match = entries.find(([pattern]) => pattern.test(field.label));
-      const value = match?.[1]?.trim() ?? "";
+      const value = (extra?.[1] ?? match?.[1] ?? (country && /\bcountry\b/i.test(field.label) ? country[1] : "")).trim();
       if (!value) continue;
       const ok = await this.fillField(sessionId, field, value);
       if (ok) filled.push({ label: field.label, value });

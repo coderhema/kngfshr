@@ -23,6 +23,10 @@ function filler(log: string[]): ApplyFiller {
       log.push(`fill:read:${url}`);
       return "<html></html>";
     },
+    livePageUrl(sessionId) {
+      log.push(`fill:live:${sessionId}`);
+      return "https://browser.example/live/1";
+    },
   };
 }
 
@@ -90,6 +94,13 @@ describe("ApplyBrowsers", () => {
     expect(await browsers.fillHeld({ sessionId: "signin-1", task: "Apply" })).toBe("closed");
     expect(await browsers.submitHeld("signin-1")).toBeNull();
     expect(log).toEqual([]);
+  });
+
+  it("hands the student a live page for the filled session", () => {
+    const log: string[] = [];
+    const browsers = new ApplyBrowsers(filler(log), null);
+    expect(browsers.livePageUrl("tf-1")).toBe("https://browser.example/live/1");
+    expect(log).toEqual(["fill:live:tf-1"]);
   });
 
   it("does not offer itself as a filler without a browser", async () => {

@@ -2652,7 +2652,10 @@ ${result.text}` : lead);
     }
     // Same clean lead as the fill-first flow: no CV link, no "Reply confirm" (the yes/no prompt follows).
     const site = application.siteName ? ` at ${application.siteName}` : "";
-    const text = `I've filled ${application.title}${site}. Nothing is submitted yet.`;
+    const live = this.deps.browser?.livePageUrl?.(sessionId) ?? "";
+    const text = `I've filled ${application.title}${site}. Nothing is submitted yet.${
+      live ? `\n\nFinish it (or any captcha) on the live page, then reply good: ${live}` : ""
+    }`;
     return this.confirmShot(application, text, now, sessionId);
   }
 
