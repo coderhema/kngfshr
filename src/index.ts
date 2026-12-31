@@ -284,7 +284,14 @@ async function main(): Promise<void> {
   const agentBrowserOn = (process.env.AGENT_BROWSER ?? "").trim() === "1";
   const agentLive =
     agentBrowserOn && liveDesktop && liveView && meBase
-      ? new AgentBrowserLive({ log, desktop: liveDesktop, live: liveView, publicBaseUrl: meBase })
+      ? new AgentBrowserLive({
+          log,
+          desktop: liveDesktop,
+          live: liveView,
+          publicBaseUrl: meBase,
+          cdpPort: Number((process.env.TINYBROWSER_PORT ?? "9222").trim()) || 9222,
+          ensureBrowser: () => fillerWarm(),
+        })
       : null;
   const filler = new TinyBrowserFiller({
     log,
@@ -301,6 +308,9 @@ async function main(): Promise<void> {
     readDaemon: bloodBrowserOn ? new TinyBrowserDaemon({ log, engine: "blood-browser" }) : null,
     live: liveView && meBase ? { view: liveView, publicBaseUrl: meBase } : null,
   });
+  async function fillerWarm(): Promise<void> {
+    await filler.warm();
+  }
   const browser = new ApplyBrowsers(filler, agentLive ?? filler);
   // Warm the daemon and CDP connection now, so the first application does not pay the startup cost.
   void filler.warm();
