@@ -994,7 +994,9 @@ export function captchaChallenge(text: string): boolean {
 
 /** A captcha is mentioned. On a page that already has fields, this is not a reason to stop. */
 function captchaMention(text: string): boolean {
-  return /\b(captcha|recaptcha|hcaptcha|turnstile)\b/i.test(text);
+  // reCAPTCHA v3 is on every Greenhouse/other page invisibly; the word "recaptcha" alone is not a
+  // wall. Count a real mention only when a challenge is asked, or a visible captcha is named.
+  return /\b(hcaptcha|turnstile|cloudflare)\b|\b(?:verify|prove) (?:you are|you'?re) (?:human|not a robot)\b/i.test(text);
 }
 
 /** Greenhouse and others navigate to a thank-you page a few seconds after submit; wait for it (bounded). */
